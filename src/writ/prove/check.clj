@@ -7,13 +7,15 @@
   logic allows:
 
   * rewriting closes a goal only when it normalises to a truthy value, or
-    to a throw, when the law is not one that says nothing throws
+    to a throw, when the law is not one that says nothing throws and the
+    goal is no case of an induction that takes its hypotheses to return
   * a split on a condition proves both outcomes, and substitutes only an
     equation it solves for itself
   * cases on a list of elements prove both shapes
   * an induction's cases are exactly its type's cases, each proved with
-    the hypotheses at that case's smaller values and no others; an
-    integer climbing to a bound has two, below it and not
+    the hypotheses at that case's smaller values and no others; in a
+    guarded one, which may throw, a goal reads those that returned
+    wherever it did; an integer climbing to a bound has two, below it and not
   * a generalisation uses an equality hypothesis the case really has, and
     the call it replaces really occurs
   * an accumulator's lemmas are proved before anything cites them, and a
@@ -35,7 +37,7 @@
 
 (defn- check-split [opts g hyps p]
   (let [c (:on p)]
-    (if-let [[x v] (and (= :ieq (head c)) (sc/solve-eq (second c)))]
+    (if-let [[x v] (sc/split-equation opts c)]
       (let [[o g* hs] (sc/subst-all opts g hyps {x v})]
         (check-goal o g* hs (:then p)))
       (check-goal opts g (conj hyps c) (:then p)))
@@ -51,7 +53,7 @@
             (reject! "the index `" i "` of an element-wise proof is not fresh"))
         e (or (sc/extensional ctx n i)
               (reject! "not an equality of two sequences: " (pr-str (t/show n))))
-        o (assoc-in opts [:types i] 'Nat)]
+        o (sc/element-opts opts i)]
     (when-not vacuous
       (check-goal o (:count-goal e) hyps (:count p))
       (check-goal o (:nth-goal e) (conj hyps (:nth-hyp e)) (:elements p)))))
@@ -174,7 +176,9 @@
         _ (doseq [[x xty] vary]
             (when (or (= x on) (not= xty (get-in opts [:types x])))
               (reject! "`" x "` cannot vary in the hypothesis of an induction on `" on "`")))
-        opts (cond-> opts (seq vary) (assoc :ih-free vary))]
+        opts (cond-> (dissoc opts :guarded)
+               (seq vary) (assoc :ih-free vary)
+               (:guarded p) (assoc :guarded true))]
     (when-not (= (sc/plain declared) ty)
       (reject! "induction on `" on "` as " (pr-str ty) " but it is " (pr-str declared)))
     (when-not (= (map :desc cs) (map :case cases))

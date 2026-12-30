@@ -306,7 +306,20 @@
   own binding, a recur."
   'writ.spec.returns/opaque)
 
-(declare bind decided)
+(def ^:private oversized
+  "`opaque`, = to it, in place of a form past max-closed.  Unlike a value
+  the code does not show, what it stands for may call a step, so a path
+  that holds one is :unread (leaf)."
+  (with-meta opaque {::oversized true}))
+
+(defn- oversized? [x] (and (symbol? x) (boolean (::oversized (meta x)))))
+
+(defn- holds-oversized?
+  "Does closed form f hold a form that was past max-closed?"
+  [f]
+  (boolean (some oversized? (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) f))))
+
+(declare decided)
 
 (def ^:private foldable
   "clojure.core's fns a closed form of constants is worked out through:
@@ -450,34 +463,139 @@
       (cond (= 'vector (core-sym h)) (vec (rest f))
             :else (if-let [[v] (shaped f)] v f)))))
 
+(def ^:private max-closed
+  "The most tree nodes a single closed form may have; past it, the form
+  becomes `oversized` so shared locals or unrolled loops cannot blow up
+  exponentially."
+  1024)
+
+(declare closed-bounded)
+
+(defn- env-entry
+  "An :env entry [init env src closed-delay] for a binding to init in env,
+  caching its bounded closed form so repeated reads of a shared local
+  never re-walk its init."
+  ([init env] (env-entry init env nil))
+  ([init env src]
+   [init env src (delay (closed-bounded {:env env} init))]))
+
+(defn- bind-seq
+  "ctx with sequential bindings bs added to :env.  When on-bind is given,
+  calls (on-bind ctx b src) after binding b so callers (such as `bind`)
+  can also update :locals and track destructured names."
+  ([ctx bs] (bind-seq ctx bs nil))
+  ([ctx bs on-bind]
+   (reduce (fn [c [b init]]
+             (if (symbol? b)
+               (let [src (when on-bind (:writ/source (meta b)))
+                     c (assoc-in c [:env b] (env-entry init (:env c) src))]
+                 (if on-bind (on-bind c b src) c))
+               c))
+           ctx bs)))
+
+(defn- form-size
+  "The tree node count of closed form f, stopping once it passes limit."
+  [f limit]
+  (let [n (atom 0)]
+    (letfn [(walk [x]
+              (when (<= (swap! n inc) limit)
+                (cond
+                  (map? x) (doseq [[k v] x :while (<= @n limit)] (walk k) (walk v))
+                  (coll? x) (doseq [e x :while (<= @n limit)] (walk e)))))]
+      (walk f)
+      @n)))
+
+(declare closed*)
+
+(defn- close-ref
+  [ctx ast budget]
+  (if-let [[init env _ cached] (get (:env ctx) (:name ast))]
+    (if cached
+      (let [[v sz] @cached]
+        (if (neg? (swap! budget - (dec sz))) oversized v))
+      (closed* (assoc ctx :env env) init budget))
+    (:name ast)))
+
+(defn- close-coll
+  [ctx items budget f]
+  (let [xs (mapv #(closed* ctx % budget) items)]
+    (if (neg? @budget) oversized (f xs))))
+
+(defn- close-map
+  [ctx ast budget]
+  (let [ks (mapv #(closed* ctx % budget) (:keys ast))
+        vs (mapv #(closed* ctx % budget) (:vals ast))]
+    (if (or (neg? @budget) (some oversized? ks)) oversized (zipmap ks vs))))
+
+(defn- close-invoke
+  [ctx ast budget]
+  (let [f (closed* ctx (:fn ast) budget)
+        args (mapv #(closed* ctx % budget) (:args ast))]
+    (if (neg? @budget) oversized (folded (apply list f args)))))
+
+(defn- close-if
+  [ctx ast budget]
+  (let [t (closed* ctx (:test ast) budget)]
+    (if (neg? @budget)
+      oversized
+      (let [d (decided t)]
+        (cond (true? d) (closed* ctx (:then ast) budget)
+              (false? d) (closed* ctx (:else ast) budget)
+              :else (let [th (closed* ctx (:then ast) budget)
+                          el (closed* ctx (:else ast) budget)]
+                      (if (neg? @budget) oversized (list 'if t th el))))))))
+
+(defn- close-fn
+  [ctx ast budget]
+  (let [b (closed* (update ctx :env #(apply dissoc % (:params ast))) (:body ast) budget)]
+    (if (neg? @budget) oversized (list 'fn (vec (:params ast)) b))))
+
+(defn- close-case
+  [ctx ast budget]
+  (let [s (closed* ctx (:scrut ast) budget)]
+    (if (neg? @budget)
+      oversized
+      (let [cls (into [] (mapcat (fn [{:keys [test body]}] [test (closed* ctx body budget)]))
+                      (:clauses ast))
+            def (when (:default ast) [(closed* ctx (:default ast) budget)])]
+        (if (neg? @budget) oversized (apply list 'case s (concat cls def)))))))
+
+(defn- closed*
+  [ctx ast budget]
+  (if (neg? (swap! budget dec))
+    oversized
+    (case (:op ast)
+      :ref (close-ref ctx ast budget)
+      :lit (form-of ast)
+      :vec (close-coll ctx (:items ast) budget identity)
+      :set (close-coll ctx (:items ast) budget (fn [xs] (if (some oversized? xs) oversized (set xs))))
+      :map (close-map ctx ast budget)
+      :invoke (close-invoke ctx ast budget)
+      :if (close-if ctx ast budget)
+      :do (closed* ctx (:ret ast) budget)
+      :let (closed* (bind-seq ctx (:bindings ast)) (:body ast) budget)
+      :fn (close-fn ctx ast budget)
+      :case (close-case ctx ast budget)
+      opaque)))
+
+(defn- closed-bounded
+  "[form size] for ast in ctx, collapsing to [oversized 1] past max-closed."
+  [ctx ast]
+  (let [budget (atom max-closed)
+        f (closed* ctx ast budget)]
+    (if (neg? @budget)
+      [oversized 1]
+      (let [sz (form-size f (inc max-closed))]
+        (if (> sz max-closed) [oversized 1] [f sz])))))
+
 (defn closed
   "Lowered ast as a form over the inputs of the fn it is in: each local
   replaced by the closed form of what it was bound to, so a form is the
   same value wherever it is read.  A local bound to nothing the code
-  shows (a param, a loop's binding not unrolled) stays itself."
+  shows (a param, a loop's binding not unrolled) stays itself, and a form
+  that grows past max-closed nodes becomes `opaque`."
   [ctx ast]
-  (case (:op ast)
-    :ref (if-let [[init env] (get (:env ctx) (:name ast))]
-           (closed (assoc ctx :env env) init)
-           (:name ast))
-    :lit (form-of ast)
-    :vec (mapv #(closed ctx %) (:items ast))
-    :set (set (map #(closed ctx %) (:items ast)))
-    :map (zipmap (map #(closed ctx %) (:keys ast)) (map #(closed ctx %) (:vals ast)))
-    :invoke (folded (apply list (closed ctx (:fn ast)) (map #(closed ctx %) (:args ast))))
-    :if (let [t (closed ctx (:test ast))
-              d (decided t)]
-          (cond (true? d) (closed ctx (:then ast))
-                (false? d) (closed ctx (:else ast))
-                :else (list 'if t (closed ctx (:then ast)) (closed ctx (:else ast)))))
-    :do (closed ctx (:ret ast))
-    :let (closed (bind ctx (:bindings ast)) (:body ast))
-    :fn (list 'fn (vec (:params ast))
-              (closed (update ctx :env #(apply dissoc % (:params ast))) (:body ast)))
-    :case (apply list 'case (closed ctx (:scrut ast))
-                 (concat (mapcat (fn [{:keys [test body]}] [test (closed ctx body)]) (:clauses ast))
-                         (when (:default ast) [(closed ctx (:default ast))])))
-    opaque))
+  (first (closed-bounded ctx ast)))
 
 (defn- core-head?
   "Is form f a call of clojure.core's fn named one of names?"
@@ -539,6 +657,12 @@
         (vector? f) (mapv plain-sym f)
         :else f))
 
+(defn- contains-opaque?
+  "Does closed form f contain `opaque` anywhere?"
+  [f]
+  (boolean (some #(= opaque %)
+                 (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) f))))
+
 (defn- tag-test
   "[call outcomes] when closed test c says step call call's tag is one of
   the keywords given: (= tag :k), (= :k tag), identical? and
@@ -548,20 +672,21 @@
     (let [[_ a b] c
           [tag k] (if (keyword? a) [b a] [a b])
           [call i] (item-of ctx tag)]
-      (when (and call (= 0 i) (keyword? k))
+      (when (and call (= 0 i) (keyword? k) (not (contains-opaque? call)))
         [call (set (filter #(tagged-as? ctx % k) (get (:outcomes ctx) (step-of call))))]))))
 
 (defn- pred-test
   "[call #{o}] when closed test c is the predicate of outcome o of a step
   read by predicates, applied to that step's call."
   [ctx c]
-  (let [pc (plain-sym c)]
-    (first (for [call (step-calls ctx c)
-                 :let [preds (get (:preds ctx) (step-of call))]
-                 :when preds
-                 [o p] preds
-                 :when (= pc (plain-sym (p call)))]
-             [call #{o}]))))
+  (when-not (contains-opaque? c)
+    (let [pc (plain-sym c)]
+      (first (for [call (step-calls ctx c)
+                   :let [preds (get (:preds ctx) (step-of call))]
+                   :when preds
+                   [o p] preds
+                   :when (= pc (plain-sym (p call)))]
+               [call #{o}])))))
 
 (defn decides?
   "Does closed test c decide a step call's outcome: a test of its tag, or
@@ -573,10 +698,10 @@
   "ctx on the branch where closed test c is truthy (yes) or not, or nil
   when that leaves a step call no outcome: the branch is not taken."
   [ctx c yes]
-  (if-let [[call os] (and (or (tag-test ctx c) (pred-test ctx c))
-                          ;; a step whose outcomes the reading is not given is not narrowed
-                          (let [[call :as r] (or (tag-test ctx c) (pred-test ctx c))]
-                            (when (some? (narrowed ctx call)) r)))]
+  (if-let [[call os] (when-not (contains-opaque? c)
+                       (when-let [[call :as r] (or (tag-test ctx c) (pred-test ctx c))]
+                         ;; a step whose outcomes the reading is not given is not narrowed
+                         (when (some? (narrowed ctx call)) r)))]
     (let [now (narrowed ctx call)
           left (if yes (set (filter os now)) (set (remove os now)))]
       (when (seq left) (assoc-in ctx [:narrow call] left)))
@@ -608,12 +733,19 @@
 
 (declare paths paths*)
 
-(defn- leaf [ctx ast m]
-  (let [nm (when (:open m) (:as-name ctx))]
-    [(merge {:form (or nm (form-of ast)) :when (:when ctx) :closed (closed ctx ast)
+(defn- leaf
+  "A path's end at ast, m what is known of it.  A path with a form past
+  max-closed, in its value or its tests, is open whatever else it is, and
+  :unread: a step call in that form is one no reader of the path sees."
+  [ctx ast m]
+  (let [nm (when (:open m) (:as-name ctx))
+        v (closed ctx ast)]
+    [(merge {:form (or nm (form-of ast)) :when (:when ctx) :closed v
              :conds (:conds ctx) :narrow (:narrow ctx)}
             (when (:in ctx) {:in (:in ctx)})
             (when (seq (:names ctx)) {:names (:names ctx)})
+            (when (or (:oversized ctx) (holds-oversized? v))
+              (let [why "it holds a value too large to read"] {:open why :unread why}))
             m
             (when nm {:open (if (= :ref (:op ast))
                               (str "it is " nm ", a value the code is given")
@@ -654,7 +786,7 @@
             env (:env ctx)]
         (if (= (count params) (count (:args ast)))
           (paths (assoc (dissoc ctx :as-name) :in bare :seen (conj (:seen ctx) bare) :loop nil
-                        :env (zipmap params (map (fn [a] [a env]) (:args ast)))
+                        :env (zipmap params (map (fn [a] (env-entry a env)) (:args ast)))
                         :locals #{})
                  body)
           (leaf ctx ast {:open (str "it is the result of " (pr-str (form-of ast))
@@ -692,7 +824,7 @@
         init (when (and whole (contains? (:env ctx) whole))
                (readable (:names ctx) (closed ctx {:op :ref :name whole})))
         nm (cond-> (symbol (name b)) init (with-meta {:writ/where [pattern init]}))]
-    (if (and (seq? k) (not= 'quote (first k)))
+    (if (and (seq? k) (not= 'quote (first k)) (not (contains-opaque? k)))
       (assoc-in ctx [:names k] nm)
       ctx)))
 
@@ -723,14 +855,9 @@
   (writ.lower marks it :writ/source) is kept with its pattern, and its
   closed form is added to :names, to be shown by the name (readable)."
   [ctx bs]
-  (reduce (fn [c [b init]]
-            (if (symbol? b)
-              (let [src (:writ/source (meta b))
-                    c (-> c (assoc-in [:env b] (cond-> [init (:env c)] src (conj src)))
-                          (update :locals disj b))]
-                (if src (add-name c b src) c))
-              c))
-          ctx bs))
+  (bind-seq ctx bs (fn [c b src]
+                     (let [c (update c :locals disj b)]
+                       (if src (add-name c b src) c)))))
 
 (defn- unbind
   "ctx with names bound to what the code does not show: params, loop
@@ -749,13 +876,17 @@
       (form-of init)
       (form-of ast))))
 
+(defn- tested
+  "ctx with test t shown and its closed form c on the path."
+  [ctx t c]
+  (cond-> (-> ctx (update :when (fnil conj []) t) (update :conds (fnil conj []) c))
+    (holds-oversized? c) (assoc :oversized true)))
+
 (defn- assume
   "ctx on the branch where test (shown as t, closed as c) is truthy (yes)
   or falsy, or nil when no step's outcome is left for it."
   [ctx t c yes]
-  (some-> (narrow ctx c yes)
-          (update :when (fnil conj []) (if yes t (negate t)))
-          (update :conds (fnil conj []) (if yes c (negate c)))))
+  (some-> (narrow ctx c yes) (tested (if yes t (negate t)) (if yes c (negate c)))))
 
 (defn- if-paths [ctx {:keys [test then else] :as ast}]
   (if (:writ/try? ast)
@@ -782,15 +913,13 @@
   whose tag c is no outcome."
   [ctx c ks yes t]
   (let [[call i] (item-of ctx c)
-        ctx (if (and call (= 0 i) (some? (narrowed ctx call)))
+        ctx (if (and call (= 0 i) (not (contains-opaque? call)) (some? (narrowed ctx call)))
               (let [os (set (filter (fn [o] (some #(tagged-as? ctx o %) ks)) (get (:outcomes ctx) (step-of call))))
                     now (narrowed ctx call)
                     left (if yes (set (filter os now)) (set (remove os now)))]
                 (when (seq left) (assoc-in ctx [:narrow call] left)))
               ctx)]
-    (some-> ctx
-            (update :when (fnil conj []) t)
-            (update :conds (fnil conj []) (if yes (in-keys c ks) (negate (in-keys c ks)))))))
+    (some-> ctx (tested t (if yes (in-keys c ks) (negate (in-keys c ks)))))))
 
 (defn- case-paths [ctx {:keys [scrut clauses default]}]
   (let [s (form-of scrut)
@@ -841,7 +970,8 @@
   those have; anything else is opaque."
   [ctx f]
   (let [xs (items f)]
-    (cond (literal? f) [:lit f]
+    (cond (= opaque f) :opaque
+          (literal? f) [:lit f]
           (symbol? f) [:sym f]
           (and xs (<= (count xs) max-items)) [(if (vector? f) :vec :seq) (mapv #(state-key ctx %) xs)]
           (and (literal-keys? f) (<= (count f) max-items))
@@ -858,25 +988,58 @@
   [ctx fs]
   (mapv #(state-key ctx %) fs))
 
+(defn- may-call-step?
+  "Does lowered ast name a step of ctx, itself or in the target's fns it
+  names?"
+  [ctx ast]
+  (let [seen (volatile! #{})]
+    (letfn [(own [nm] (when (and (symbol? nm) (contains? #{nil (str (:target ctx))} (namespace nm)))
+                        (symbol (name nm))))
+            (walk [x]
+              (if (and (map? x) (= :ref (:op x)))
+                (when-let [nm (own (:name x))]
+                  (or (contains? (:steps ctx) nm)
+                      (when (and (contains? (:defns ctx) nm) (not (contains? @seen nm)))
+                        (vswap! seen conj nm)
+                        (walk (:body (get (:defns ctx) nm))))))
+                (cond (map? x) (some walk (vals x))
+                      (coll? x) (some walk x))))]
+      (boolean (walk ast)))))
+
+(defn- cut-leaf
+  "The end of a path that is not followed round loop body any further, for
+  reason why: :unread where a later round may call a step."
+  [ctx body why]
+  (leaf ctx body (cond-> {:open why} (may-call-step? ctx body) (assoc :unread why))))
+
 (defn- enter-loop
-  "Paths of a loop's body, its names bound (bound: name -> [ast env]), in
+  "Paths of a loop's body, its names bound (bound: name -> env-entry), in
   ctx: nothing when the loop was in this state before on the path (the
   run goes round again), open when it was entered too often."
   [ctx {:keys [names body env] :as lp} bound]
-  (let [ctx (assoc ctx :env (merge env bound))
-        k [(:id lp) (unrolled-key ctx (map #(closed ctx {:op :ref :name %}) names))]
-        log (when-not (:in ctx) (:log ctx))
-        n (when log (:entered (swap! log update :entered (fnil inc 0))))]
-    (cond
-      (contains? (:visited ctx) k)
-      (do (when log (swap! log update :revisits (fnil conj []) names))
-          [])
-      (or (<= max-unrolled (count (:visited ctx))) (and n (< max-entered n)))
-      (do (when log (swap! log assoc :cut true))
-          (leaf ctx body {:open (str "the loop went round " max-unrolled " times on one path")}))
-      :else (paths (-> ctx (update :visited (fnil conj #{}) k) (assoc :loop lp)
-                       (update :locals #(apply disj % names)))
-                   body))))
+  (let [log (when-not (:in ctx) (:log ctx))
+        entered (or (:entered ctx) (atom 0))
+        n (swap! entered inc)]
+    (if (< max-entered n)
+      (do (when log (swap! log update :cut #(or % :entered)))
+          (if log
+            []
+            (cut-leaf (assoc ctx :env (merge env bound)) body
+                      (str "the loop was entered more than " max-entered " times across its branches"))))
+      (let [ctx (assoc ctx :env (merge env bound))
+            k [(:id lp) (unrolled-key ctx (map #(closed ctx {:op :ref :name %}) names))]]
+        (cond
+          (contains? (:visited ctx) k)
+          (do (when log (swap! log update :revisits (fnil conj []) names))
+              [])
+          (<= max-unrolled (count (:visited ctx)))
+          (do (when log (swap! log update :cut #(or % :depth)))
+              (if log
+                []
+                (cut-leaf ctx body (str "the loop went round " max-unrolled " times on one path"))))
+          :else (paths (-> ctx (update :visited (fnil conj #{}) k) (assoc :loop lp :entered entered)
+                           (update :locals #(apply disj % names)))
+                       body))))))
 
 (defn- loop-paths [ctx ast]
   (if (:unroll ctx)
@@ -884,7 +1047,8 @@
           ;; a loop's bindings are bound in order, as let's
           ctx* (bind ctx (:bindings ast))
           lp {:id (gensym "loop") :names names :body (:body ast) :env (:env ctx)}]
-      (enter-loop ctx lp (select-keys (:env ctx*) names)))
+      (enter-loop (cond-> ctx (not (:entered ctx)) (assoc :entered (atom 0)))
+                  lp (select-keys (:env ctx*) names)))
     (paths (unbind ctx (map first (:bindings ast))) (:body ast))))
 
 (defn paths
@@ -894,7 +1058,9 @@
   one is a path's end, {:call step}), :outcomes and :preds of each step
   (a test of a step call's tag or predicate narrows the outcomes it can
   have on the path, :narrow), and :unroll, to follow a loop round with
-  its bindings' values."
+  its bindings' values.  A path that may call a step it does not show, in
+  a form too large to spell or a round of a loop not followed, says why
+  as :unread."
   [ctx ast]
   (case (:op ast)
     (:ref :invoke :vec :lit :map :set) (paths* ctx ast)
@@ -943,7 +1109,7 @@
     :recur (if-let [lp (and (:unroll ctx) (:loop ctx))]
              (do (when-let [log (when-not (:in ctx) (:log ctx))]
                    (swap! log update :recurs (fnil conj []) ast))
-                 (enter-loop ctx lp (zipmap (:names lp) (map (fn [a] [a (:env ctx)]) (:args ast)))))
+                 (enter-loop ctx lp (zipmap (:names lp) (map (fn [a] (env-entry a (:env ctx))) (:args ast)))))
              [])
     :case (case-paths ctx ast)
     :ref (if-let [[init env src] (get (:env ctx) (:name ast))]
@@ -1001,6 +1167,7 @@
    (let [nm (if (contains? defns step) step (arity/arity-name step 1))]
      (when-let [{:keys [params body]} (get defns nm)]
        (vec (paths (merge {:target target :defns defns :env {} :locals (set params) :seen #{nm}}
+                          (when (:unroll opts) {:entered (atom 0)})
                           opts)
                    body))))))
 
@@ -1032,8 +1199,8 @@
     (let [rs (loop-recurs body false)]
       (when (seq rs)
         (let [log (atom {})
-              _ (doall (paths {:target target :defns defns :env {} :locals (set params) :seen #{nm}
-                               :steps #{} :outcomes {} :preds {} :unroll true :log log}
+              _ (dorun (paths {:target target :defns defns :env {} :locals (set params) :seen #{nm}
+                               :steps #{} :outcomes {} :preds {} :unroll true :log log :entered (atom 0)}
                               body))
               {:keys [revisits cut recurs]} @log
               missed (remove (fn [r] (some #(identical? r %) recurs)) rs)]
@@ -1041,6 +1208,9 @@
             (seq revisits)
             {:why (str "its loop comes back to a state it was in, its bindings "
                        (pr-str (vec (first revisits))) " read as before, so its states do not bound it")}
+            (= :entered cut)
+            {:why (str "its loop takes more than " max-entered
+                       " iterations across its branches, so its states do not bound it")}
             cut {:why (str "its loop goes round more than " max-unrolled
                            " times on one path, so its states do not bound it")}
             (seq missed)

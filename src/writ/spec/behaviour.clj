@@ -1396,8 +1396,8 @@
              (when (= :graph (:kind (:routing ctx)))
                [(str "`" (:fn (:routing ctx)) "` routes through writ.run, which follows the graph: the routing"
                      " is the graph, so there is no routing to check")])
-             (for [{:keys [path why]} (:open (:routing ctx))]
-               (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
+             (for [{:keys [path why by]} (:open (:routing ctx))]
+               (str "`" (or by (:fn (:routing ctx))) "` takes a path whose route writ cannot check, " why ": "
                     (routing/show path)))
              (keep temporal/note (pattern-readings ctx))
              (bvars/effect-notes e)

@@ -2,20 +2,23 @@
   "The clojure.core fns symbolic evaluation runs on values: a handler each,
   by name, in handlers.  Those here run no term of their own; the ones
   that call back into evaluation are in writ.prove.symbolic.evaluate."
-  (:require [writ.prove.symbolic.value :refer [own-entry? obj alts amap-store as-map as-view compare-int conj-f
-                                               define! fold forced? fresh! give-up! guarded-elems
-                                               int-of interval kind-is? lift lift2
-                                               literal-ite? map-value? merge-values named!
-                                               num-test one-if opaque-count opaque-rest
-                                               opaque? open! plus? ranks record-throw! set-elems walk!
-                                               scale-ite seq-append seq-count seq-elem seq-first seq-last seq-nth
-                                               seq-of seq-rest sequential-value? through-defs
-                                               throws! truth union-of unknown! unknown-value
-                                               view-of view-step range-view note-compare! self-equal? *same*]]
-            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn as-= clj-set core-get equal exists! finite-set with-same
-                                              for-all! image map-assoc map-without member-of
-                                              mlookup ordered run-steps same-key some-in!
-                                              view-agg view-count]]))
+  (:require [writ.prove.symbolic.state :refer [give-up! fresh! define! interval conj-f throws! record-throw!
+                                               path-mark facts! on-path with-pol flip-pol pruned lazily fold]]
+            [writ.prove.symbolic.value :refer [alts *same* own-entry? self-equal? elem-tmpls tmpls-of union-of
+                                               merge-values lift lift2 truth int-of guarded-elems one-if forced?
+                                               named! open! obj set-elems walk! as-map amap-store seq-of opaque?
+                                               opaque-seq? num-test compare-int literal-ite? through-defs
+                                               scale-ite unknown! kind-is? sequential-value? map-value?
+                                               opaque-count opaque-rest opaque-seq]]
+            [writ.prove.symbolic.unbounded :refer [loose-type of-shape? seq-elem seq-count within! seq-nth seq-first
+                                                   seq-rest seq-last seq-append view-of as-view range-view
+                                                   note-compare! plus?]]
+            [writ.prove.symbolic.vars :refer [each-alt opaque-first]]
+            [writ.prove.symbolic.coll :refer [with-same as-= member-of finite-set clj-set ordered equal same-key
+                                              map-without map-assoc amap-lookup mlookup run-steps core-get
+                                              apply-fn image]]
+            [writ.prove.symbolic.views :refer [step-view for-all! exists! some-in! view-agg view-count
+                                               sorted-view]]))
 
 (defn- nil-formula
   "The formula for 'v is nil'."
@@ -42,7 +45,10 @@
   (lift st (fn [x] {:int (g (int-of x))}) a))
 
 (defn- core-plus [st _ args]
-  (reduce (fn [acc x] (lift2 st (fn [p q] {:int [:+ (int-of p) (int-of q)]}) acc x)) {:int 0} args))
+  (if (= 1 (count args))
+    ;; (+ nil) is nil on Jolt, where the JVM throws
+    (lift st (fn [x] (if (:nil x) x {:int (int-of x)})) (first args))
+  (reduce (fn [acc x] (lift2 st (fn [p q] {:int [:+ (int-of p) (int-of q)]}) acc x)) {:int 0} args)))
 
 (defn- core-minus [st _ [a :as args]]
   (if (= 1 (count args))
@@ -183,7 +189,7 @@
 
 (defn- core-set [st _ [a]]
   (lift st (fn [x] (clj-set
-                     (cond (:set x) {:set (-> (:set x) (assoc :distinct true) (dissoc :obj))}
+                     (cond (:set x) {:set (-> (:set x) (assoc :distinct true) (dissoc :obj :ordered :kind))}
                            (as-view x)
                            (let [v (as-view x)]
                              {:set {:mem (fn [y] (as-= #(exists! st v {:fn (fn [[e]] {:bool (equal st e y)})})))
@@ -203,16 +209,23 @@
 (defn- set-conj
   "Set s with x in it."
   [st s x]
-  {:set (cond-> (assoc (dissoc s :obj) :mem (fn [e] [:or ((:mem s) e) (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))]))
-          (:elems s) (update :elems conj [true x])
-          true (update :elem #(or % x)))})
+  {:set (cond-> {:mem (fn [e] [:or ((:mem s) e) (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))])
+                 :distinct (:distinct s)
+                 :clj-set (:clj-set s)
+                 :tmpls (tmpls-of (elem-tmpls s) [x])
+                 :elem (or (:elem s) x)}
+          (:elems s) (assoc :elems (conj (:elems s) [true x])))})
 
 (defn- set-disj
   "Set s without x."
   [st s x]
   (let [differs (fn [e] [:not (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))])]
-    {:set (cond-> (assoc (dissoc s :obj) :mem (fn [e] [:and ((:mem s) e) (differs e)]))
-            (:elems s) (update :elems (fn [es] (mapv (fn [[g e]] [(conj-f g (differs e)) e]) es))))}))
+    {:set (cond-> {:mem (fn [e] [:and ((:mem s) e) (differs e)])
+                   :distinct (:distinct s)
+                   :clj-set (:clj-set s)
+                   :tmpls (elem-tmpls s)
+                   :elem (:elem s)}
+            (:elems s) (assoc :elems (mapv (fn [[g e]] [(conj-f g (differs e)) e]) (:elems s))))}))
 
 (defn- core-conj
   "conj onto a set, nil, a list or seq, a vector of known elements or of
@@ -255,7 +268,7 @@
     (let [[lo hi] (if (= 1 (count args)) [{:int 0} a] [a b])]
       (lift2 st (fn [l h]
                   (let [l (int-of l) h (int-of h)]
-                    {:set {:mem (fn [x] (if (contains? x :int) [:and [:<= l (int-of x)] [:< (int-of x) h]] false))
+                    {:set {:mem (each-alt (fn [x] (if (contains? x :int) [:and [:<= l (int-of x)] [:< (int-of x) h]] false)))
                            :interval [l h]
                            :distinct true}}))
              lo hi))
@@ -266,7 +279,8 @@
     (lift2 st (fn [x y]
                 (when-not (and (:set x) (:set y)) (give-up! "intersection of values that are not sets"))
                 (let [sx (:set x) sy (:set y)]
-                  {:set (cond-> {:mem (fn [e] [:and ((:mem sx) e) ((:mem sy) e)]) :distinct true :clj-set true}
+                  {:set (cond-> {:mem (fn [e] [:and ((:mem sx) e) ((:mem sy) e)]) :distinct true :clj-set true
+                                  :tmpls (or (elem-tmpls sx) (elem-tmpls sy))}
                           (and (:interval sx) (:interval sy))
                           (assoc :interval [[:max (first (:interval sx)) (first (:interval sy))]
                                             [:min (second (:interval sx)) (second (:interval sy))]]))}))
@@ -284,13 +298,42 @@
                                 (fn [e] [:or ((:mem sx) e) ((:mem sy) e)])
                                 (fn [e] [:and ((:mem sx) e) [:not ((:mem sy) e)]]))
                          :distinct true
-                         :clj-set true}}))
+                         :clj-set true
+                         :tmpls (if (= 'set-union f)
+                                  (tmpls-of (elem-tmpls sx) (elem-tmpls sy))
+                                  (elem-tmpls sx))}}))
            a b)
     (give-up! (str (name f) " of other than two sets"))))
 
+(defn- set-count
+  "The count of a set value: of a range, from its bounds; else of its
+  elements, each counted once when it is a set."
+  [st x]
+  (if-let [[lo hi] (:interval (:set x))]
+    {:int [:max 0 [:- hi lo]]}
+    (let [{:keys [distinct]} (:set x)
+          elems (set-elems st (:set x))]
+      (when-not elems (give-up! "the count of a set of unknown size"))
+      {:int (into [:+ 0]
+                  (map-indexed
+                    (fn [i [g v]]
+                      [:ite (if distinct
+                              (conj-f g [:not (member-of st (take i elems) v)])
+                              g)
+                       1 0])
+                    elems))})))
+
+(defn- guarded-vec-contains?
+  "contains? on a guarded vector (a :set with :kind :vector): integer index in bounds."
+  [st sv x]
+  (cond (contains? x :int) {:bool [:and [:<= 0 (:int x)] [:< (:int x) (:int (set-count st sv))]]}
+        (opaque? x) (give-up! "contains? on a vector with a key of unknown type")
+        :else {:bool false}))
+
 (defn- core-contains? [st _ [a b]]
   (lift2 st (fn [sv x]
-              (cond (:set sv) {:bool ((:mem (:set sv)) x)}
+              (cond (and (:set sv) (:clj-set (:set sv))) {:bool ((:mem (:set sv)) x)}
+                    (and (:set sv) (= :vector (:kind (:set sv)))) (guarded-vec-contains? st sv x)
                     (:amap sv) {:bool (first (amap-lookup st sv x))}
                     (:mmap sv) {:bool (first (mlookup st sv x))}
                     (:map sv) (do (named! st sv x same-key)
@@ -318,6 +361,7 @@
              :elems (when (and (:elems sx) (:elems sy)) (into (:elems sx) (:elems sy)))
              :distinct true
              :clj-set (:clj-set sx)
+             :tmpls (tmpls-of (elem-tmpls sx) (elem-tmpls sy))
              :elem (or (:elem sx) (:elem sy))}})))
 
 (defn- core-into [st _ [a b]]
@@ -326,8 +370,10 @@
 (defn- filtered
   "xs, a collection, with only the elements fn value a holds of."
   [st a xs]
-  (if (as-view xs)
-    (view-step (as-view xs) [:filter a])
+  (cond
+    (:nil xs) {:vec [] :kind :seq}
+    (as-view xs) (step-view st (as-view xs) [:filter a])
+    :else
     (let [keep? (fn [e] (truth (apply-fn st a [e])))
           sx (cond (:set xs) (:set xs)
                    ;; a seq of known length, filtered: which
@@ -339,10 +385,11 @@
              :elems (when (:elems sx) (vec (for [[g v] (:elems sx)] [(conj-f g (keep? v)) v])))
              :distinct (:distinct sx)
              :ordered (:ordered sx)
+             :tmpls (elem-tmpls sx)
              :elem (:elem sx)}})))
 
 (defn- core-filter [st _ [a b]]
-  (lift st (fn [xs] (filtered st a xs)) b))
+  (lift st (fn [xs] (lazily #(filtered st a xs))) b))
 
 (defn- core-complement [st _ [a]]
   {:fn (fn [vs] {:bool [:not (truth (apply-fn st a vs))]}) :derived [:not a]})
@@ -362,15 +409,16 @@
   (lift st (fn [e] (if (and (:vec e) (= 2 (count (:vec e)))) (second (:vec e)) (give-up! "val of a value that is not a map entry"))) a))
 
 (defn- core-keep
-  "keep over a seq of known length: f's values, each there when it is not
-  nil."
+  "keep over a seq of known length or a view: f's values, each there when it
+  is not nil."
   [st _ [a b]]
   (lift st (fn [xs]
              (cond
                (:nil xs) {:vec [] :kind :seq}
+               (as-view xs) (step-view st (as-view xs) [:keep a])
                (guarded-elems xs)
                (ordered st (for [[g e] (guarded-elems xs)
-                                 :let [v (apply-fn st a [e])]]
+                                 :let [v (lazily #(apply-fn st a [e]))]]
                              [(conj-f g [:not (nil-formula v)]) v]))
                :else (give-up! "keep over a collection of unknown size or order")))
         b))
@@ -379,14 +427,16 @@
   "map and mapcat."
   [st f [a b]]
   (lift st (fn [xs]
-             (cond
-               (and (= 'map f) (as-view xs))
-               (view-step (as-view xs) [:map a])
-               (:vec xs) (if (= 'map f)
-                           {:vec (mapv #(apply-fn st a [%]) (:vec xs)) :kind :seq}
-                           {:vec (vec (mapcat #(seq-of (apply-fn st a [%])) (:vec xs))) :kind :seq})
-               (:set xs) (image st f a (:set xs))
-               :else (seq-of xs)))
+             (lazily
+               #(cond
+                  (and (= 'map f) (as-view xs))
+                  (step-view st (as-view xs) [:map a])
+                  (:vec xs) {:vec (if (= 'map f)
+                                    (mapv (fn [x] (apply-fn st a [x])) (:vec xs))
+                                    (vec (mapcat (fn [x] (seq-of (apply-fn st a [x]))) (:vec xs))))
+                             :kind :seq}
+                  (:set xs) (image st f a (:set xs))
+                  :else {:vec (seq-of xs) :kind :seq})))
         b))
 
 (defn- core-map-indexed
@@ -397,12 +447,12 @@
   (lift st (fn [xs]
              (cond
                (:nil xs) {:vec [] :kind :seq}
-               (:vec xs) {:vec (vec (map-indexed (fn [i e] (apply-fn st a [{:int i} e])) (:vec xs)))
+               (:vec xs) {:vec (vec (map-indexed (fn [i e] (lazily #(apply-fn st a [{:int i} e]))) (:vec xs)))
                           :kind :seq}
-               (and (:seqv xs) (as-view xs)) (view-step (as-view xs) [:map-indexed a])
+               (and (:seqv xs) (as-view xs)) (step-view st (as-view xs) [:map-indexed a])
                (and (:view xs) (:seqv (:src (:view xs)))
-                    (not-any? #(= :filter (first %)) (:steps (:view xs))))
-               (view-step xs [:map-indexed a])
+                    (every? #(contains? #{:map :map-indexed} (first %)) (:steps (:view xs))))
+               (step-view st xs [:map-indexed a])
                :else (give-up! "map-indexed over a collection of unknown order")))
         b))
 
@@ -410,14 +460,22 @@
 
 (defn- core-vector [_ _ args] {:vec (vec args) :kind :vector})
 
+(defn- ordered-vec [x]
+  (let [es (:elems (:set x))]
+    (cond (every? (comp false? first) es) {:vec [] :kind :vector}
+          (every? (comp true? first) es) {:vec (mapv second es) :kind :vector}
+          :else (assoc-in x [:set :kind] :vector))))
+
 (defn- core-vec [st _ [a]]
   (lift st (fn [x] (cond (:seqv x) (assoc-in x [:seqv :kind] :vector)
                          (:view x) (assoc-in x [:view :kind] :vector)
+                         (and (:set x) (:ordered (:set x))) (ordered-vec x)
                          :else {:vec (seq-of x) :kind :vector})) a))
 
 (defn- core-vector? [st _ [a]]
   (lift st (fn [x] {:bool (cond (:seqv x) (if-let [k (:kind (:seqv x))] (= :vector k) (unknown! st 'vector? x :bool))
                                 (:view x) (if-let [k (:kind (:view x))] (= :vector k) false)
+                                (and (:set x) (:ordered (:set x))) (= :vector (:kind (:set x)))
                                 :else (kind-is? st x))}) a))
 
 (defn- core-nil? [st _ [a]] (lift st (fn [x] {:bool (boolean (:nil x))}) a))
@@ -449,16 +507,18 @@
   [st _ [a]]
   (lift st (fn [x] {:bool (cond (:seqv x) (if-let [k (:kind (:seqv x))] (not= :vector k) [:not (unknown! st 'vector? x :bool)])
                                 (:view x) (not= :vector (:kind (:view x)))
+                                (:set x) (and (not (:clj-set (:set x))) (not= :vector (:kind (:set x))))
                                 (:vec x) (if-let [k (:kind x)] (not= :vector k) [:not (unknown! st 'vector? x :bool)])
                                 (opaque? x) (unknown! st 'seq? x :bool)
+                                (contains? x :repeat) true
                                 :else false)})
         a))
 
 (defn- core-sequential? [st _ [a]]
-  (lift st (fn [x] {:bool (if (or (:seqv x) (:view x)) true (sequential-value? st x))}) a))
+  (lift st (fn [x] {:bool (if (or (:seqv x) (:view x) (contains? x :repeat)) true (sequential-value? st x))}) a))
 
 (defn- core-map? [st _ [a]]
-  (lift st (fn [x] {:bool (cond (or (:map x) (:amap x)) true
+  (lift st (fn [x] {:bool (cond (or (:map x) (:amap x) (:mmap x)) true
                                 (or (:seqv x) (:view x)) false
                                 :else (map-value? st x))}) a))
 
@@ -473,6 +533,7 @@
   [st m ks]
   (let [es (or (set-elems st (:set ks)) (give-up! "closed? over a set of unknown elements"))
         mem (:mem (:set ks))
+        mark (path-mark st)
         named-ok (reduce conj-f true (for [[p k _] (:map m)] [:or [:not p] (mem k)]))
         n (:none m)]
     (cond
@@ -480,8 +541,8 @@
       (and (some? n) (every? (fn [[g l]] (and (true? g) (some #(= l (second %)) (:map m)))) es))
       (conj-f named-ok n)
       :else (let [u (unknown! st 'closed? [(mapv (fn [[_ k _]] k) (:map m)) (:rest m) (mapv second es)] :bool)]
-              (swap! st update :defs conj [:=> u named-ok])
-              (when (some? n) (swap! st update :defs conj [:=> (conj-f n named-ok) u]))
+              (facts! st mark [[:=> u named-ok]])
+              (when (some? n) (facts! st mark [[:=> (conj-f n named-ok) u]]))
               u))))
 
 (defn- core-closed?
@@ -517,22 +578,35 @@
   "(assoc x i v) of a vector of unknown length: of an index below its count, a vector
   over a base of its own, of the same count, whose element at each index it is read at
   is v at i and x's element elsewhere (a frame fact, stated at each such index as a
-  prefix step is); of its count, x with v after it; at any other index Clojure throws."
+  prefix step is); of its count, x with v after it; at any other index Clojure throws.
+  What y's elements are said to be, by their type, v must be too: they are of x's type
+  but for what it says of a value beyond its shape (a Nat is an Int), and a v of
+  another shape is outside."
   [st x i v]
   (if-not (contains? i :int)
     (throws!)
     (let [k (int-of i)
           n (seq-count x)
           b {:id (symbol (str "%vec" (:n (swap! st update :n inc)))) :args []}
-          y {:seqv {:base b :off 0 :len n :sfx [] :kind :vector :et (:et (:seqv x))}}]
+          et (loose-type (:et (:seqv x)))
+          y {:seqv {:base b :off 0 :len n :sfx [] :kind :vector :et et}}
+          in (within! st k n)
+          mark (path-mark st)
+          w (on-path st in
+              (fn [] (pruned st
+                       (fn [] (lift st (fn [z] (if (of-shape? st z et) z
+                                                   (give-up! "a vector given an element of another type")))
+                                    v)))))
+          ;; w is v on this path only, when the path left some of v out
+          at (if (= mark (path-mark st)) true (into [:and in] (:path @st)))]
       (swap! st update :prefixes (fnil conj [])
              {:base b
-              :fact (with-same (fn [j] [:=> [:and [:<= 0 j] [:< j n]]
+              :fact (with-same (fn [j] [:=> (conj-f at [:and [:<= 0 j] [:< j n]])
                              (truth (lift2 st (fn [p q] {:bool (equal st p q)})
                                            (seq-elem st y j)
-                                           (merge-values st (define! st :bool [:= j k]) v (second (seq-nth st x j)))))]))})
+                                           (merge-values st (define! st :bool [:= j k]) w (second (seq-nth st x j)))))]))})
       (record-throw! st [:not [:and [:<= 0 k] [:<= k n]]])
-      (merge-values st (define! st :bool [:and [:<= 0 k] [:< k n]]) y
+      (merge-values st in (if (= :bottom w) :bottom y)
                     (merge-values st (define! st :bool [:= k n]) (seq-append x [v]) :bottom)))))
 
 (defn- core-assoc [st _ [a :as args]]
@@ -557,6 +631,7 @@
   [st mm nn]
   (cond
     (:nil nn) mm
+    (not (every? #(or (:amap %) (:mmap %) (:map %) (:nil %)) [mm nn])) (give-up! "a merge of a value that is not a map")
     ;; a map of unknown size in it: merged by lookup
     (some #(or (:amap %) (:mmap %)) [mm nn])
     {:mmap {:op :merge :a mm :b nn}}
@@ -569,7 +644,12 @@
   (if (empty? args)
     {:nil true}
     (reduce (fn [m n] (lift2 st (fn [mm nn] (merged st mm nn)) m n))
-            args)))
+            ;; merge gives back a first argument that is no map as conj would
+            ;; read it, and nil for false
+            (map (fn [a] (lift st (fn [x] (if (or (:map x) (:amap x) (:mmap x) (:nil x)) x
+                                              (give-up! "a merge of a value that is not a map")))
+                               a))
+                 args))))
 
 ;; one value over and over: only as zipmap's values
 (defn- core-repeat [_ _ [a :as args]]
@@ -641,8 +721,15 @@
       (let [c (define! st :bool some-there)]
         (union-of st [[c ks] [[:not c] {:nil true}]])))))
 
+(defn- view-or-nil
+  "The keys or vals (proj) of x, a map of unknown size: nil where it holds
+  no entry, as (keys {}) is."
+  [st x proj]
+  (let [held (exists! st (as-view x) {:fn (fn [_] {:bool true})})]
+    (union-of st [[held (view-of x proj)] [[:not held] {:nil true}]])))
+
 (defn- core-keys [st _ [a]]
-  (lift st (fn [x] (if (:amap x) (view-of x :keys) (let [m (as-map x)]
+  (lift st (fn [x] (if (:amap x) (view-or-nil st x :keys) (let [m (as-map x)]
                                                       (if (and (:rest m) (contains? m :none))
                                                         (record-keys st m)
                                                         (do (open! m "the keys")
@@ -650,28 +737,45 @@
         a))
 
 (defn- core-vals [st _ [a]]
-  (lift st (fn [x] (if (:amap x) (view-of x :vals) (let [m (as-map x)]
+  (lift st (fn [x] (if (:amap x) (view-or-nil st x :vals) (let [m (as-map x)]
                                                       (walk! st m "the vals")
                                                       (or-nil-when-empty st (finite-set st (map (fn [[p _ v]] [p v]) (:map m)) false)))))
         a))
 
+(defn- distinct-guarded
+  "distinct of guarded elements es in order: each kept when present and
+  unequal to every earlier kept element."
+  [st es]
+  (let [kept (reduce (fn [acc [g v]]
+                       (let [g' (conj-f g [:not (member-of st acc v)])]
+                         (conj acc [g' v])))
+                     [] es)]
+    (ordered st kept)))
+
 (defn- core-distinct
-  "distinct of a sequence of known length: each element kept unless an
-  earlier one equals it -- decided when the elements are, else outside."
+  "distinct of a sequence: exact on known-length sequences, a no-op on
+  collections already known to be distinct, and a :distinct view step on
+  vectors and views of unknown length."
   [st _ [a]]
   (lift st (fn [xs]
              (cond
                (:nil xs) {:vec [] :kind :seq}
                (and (:vec xs) (<= (count (:vec xs)) 1)) (assoc xs :kind :seq)
+               (and (guarded-elems xs) (<= (count (guarded-elems xs)) 16))
+               (distinct-guarded st (guarded-elems xs))
+               (and (:set xs) (:distinct (:set xs)))
+               {:set (assoc (dissoc (:set xs) :clj-set :obj :kind) :distinct true)}
+               (as-view xs) (step-view st (as-view xs) [:distinct])
                :else (give-up! "distinct of more than one symbolic element")))
         a))
 
 (defn- sort-key
-  "The integer key fn value a gives element e."
+  "The integer key fn value a gives element e.  Keys of other kinds sort
+  too, strings and nil among them, in an order this does not hold."
   [st a e]
   (let [k (apply-fn st a [e])]
-    (when (:union k) (give-up! "sort-by on a key of more than one kind"))
-    (int-of k)))
+    (when-not (and (map? k) (contains? k :int)) (give-up! "sort on keys that are not integers"))
+    (:int k)))
 
 (defn- sort-rank
   "Element j's rank among guarded elements es of keys ks: how many kept
@@ -709,10 +813,32 @@
       (every? (comp true? first) es) {:vec (mapv place (range n)) :kind :seq}
       :else (ordered st (map (fn [i] [(define! st :bool [:< i kept]) (place i)]) (range n))))))
 
-;; sort-by integer keys, of a sequence of known length or the guarded
-;; elements a filter kept
-(defn- core-sort-by [st _ [a b]]
-  (lift st (fn [xs] (sorted-by st a xs)) b))
+;; sort-by integer keys, of a sequence of known length, the guarded
+;; elements a filter kept, or a view of unknown size
+(defn- core-sort-by [st _ [a b :as args]]
+  (when-not (= 2 (count args)) (give-up! "sort-by with a comparator"))
+  (lift st (fn [xs]
+             (cond (or (:nil xs) (guarded-elems xs)) (sorted-by st a xs)
+                   (as-view xs) (sorted-view st a (as-view xs))
+                   :else (give-up! "sort-by of a collection of unknown size or order")))
+        b))
+
+(defn- core-sort [st _ [a :as args]]
+  (when-not (= 1 (count args)) (give-up! "sort with a comparator"))
+  (let [id-fn {:fn (fn [[x]] x) :named [:cfn 'identity]}]
+    (lift st (fn [xs]
+               (cond
+                 (:nil xs) {:vec [] :kind :seq}
+                 (guarded-elems xs) (sorted-by st id-fn xs)
+                 (and (:set xs) (:interval (:set xs)))
+                 (sorted-view st nil (apply range-view (:interval (:set xs))))
+                 (and (:set xs) (set-elems st (:set xs)) (<= (count (set-elems st (:set xs))) 16))
+                 (let [es (set-elems st (:set xs))
+                       ord (if (:distinct (:set xs)) (distinct-guarded st es) (ordered st es))]
+                   (sorted-by st id-fn ord))
+                 (as-view xs) (sorted-view st nil (as-view xs))
+                 :else (give-up! "sort of a collection of unknown size or order")))
+          a)))
 
 ;; some over a seq of known length: the first element's value that is
 ;; truthy, an if for each, nil when none is
@@ -795,16 +921,29 @@
         (reduce (fn [acc x] (apply-fn st a [acc x])) (first (:vec xs)) (rest (:vec xs)))
         :else (give-up! "reduce with no initial value over a collection of unknown order")))
 
+(defn- ordered-first [st es]
+  (reduce (fn [acc [g v]] (merge-values st g v acc)) {:nil true} (reverse es)))
+
+(defn- ordered-last [st es]
+  (reduce (fn [acc [g v]] (merge-values st g v acc)) {:nil true} es))
+
+(defn- ordered-rest [st es]
+  (ordered st (map-indexed (fn [i [g v]]
+                             [(conj-f g (into [:or false] (map first (take i es)))) v])
+                           es)))
+
 ;; of an opaque value -- a map, a longer collection -- the first
 ;; element is some value, its count some count
 (defn- core-first [st _ [a]]
-  (lift st (fn [x] (cond (opaque? x) (unknown-value st 'first x)
+  (lift st (fn [x] (cond (opaque-seq? x) (opaque-first st x)
                          (:seqv x) (seq-first st x)
+                         (and (:set x) (:ordered (:set x))) (ordered-first st (:elems (:set x)))
                          :else (or (first (seq-of x)) {:nil true}))) a))
 
 (defn- core-rest [st _ [a]]
-  (lift st (fn [x] (cond (opaque? x) (opaque-rest st x)
+  (lift st (fn [x] (cond (opaque-seq? x) (opaque-rest st x)
                          (:seqv x) (seq-rest st x)
+                         (and (:set x) (:ordered (:set x))) (ordered-rest st (:elems (:set x)))
                          :else {:vec (vec (rest (seq-of x))) :kind :seq})) a))
 
 (defn- seq-value
@@ -823,10 +962,15 @@
           none [:<= hi lo]]
       (union-of st [[none {:nil true}]
                     [[:not none] {:opaque (unknown! st 'seq x :int)}]]))
-    (opaque? x)
+    (and (:set x) (set-elems st (:set x)))
+    (let [es (set-elems st (:set x))
+          any? (define! st :bool (into [:or false] (map first es)))]
+      (union-of st [[[:not any?] {:nil true}]
+                    [any? {:set (dissoc (:set x) :clj-set :kind)}]]))
+    (opaque-seq? x)
     (let [none [:= (opaque-count st x) 0]]
       (union-of st [[none {:nil true}]
-                    [[:not none] {:opaque (unknown! st 'seq x :int)}]]))
+                    [[:not none] (opaque-seq st x)]]))
     :else (if (seq (seq-of x)) {:vec (seq-of x) :kind :seq} {:nil true})))
 
 (defn- core-seq [st _ [a]] (lift st (fn [x] (seq-value st x)) a))
@@ -835,36 +979,22 @@
   (lift st (fn [x]
              (cond
                (:seqv x) {:bool [:= (seq-count x) 0]}
+               (and (:view x) (:seqv (:src (:view x)))
+                    (every? #(contains? #{:map :map-indexed} (first %)) (:steps (:view x))))
+               {:bool [:= (seq-count (:src (:view x))) 0]}
                (or (:amap x) (:view x))
-               {:bool [:not (exists! st (as-view x) {:fn (fn [_] {:bool true})})]}
+               {:bool [:not (with-pol st (flip-pol (:pol @st :both))
+                              #(exists! st (as-view x) {:fn (fn [_] {:bool true})}))]}
                (:interval (:set x)) (let [[lo hi] (:interval (:set x))] {:bool [:<= hi lo]})
                (:set x)
                (let [es (or (set-elems st (:set x)) (give-up! "whether a set of unknown size is empty"))]
                  {:bool [:not (into [:or false] (map first es))]})
-               (opaque? x) {:bool [:= (opaque-count st x) 0]}
+               (opaque-seq? x) {:bool [:= (opaque-count st x) 0]}
                ;; a map of guarded entries: empty where none is there
                (:map x) (do (walk! st x "whether it is empty")
                             {:bool [:not (into [:or false] (map first (:map x)))]})
                :else {:bool (empty? (seq-of x))}))
         a))
-
-(defn- set-count
-  "The count of a set value: of a range, from its bounds; else of its
-  elements, each counted once when it is a set."
-  [st x]
-  (if-let [[lo hi] (:interval (:set x))]
-    {:int [:max 0 [:- hi lo]]}
-    (let [{:keys [distinct]} (:set x)
-          elems (set-elems st (:set x))]
-      (when-not elems (give-up! "the count of a set of unknown size"))
-      {:int (into [:+ 0]
-                  (map-indexed
-                    (fn [i [g v]]
-                      [:ite (if distinct
-                              (conj-f g [:not (member-of st (take i elems) v)])
-                              g)
-                       1 0])
-                    elems))})))
 
 (defn- count-value
   "(count x)."
@@ -880,7 +1010,7 @@
     (and (:view x) (:seqv (:src (:view x)))) {:int (view-agg st x :count)}
     (:map x) (do (walk! st x "the count")
                  {:int (into [:+ 0] (map (fn [[p _ _]] [:ite p 1 0]) (:map x)))})
-    (opaque? x) {:int (opaque-count st x)}
+    (opaque-seq? x) {:int (opaque-count st x)}
     (:set x) (set-count st x)
     :else {:int (count (seq-of x))}))
 
@@ -890,7 +1020,7 @@
   (lift2 st (fn [x ys] {:vec (into [x] (seq-of ys)) :kind :seq}) a b))
 
 (defn- core-concat [st _ args]
-  {:vec (vec (mapcat (fn [x] (let [v (lift st identity x)] (seq-of v))) args)) :kind :seq})
+  (lazily #(hash-map :vec (vec (mapcat (fn [x] (let [v (lift st identity x)] (seq-of v))) args)) :kind :seq)))
 
 (defn- in-range-or
   "v where formula in holds; past the end, the default c when there is one
@@ -904,8 +1034,9 @@
   "(nth x i) of a value whose elements are known, i an integer value."
   [st x i n c]
   (let [k (int-of i)
-        ;; nth of a map or a set is not supported: Clojure throws
-        _ (when (or (:map x) (:amap x) (:set x)) (throws!))
+        ;; nth of a map or a set is not supported: Clojure throws; a seq
+        ;; drawn from a set has one, though not one known here
+        _ (when (or (:map x) (:amap x) (:mmap x) (:clj-set (:set x))) (throws!))
         xs (seq-of x)
         past (if (= 3 n) c :bottom)]
     (cond
@@ -943,6 +1074,7 @@
 
 (defn- core-last [st _ [a]]
   (lift st (fn [x] (cond (:seqv x) (seq-last st x)
+                         (and (:set x) (:ordered (:set x))) (ordered-last st (:elems (:set x)))
                          (:nil x) {:nil true}
                          :else (or (last (seq-of x)) {:nil true}))) a))
 
@@ -1002,8 +1134,9 @@
   "Is x a list or seq, nil, a set, a map or a scalar: no vector?"
   [x]
   (boolean (or (and (or (:vec x) (:seqv x)) (= :seq (:kind (or (:seqv x) x))))
-               (:nil x) (:set x) (:map x) (:amap x) (:mmap x) (:fn x)
-               (contains? x :int) (contains? x :bool) (contains? x :const))))
+               (:nil x) (and (:set x) (not= :vector (:kind (:set x)))) (:map x) (:amap x) (:mmap x) (:fn x)
+               (contains? x :int) (contains? x :bool)
+               (contains? x :const))))
 
 (defn- subvec-value
   "(subvec x i j) of a value x, i and j integer terms: the elements of a
@@ -1046,7 +1179,7 @@
    'fn? core-fn?, 'sequential? core-sequential?, 'map? core-map?, 'hash-map core-hash-map, 'array-map core-hash-map,
    'assoc core-assoc, 'dissoc core-dissoc, 'merge core-merge, 'repeat core-repeat,
    'zipmap core-zipmap, 'merge-with core-merge-with, 'keys core-keys, 'vals core-vals,
-   'distinct core-distinct, 'sort-by core-sort-by, 'some core-some, 'every? core-every?,
+   'distinct core-distinct, 'sort core-sort, 'sort-by core-sort-by, 'some core-some, 'every? core-every?,
    'get core-get, 'first core-first, 'rest core-rest, 'seq core-seq, 'empty? core-empty?,
    'count core-count, 'cons core-cons, 'concat core-concat, 'nth core-nth, 'last core-last,
    'peek core-peek, 'subvec core-subvec, 'writ.prove.term/closed? core-closed?,

@@ -87,6 +87,11 @@ The manifest covers these parts of an end-to-end code claim:
   which is how a step's outcomes and the routing code are both read, and
   decides whether a loop's states bound it (`loop-bound`), a termination
   argument the static check accepts in place of descent or a measure.
+  A closed form past 1024 nodes is read as `opaque`, and a path that holds
+  one, or that stops following a loop whose later rounds may call a step, is
+  `:unread`: the step call it may hide is no transition, so
+  `writ.spec.routing` leaves the path open, for a driver and for steps that
+  call each other alike. `loop-bound` only refuses more for either limit.
   `writ.spec.routing` turns those paths into the code's transitions and
   judges them against the graph. They are trusted because their verdicts
   are not tested afterwards: a route judged the graph's statically gets no
@@ -1105,6 +1110,118 @@ The manifest covers these parts of an end-to-end code claim:
   does and `(apply + [nil])` is `(+ nil)`; it is re-associated only over
   integers. `(drop n (seq v))` is read as `(drop n v)` only for an integer
   `n`, as a vector's `drop` tests `n` before it is walked.
+  Symbolic evaluation reads `sort`, `sort-by`, `distinct`, ordered filtered
+  seqs, `(apply <= / < / >= / > xs)`, aggregates over filters closing over
+  maps, and record folds over sequences of unknown length (writ-6h6):
+  `(distinct xs)` is exact on known-length sequences (up to 16 elements), a
+  no-op on already-distinct collections, and a `:distinct` view step on
+  vectors and views of unknown length whose count is bounded in `[0, n]`,
+  at least 1 when non-empty, and equal to `n` iff elements are pairwise
+  distinct (failing side at fresh witness keys, holding side instantiated at
+  ground index pairs). Ordered filtered seqs support `vec`, `first`, `rest`,
+  `last`, `vector?` and `seq?`, while unordered sets never expose an element
+  order unless sorted. `fn-sig` / `sig-parts` read closed-over maps, vectors,
+  sets and unions so aggregates over filters closing over maps stay
+  consistent across equal closures. `(sort xs)` and `(sort-by k xs)` over
+  views of unknown length produce a fresh `:seqv` of the same count, ordered
+  by `<=` (or `<` for `sort` on already-distinct integer views), with
+  forward and backward membership connecting its elements to the source
+  view; `(apply <= / < / >= / > xs)` throws on empty and quantifies over
+  adjacent/ordered pairs. A record fold `(reduce f init xs)` over a `:seqv`
+  discovers preserved fields by fixed-point iteration and relates folds over
+  the same sequence and initial record by bisimulation induction checked in
+  the formula itself. Quantifier and distinctness axiom emission tracks
+  polarity (omitting dead antecedent axioms only), `lift` drops alternatives
+  syntactically contradicted by the current path, and `splits` splits
+  `(every? (fn [p] (and a b)) xs)` and non-recursive defn calls whose bodies
+  split (recording unfolded names for `verify`). Soundness invariants keep
+  these tight: `seq-append` clears `:distinct` (and `merge-same` intersects
+  it), `infer-view-type` and `view-key-type` widen or refuse `:seqv` suffixes
+  and `:amap` `:stores` of incompatible types before sorting and distinctness
+  witness generation, `sig-parts` and every `sig-set` variant (including
+  `:interval`) retain observable collection flags (`set-flags`: `:clj-set`,
+  `:distinct`, `:ordered`, `:kind`), `merge-key` partitions `:set` values by
+  `set-flags` (and `merge-sets` preserves matching `:ordered` and `:kind`) so
+  conditional merges never erase set/seq/vector identity, `fn-sig` encodes
+  callable set elements structurally via `sig-parts` instead of flattening
+  shapes,
+  `view-agg` keys aggregates by view `:proj` (`:keys`, `:vals`, `:entries`),
+  `core-set` / `clj-set` strip `:ordered` and `:kind` while `core-seq?`,
+  `core-contains?`, `apply-fn`, and `equal-seqs` distinguish actual Clojure sets
+  (`:clj-set`) from guarded vectors (`:kind :vector`, where `contains?` checks
+  integer index bounds `0 <= k < count`) and unordered distinct seqs so
+  `(seq #{x})` is `seq?` and never compares unequal to `[x]` by shape alone,
+  `set-conj` and `set-disj` build fresh `:set` maps (dropping stale `:interval`,
+  `:pred`, `:obj`, `:closed-elems`, and `:closed` metadata) whenever membership
+  changes, record-fold induction checks exact record shape, presence guards, field/store types (requiring guarded
+  `:index` equalities to be syntactically entailed by active guards), and
+  `seq-nth` elements (covering `:off` and `:sfx`), and `run-once` keys memos
+  by `:total` mode so hypothesis-cached bodies never skip totality obligations.
+  The evaluation is `symbolic.clj` and, under `symbolic/`, `state.clj` (fresh
+  names, paths and throws), `value.clj` (values, merging and lifting),
+  `unbounded.clj` (maps and vectors of unknown size), `vars.clj` (a
+  variable's value by its type), `coll.clj` (equality, lookups, applying a
+  fn), `signature.clj` (which fn a fn value is), `views.clj` (quantifiers,
+  aggregates, `distinct` and `sort`), `fns.clj` and `evaluate.clj`. All are
+  pinned.
+  `writ.prove-false-laws-test` keeps false laws the symbolic prover used to
+  prove, most of them because it read a call as a throw, which a partial
+  proof takes as done, where Jolt returns a value. What it assumes now:
+  a string is a seq of chars of unknown length, not a value `count`,
+  `first` or `nth` throws on; `sort`, `sort-by` and `(apply <= xs)` over keys
+  that are no integers are given up on, as is `nth` of a seq the model holds
+  as a guarded set; a set's equal elements count once under `map`, `sort` and
+  `mapcat`. Two sets of unknown elements are `=` by a fresh element of each
+  shape theirs may have (`elem-tmpls`), and by a boolean of the solver's where
+  that is not known. Two maps of unknown size are `=` when they agree at a
+  fresh key of every key type either may hold and at each key given to them
+  one by one (`key-cover`). `assoc` on a vector of unknown length keeps the
+  vector's type only for an item of it, to the shape (`of-shape?`), and gives
+  up otherwise. Every fact in `:defs` is assumed on all paths, so one worked
+  out while the path ruled an alternative out is stated under that path
+  (`facts!`), and what is memoised for later paths is worked out on none
+  (`off-path`).
+  `map`, `filter`, `keep` and `concat` throw only once their seq is walked,
+  so where walking it would throw their value is given up on (`lazily`), and
+  so is an image under a fn that throws, whose set may be empty. `keys` and
+  `vals` of a map of unknown size are nil where it has no entry, unless read
+  by a fn that takes nil as an empty seq (`ev-args`); a sum is one
+  only from an integer, over elements that are all integers; and a map given
+  a key its type does not have, as `(assoc m -1 x)` of a `(Map Nat Int)` is,
+  has its entry there quantified over too (`stray-elems`). Under `:total` a
+  fn mapped or filtered over a view is run at any element (`step-view`), as
+  a count reads none; an argument that threw makes its call throw; and
+  `(contains? #{} x)` still evaluates `x`.
+- **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
+  took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
+  known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.
+- **Induction hypotheses:** a proof says a law holds or throws, but
+  `writ.prove.scheme/ih-for` takes the law at a smaller value as true. So the
+  cases of an induction with hypotheses are proved under `:total`, where a
+  throw is not done (`induction-case`). Before this `(< (nth v 0) (nth v
+  0))` was proved: it throws at `[]`, and taken as true of the tail it is a
+  false hypothesis. An induction one of whose cases throws is tried again
+  guarded (`:guarded` in the trace, which `writ.prove.check` replays the same
+  way): a throw is done there, and a goal reads only the hypotheses that
+  returned if it did (`those-that-returned`). A goal that returned ran every
+  call it does not choose between, and `writ.prove.returns` says a hypothesis
+  returned when it is made of those calls and of fns that never throw. The
+  calls are compared as they stand, not unfolded, since unfolding a helper
+  may drop a call in it that throws. It is
+  read without the lemmas, whose right sides the goal may not have run; an
+  equation split on puts no call in (`split-equation`), as the call may be
+  one the goal did not run; and a guarded case is not cross-fertilised or
+  generalised, and an element-by-element goal in one gets no hypothesis.
+  A lemma is still read as true where it throws: a rewrite by `(= (f x) (g
+  x))` where `g` throws and `f` does not loses the inputs at which only `g`
+  does. The tests of the lemma are what catch that, as they do a law that
+  throws. In an induction that is not guarded, a hypothesis with a
+  hypothesis of its own has the same gap, still open: where that one throws
+  at the smaller value the law says nothing there, but the rewriter may drop the call that throws and use the
+  conclusion. `(=> (cons (nth ss 0) ov) (seq ov))` is proved by induction on
+  `ss`, and is false at `ov` `[]`, `ss` `["a"]`. Closing it takes a proof
+  that a law's hypotheses never throw wherever its induction hypothesis or
+  its use as a lemma assumes them.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

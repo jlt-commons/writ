@@ -83,11 +83,14 @@
 (defn- lt [ctx a b]
   [:le (lin->term (lin+ (lin+ (lin-of ctx b) (lin* -1 (lin-of ctx a))) {:c -1 :m {}}))])
 
-(defn- nth-rule [v i d]
+(declare seq-value?)
+
+(defn- nth-rule [ctx v i d]
   (let [miss (if (= ::none d) [:bottom] d)]
     (cond
       (= :nil (head v)) (if (= ::none d) [:nil] d)
-      (neg? i) miss
+      ;; nth of nil is nil at a negative index too, so v is not to be nil
+      (neg? i) (when (seq-value? ctx v) miss)
       (= :sq (head v))
       (let [e (second v)]
         (case (head e)
@@ -561,13 +564,14 @@
       (and (= 3 n) (default-unread? ctx a b))
       [:call 'nth a b]
       (and (<= 2 n 3) (t/int-lit? b))
-      (nth-rule a (second b) (if (= 3 n) (nth args 2) ::none))
+      (nth-rule ctx a (second b) (if (= 3 n) (nth args 2) ::none))
       ;; an integer index into a known head: the head at 0, else one less
       ;; into the tail.  At a negative index nth throws, so the test can be
-      ;; (<= i 0), and the other case says i >= 1
+      ;; (<= i 0), and the other case says i >= 1.  With a default it gives
+      ;; that there, as it does in the tail at one less
       (and (<= 2 n 3) (int-term? ctx b) (= :sq (head a)) (= :econs (head (second a))))
       (let [[_ h e] (second a)]
-        [:if [:call '<= b [:lit 0]] h
+        [:if [:call (if (= 3 n) '= '<=) b [:lit 0]] h
          (into [:call 'nth [:sq e] [:call 'dec b]] (drop 2 args))])
       :else nil))))
 
@@ -1240,6 +1244,13 @@
    ;; every rewrite of an attempt, across its contexts, for its telemetry
    :burned burned
    :fuel (atom (or fuel 20000))})
+
+(defn without-lemmas
+  "ctx with its facts and types alone: no hypotheses, no lemmas, and
+  nothing kept that was worked out with them."
+  [ctx]
+  (assoc ctx :ih [] :lemmas [] :lemma-index (delay (index-rules []))
+         :memo (atom {}) :int-memo (atom {}) :stuck (atom #{}) :held (atom #{}) :used-ih (atom 0)))
 
 ;; --- ground terms: the normaliser against the runtime ----------------------------
 
