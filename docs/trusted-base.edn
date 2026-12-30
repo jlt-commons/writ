@@ -239,7 +239,7 @@
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
-   :sha256 "06fed768961fc5f01c90336f64e2d9d056b692daaeb5bfe40a6ce56afd34a6ca"}
+   :sha256 "7723f90d993a4dc1fdcd1320ec5c689d8759d76a42a44e3d2190e2813d8bbad4"}
   {:path "src/writ/spec/check_scope.clj"
    :sha256 "1dc563f1b4146583b66884acb30c5e5cf61fb87d08dd4ef6e6e6dfe2ae373872"}
   {:path "src/writ/spec/effects.clj"
@@ -311,7 +311,7 @@
   {:path "src/writ/spec/state_search.clj"
    :sha256 "761f036f795214c424f72a42d50e140c1189acdb7d0823ea1744a81666483894"}
   {:path "src/writ/spec/static.clj"
-   :sha256 "fe3346371db584c0fef9e76b15da6c056950755cb7ee13cd2ecb31c7edc1af18"}
+   :sha256 "db0094502e7c6d3963dc0433bc8bc2bb2122ce34ff8cb2add24932769590bf38"}
   {:path "src/writ/spec/step_callers.clj"
    :sha256 "6dffa917229321c0a5fcf037b59f1739ad1d25b29cf23e2eb114866784ada6cd"}
   {:path "src/writ/spec/surface.clj"
