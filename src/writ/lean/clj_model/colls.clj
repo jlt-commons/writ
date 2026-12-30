@@ -553,6 +553,47 @@
    (chain-fold 'CljM.strC '[[cs CljM.V]] OS '(Option.some "")
                (bindS '(CljM.str1 h) ['a] (bindS '(CljM.strC t) ['b] '(Option.some (String.append a b)))))
    (defm 'CljM.str '[[args CljM.V]] OV (bindS '(CljM.strC args) ['s] (someV (c 'vstr 's))))
+   ;; pr-str on values whose Jolt printed form is exact (nil, bool, long/BigInt, string with
+   ;; Jolt's 7 backslash escapes, keyword, symbol, vector, list, ordered seq); none elsewhere
+   (defm 'CljM.prEscC [['h 'Char] ['r LC]] LC
+     '(if (== (Char.toNat h) 8) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 98) r))
+          (if (== (Char.toNat h) 9) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 116) r))
+              (if (== (Char.toNat h) 10) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 110) r))
+                  (if (== (Char.toNat h) 12) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 102) r))
+                      (if (== (Char.toNat h) 13) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 114) r))
+                          (if (== (Char.toNat h) 34) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 34) r))
+                              (if (== (Char.toNat h) 92) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 92) r))
+                                  (List.cons h r)))))))))
+   (defm 'CljM.prEscL [['a LC]] LC (lmatch 'a LC 'CljM.noChars '[h t] '(CljM.prEscC h (CljM.prEscL t))))
+   (defm 'CljM.prWrap '[[o Bool] [open String] [close String] [it CljM.V] [r (Option String)]] OS
+     (list 'if 'o
+           (list 'if '(CljM.isNil it) '(Option.some (String.append open close))
+                 (list 'if '(CljM.isCons it)
+                       (bindS 'r ['s] '(Option.some (String.append open (String.append s close))))
+                       noneS))
+           noneS))
+   (defm 'CljM.prJoin '[[h CljM.V] [t CljM.V] [ra (Option String)] [rb (Option String)]] OS
+     (list 'if '(CljM.isCons h) noneS
+           (bindS 'ra ['a]
+                  (list 'if '(CljM.isNil t) '(Option.some a)
+                        (list 'if '(CljM.isCons t)
+                              (bindS 'rb ['b] '(Option.some (String.append a (String.append " " b))))
+                              noneS)))))
+   (defm 'CljM.prStr1 '[[v CljM.V]] OS
+     (vm 'v OS noneS
+         {'vnil [[] '(Option.some "nil")]
+          'vbool [['b] '(Option.some (if b "true" "false"))]
+          'vlong [['i] '(Option.some (if (CljM.inLong i) (Int.repr i) (String.append (Int.repr i) "N")))]
+          'vstr [['s] '(Option.some (String.append "\"" (String.append (String.ofList (CljM.prEscL (String.toList s))) "\"")))]
+          'vkw [['s] '(Option.some (String.append ":" s))]
+          'vsym [['s] '(Option.some s)]
+          'vvec [['it] '(CljM.prWrap true "[" "]" it (CljM.prStr1 it))]
+          'vlist [['it] '(CljM.prWrap true "(" ")" it (CljM.prStr1 it))]
+          'vlseq [['o 'it] '(CljM.prWrap o "(" ")" it (CljM.prStr1 it))]
+          'vment [['_k '_w] noneS]
+          'vcons [['h 't] '(CljM.prJoin h t (CljM.prStr1 h) (CljM.prStr1 t))]}))
+   (defm 'CljM.prStr '[[v CljM.V]] OV
+     (list 'if '(CljM.isCons v) noneV (bindS '(CljM.prStr1 v) ['s] (someV (c 'vstr 's)))))
    ;; clojure.string/join: str of each element, the separator str'd between them
    (chain-fold 'CljM.joinC '[[sep String] [cs CljM.V]] OS '(Option.some "")
                (bindS '(CljM.str1 h) ['a]

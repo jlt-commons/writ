@@ -234,12 +234,14 @@
 (defn- measures
   "The measures tried for a group of k arguments and m members, in order:
    - the summed weight of the arguments (no accumulator: every call walks into its data);
-   - for each position i, the weight of argument i - 1, plus m - 1 - t: one argument walks into
-     its data and the others accumulate; a call to a later member on the same data (an arity
-     calling the next, `([xs] (f xs 0))`) decreases the second part. The default fuel bounds
-     the entry's data weight + 1, which the - 1 leaves room for."
+   - for each position i, the weight of argument i - 1 (one argument shrinks on every call,
+     including mutual recursion with an accumulator), and when m > 1, also plus m - 1 - t (a
+     call to a later member on the same data, `([xs] (f xs 0))`, decreases the second part).
+   The default fuel bounds the entry's data weight + 1, which the - 1 leaves room for."
   [k m]
-  (into [{:sum true}] (map (fn [i] {:pos i :m m}) (range k))))
+  (into [{:sum true}]
+        (concat (map (fn [i] {:pos i :m 1}) (range k))
+                (when (> m 1) (map (fn [i] {:pos i :m m}) (range k))))))
 
 (defn- mu-app [mu t xs]
   (if (:sum mu)
@@ -690,14 +692,15 @@
 ;; ── The conformance goal ────────────────────────────────────────────────────────────────
 
 (defn- context
-  "The locals of `lctx` that `q-body` mentions (but `r-id`), with those their types mention and
-   the hypotheses about them (`n < 1000` from the law's `=>`), in the order of `lctx`, as binders
-   [id name type]: the law's variables `Q` reads (`(= (f () acc) acc)`). The group's theorems are
+  "The locals of `lctx` that `q-body` or `F` mentions (but `r-id`), with those their types
+   mention and the hypotheses about them (`n < 1000` from the law's `=>`), in the order of
+   `lctx`, as binders [id name type]: the law's variables `Q` reads (`(= (f () acc) acc)`) and
+   any law parameters (including fn binders) captured inside `F`. The group's theorems are
    stated for every value of them: left free, they would be taken by whatever local of a later
    proof has the same id."
-  [lctx q-body r-id]
+  [lctx q-body F r-id]
   (let [type-fvars #(some-> (get lctx %) :type fvars-in)
-        ids (loop [ids #{} todo (remove #{r-id} (fvars-in q-body))]
+        ids (loop [ids #{} todo (concat (remove #{r-id} (fvars-in q-body)) (fvars-in F))]
               (if-let [[id & more] (seq todo)]
                 (if (ids id) (recur ids more)
                     (recur (conj ids id) (concat more (type-fvars id))))
@@ -714,7 +717,7 @@
   (when-let [{:keys [k F tag args expr]} (fix-call (:type g))]
     (let [r-id (fresh-id)
           q-body (replace-subterm (:type g) expr (e/fvar r-id))]
-      {:grp {:k k :F F :tag tag :q-body q-body :r-id r-id :ctx (context (:lctx g) q-body r-id)}
+      {:grp {:k k :F F :tag tag :q-body q-body :r-id r-id :ctx (context (:lctx g) q-body F r-id)}
        :args args})))
 
 (defn- group-key [{:keys [k F q-body r-id]}] [k F (e/abstract1 q-body r-id)])
