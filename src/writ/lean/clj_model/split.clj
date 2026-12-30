@@ -55,7 +55,8 @@
             [writ.lean.reduce :as red]
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
-            [writ.lean.clj-model.boundary :as b]))
+            [writ.lean.clj-model.boundary :as b]
+            [writ.lean.clj-model.proof :as proof]))
 
 (defn- nm [s] (name/from-string s))
 (defn- const
@@ -1030,11 +1031,11 @@
 
 (defn check-split-conforms!
   "Admit `f.conforms` with a `proof` the kernel checks; mark f :proved. Throws when no proof is
-   found or the kernel rejects it."
-  [f]
+   found or the kernel rejects it. Optional `opts` map forwards `:steps` / `:deadline` to `proof`."
+  [f & [opts]]
   (let [{:keys [pairs statement] :as i} (b/info f)
         goal (:type-ansatz (a/elab-signature (a/env) pairs statement))
-        p (proof (a/env) goal {:deadline config/*deadline*})]
+        p (proof (a/env) goal (merge {:deadline config/*deadline*} opts))]
     (swap! state/lean-env env/check-constant (env/mk-thm (name/from-string (str f ".conforms")) [] goal p))
     (reset! (:status i) :proved)
     :proved))
