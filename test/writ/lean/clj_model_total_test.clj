@@ -574,6 +574,40 @@
               [ps gid] (tp/fresh-mvar ps0 ty lctx)]
           (is (nil? (deep/prove-isSome-memC ops ps gid {:x x-val :it chain}))))))))
 
+(deftest a-closed-goal-is-proved-once-up-to-binder-names
+  ;; total_deep's closed goals share total_cache with the goals that have a context: the second
+  ;; of two that differ in a binder's name takes the first's proof
+  (proof/install-library!)
+  (let [env (a/env)
+        stmt (fn [b x] (tt/eqb (e/app (e/lam b tt/bool-ty x :default) tt/btrue) tt/btrue))
+        proved (atom 0)
+        ops {:prove-closed (fn [ps g] (swap! proved inc)
+                             (tp/assign-mvar ps g {:kind :exact :term (tt/refl tt/btrue)}))}
+        prove (fn [ty] (second (@#'deep/prove-forall-closed ops (first (tp/start-proof env ty)) ty)))]
+    (binding [tcache/*proved* (atom {})]
+      (let [p1 (prove (stmt "x" (e/bvar 0)))
+            p2 (prove (stmt "y" (e/bvar 0)))]
+        (is (= p1 p2))
+        (is (= 1 @proved))
+        (is (env/verifies? env (stmt "y" (e/bvar 0)) p2) "the kernel accepts it for the second"))
+      (prove (stmt "x" tt/btrue))
+      (is (= 2 @proved) "another goal is proved for itself"))))
+
+(deftest a-tactic-out-of-budget-is-run-again-under-a-larger-one
+  ;; what the failure cache keeps must not depend on the heartbeats that were left
+  (proof/install-library!)
+  (let [run @#'total/run
+        ty (e/app* (tt/const "Eq" [tt/one]) tt/nat (tt/nat-lit 2) (tt/nat-lit 2))
+        [ps id] (tp/start-proof (a/env) ty)
+        try-in (fn [hb] (try (config/with-limits (config/heartbeats-left hb) nil
+                               (count (second (run ps id '(omega) true))))
+                             (catch clojure.lang.ExceptionInfo ex
+                               (if (some config/budget-error? (take-while some? (iterate ex-cause ex))) :budget :failed))))]
+    (with-bindings {#'total/*failed* (atom #{})}
+      (is (= :budget (try-in 0)))
+      (is (empty? @@#'total/*failed*))
+      (is (= 0 (try-in 1000000))))))
+
 (defn- assert-tactic-refusal!
   "Assert that `(thunk)` fails with an expected tactic refusal (not budget, recursion-depth,
    out-of-steps, or implementation error)."
