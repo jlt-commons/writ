@@ -29,7 +29,8 @@
             [writ.spec.graph :refer [default-depth graph-edges graph-flow-errors
              graph-rule-errors graph-runs graph-start-errors guard-draws
              invariant-errors vacuous-invariants]]
-            [writ.spec.fit :refer [code-seeds compared-fields field-literals tenv-of type-env-of]]
+            [writ.spec.plan :refer [tenv-of]]
+            [writ.spec.fit :refer [code-seeds compared-fields field-literals type-env-of]]
             [writ.spec.instrument :refer [component-laws entry unwrap! unwritten? wrap!]]
             [writ.spec.report :refer [format-report]]
             [writ.spec.model-check :as model-check]
@@ -58,6 +59,19 @@
   [deps]
   (into {} (map #(type-env-of (get @registry %) %)) deps))
 
+(defn- built-on-opts
+  "The options of the check of spec dep, which the spec checked under opts
+  builds on. Asking this check for :kernel asks dep for proof, unless dep
+  asks for :kernel itself; then its check runs the kernel, as on its own,
+  but where opts say :kernel false."
+  [dep opts]
+  (-> (select-keys opts [:cache :cache-dir :seed :fuel :require])
+      (cond-> (and (= :kernel (:require opts)) (not= :kernel (:require (get @registry dep))))
+        (assoc :require :proved)
+        (false? (:kernel opts)) (assoc :kernel false))
+      ;; what this spec's laws reach in the component is noted by this check
+      (assoc :adequacy false :coverage false)))
+
 (defn- imports-of
   "What spec-ns imports from the specs its :uses names: {:lemmas [{:name
   :prop}] :tenv :report [{:spec :imported :skipped}]}.  Each is checked
@@ -71,11 +85,7 @@
              ", which uses it back: specs may not use each other in a cycle"))
     (reduce (fn [acc dep]
               (let [r (binding [*using* (conj *using* spec-ns)]
-                        (check dep (-> (select-keys opts [:cache :cache-dir :seed :fuel :require])
-                                       (cond-> (= :kernel (:require opts)) (assoc :require :proved))
-                                       ;; what this spec's laws reach in the
-                                       ;; component is noted by this check
-                                       (assoc :adequacy false :coverage false :kernel false))))
+                        (check dep (built-on-opts dep opts)))
                     proved (:writ.spec/proved-props r)
                     ;; a law that holds but is closed, or only witnessed, has
                     ;; nothing to instantiate: only an unproved forall is missed
@@ -108,9 +118,7 @@
             (let [[ins] (bgraph/spec-of t)
                   r (when (and ins (not (contains? (conj *using* spec-ns) ins)))
                       (binding [*using* (conj *using* spec-ns)]
-                        (check ins (-> (select-keys opts [:cache :cache-dir :seed :fuel :require])
-                                       (cond-> (= :kernel (:require opts)) (assoc :require :proved))
-                                       (assoc :adequacy false :coverage false :kernel false)))))
+                        (check ins (built-on-opts ins opts))))
                   relying (vec (sort-by str (map :name (filter #(contains? (:relies %) t) laws))))]
               (if-not r
                 acc
@@ -205,7 +213,8 @@
   skips the gap check; :mutants adds mutants of each fn's source to its
   stand-ins), :prove (false skips the prover), :fuel (the
   rewrites the prover may make on one attempt, default 20000) and :require
-  (:proved or :tested, in place of the spec's own), :prover (knobs of
+  (:kernel, :total, :proved or :tested, in place of the spec's own; :kernel
+  runs writ's kernel unless :kernel is false), :prover (knobs of
   the prover over writ.prove/default-config, for a bench to try) and
   :profile (true attaches each symbolic law's quantified-instantiation profile
   and its bounded text summary), :explain (true
@@ -768,7 +777,10 @@
                              {:spec-ns spec-ns :target target :writ-version writ-version}
                              results tenv kopts
                              (fn [] ((requiring-resolve 'writ.lean.clj-model.laws/check-laws) spec-ns results tenv kopts))))]
-        (assoc st :results results :kernel-evidence evidence :kernel-certificates certificates
+        ;; what reads opts after this, the invariants' compositions and the shell's laws,
+        ;; is taken to the kernel as this check's laws were
+        (assoc st :opts (assoc opts :kernel (or k true))
+               :results results :kernel-evidence evidence :kernel-certificates certificates
                :kernel-cache cache
                :kernel-summary ((requiring-resolve 'writ.lean.clj-model.laws/coverage) results)))
       st)))

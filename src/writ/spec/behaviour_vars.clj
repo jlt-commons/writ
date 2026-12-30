@@ -33,6 +33,7 @@
             [clojure.string :as str]
             [clojure.walk :as walk]
             [writ.evidence :as evidence]
+            [writ.source :as source]
             [writ.lean.clj-model.state :as st]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.effects :as effects]
@@ -667,18 +668,17 @@
 
 (defn init-values
   "sym -> the value the target's source gives var sym, (def sym (atom <data>)), for each of
-  e's vars whose source gives data; the others are left out (the first step's obligation
-  then ranges over every value of their shapes)."
+  e's vars whose source gives data; the others, and one defined by another form than the
+  source's top-level def, are left out (the first step's obligation then ranges over every
+  value of their shapes)."
   [e]
   (let [target (:target e)
-        forms (try (let [f (some-> (str (str/replace (str target) "." "/") ".clj") (str/replace "-" "_"))
-                             url (or (clojure.java.io/resource f)
-                                     (clojure.java.io/resource (str/replace f #"\.clj$" ".cljc")))]
-                         (when url (read-string (str "[" (slurp url) "]"))))
-                   (catch Throwable _ nil))
-        declared (set (map first (declared e)))]
+        forms (some-> (source/source-url target) source/read-forms)
+        declared (set (map first (declared e)))
+        lines (source/definition-lines forms)
+        elsewhere? (fn [sym] (some-> (find-ns target) (ns-resolve sym) (source/misplaced lines)))]
     (into {} (for [f forms
-                   :when (and (seq? f) (= 'def (first f)) (contains? declared (second f)))
+                   :when (and (seq? f) (= 'def (first f)) (contains? declared (second f)) (not (elsewhere? (second f))))
                    :let [init (last f)]
                    :when (and (seq? init) (contains? init-heads (first init)) (= 2 (count init)) (data? (second init)))]
                [(second f) (if (= 'agent (first init)) {:value (second init) :pending []} (second init))]))))

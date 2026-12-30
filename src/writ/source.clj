@@ -63,7 +63,7 @@
   "Read every top-level form from `source` (a path, File, URL, or Reader) with
    `*read-eval*` false and `:read-cond :allow`. After an initial `(ns ...)` form
    (or in `:ns` when given), subsequent forms are read in that namespace so `::k`
-   and `::alias/k` resolve as when compiled.
+   and `::alias/k` resolve as when compiled. Each list form carries its :line.
 
    Returns a vector of forms on success, or `{::unreadable detail}` (with the
    original exception in `::cause` metadata) if any form fails to read — never
@@ -76,7 +76,7 @@
          eof (Object.)
          err (Object.)
          failure (volatile! nil)]
-     (with-open [r (java.io.PushbackReader. (io/reader source))]
+     (with-open [r (clojure.lang.LineNumberingPushbackReader. (io/reader source))]
        (loop [forms [], the-ns init-ns]
          (let [form (try (binding [*ns* the-ns *read-eval* false]
                            (read {:eof eof :read-cond :allow} r))
@@ -220,23 +220,30 @@
 
 ;; ── Registered sources (defmodel) ───────────────────────────────────────────────────────
 
-(defonce ^{:doc "\"ns/name\" -> {:form (fn name ...) :ns ns-sym}: explicitly registered sources."}
+(defonce ^{:doc "\"ns/name\" -> {:form (fn name ...) :ns ns-sym}: explicitly registered sources,
+  with the fn the var held as :value when it is known."}
   registry (atom {}))
 
 (defn register!
-  "Record the source of `ns-sym/fname`: `fn-form` read in `ns-sym`."
-  [ns-sym fname fn-form]
-  (swap! registry assoc (str ns-sym "/" fname) {:form fn-form :ns ns-sym}))
+  "Record the source of `ns-sym/fname`: `fn-form` read in `ns-sym`. `value`, when given, is the
+   fn it defines, and the source stands only while the var holds it."
+  ([ns-sym fname fn-form]
+   (swap! registry assoc (str ns-sym "/" fname) {:form fn-form :ns ns-sym}))
+  ([ns-sym fname fn-form value]
+   (swap! registry assoc (str ns-sym "/" fname) {:form fn-form :ns ns-sym :value value})))
 
 (defn registered
   "Snapshot of all explicitly registered sources (\"ns/name\" -> {:form :ns})."
   []
-  @registry)
+  (update-vals @registry #(dissoc % :value)))
 
 (defn registered-source
-  "The explicitly registered source {:form :ns} for var `v`, or nil."
+  "The explicitly registered source {:form :ns} for var `v`, or nil when it has none or was
+   given another value since."
   [v]
-  (get @registry (str (ns-name (:ns (meta v))) "/" (:name (meta v)))))
+  (when-let [entry (get @registry (str (ns-name (:ns (meta v))) "/" (:name (meta v))))]
+    (when (or (not (contains? entry :value)) (identical? (:value entry) @v))
+      (dissoc entry :value))))
 
 ;; ── Indexed namespace sources & cache ───────────────────────────────────────────────────
 
@@ -260,6 +267,36 @@
 (defn- head-in? [f hs]
   (and (seq? f) (contains? hs (first f)) (symbol? (second f))))
 
+(defn definition-lines
+  "{name #{line ...}} of top-level forms `fs`: the lines a var each of them names has when
+   its last definition here is the one loaded, that definition's line and the line of any
+   `declare` after it, which resets the var's. Empty for forms read without lines."
+  [fs]
+  (reduce (fn [acc f]
+            (let [line (:line (meta f))
+                  defines (fn [ns] (reduce #(assoc %1 %2 #{line}) acc ns))]
+              (cond
+                (or (nil? line) (not (seq? f))) acc
+                (head-in? f '#{def defn defn- defmulti clojure.core/defn clojure.core/defn-}) (defines [(second f)])
+                (head-in? f '#{defrecord}) (defines (record/constructor-names (second f)))
+                (refine-pred-name f) (defines [(refine-pred-name f)])
+                (= 'declare (first f)) (reduce #(update %1 %2 (fnil conj #{}) line) acc (filter symbol? (rest f)))
+                :else acc)))
+          {} fs))
+
+(defn misplaced
+  "Why var `v` is not what the top-level definition of its name says, given `lines`
+   (`definition-lines`), or nil: `v` was defined at another line, by a form inside another
+   one, after an `in-ns`, or by a file changed since it was loaded, so the definition read is
+   not the one that runs."
+  [v lines]
+  (let [{nm :name line :line} (meta v)
+        at (get lines nm)]
+    (when (and at (not (contains? at line)))
+      (str v " was defined at line " (or line "?") ", and the last top-level definition of `" nm
+           "` in its file is at line " (first (sort at))
+           ": load the file again if it changed, or define it once, at the top level"))))
+
 (defn index-forms
   "Index top-level forms `fs` for source lookup:
    - closed multimethods expanded via `writ.multi/expand-forms` (falling back to `fs`
@@ -270,7 +307,8 @@
    - defs kept as-is
    - `::methods`: `{name #{dispatch-value}}` of the namespace's defmethods
    - `::records`: `{ctor-name {:record R :fields [...] :kind :ctor|:map}}` of its defrecords
-   - `::refines`: `{Name? form}` of its `(refine Name …)` forms (`refine-pred-name`).
+   - `::refines`: `{Name? form}` of its `(refine Name …)` forms (`refine-pred-name`)
+   - `::lines`: `definition-lines` of the forms.
    Of two definitions of one name the later is kept, as when the file loads."
   [fs]
   (let [expanded (try (multi/expand-forms fs) (catch Exception _ fs))
@@ -291,7 +329,8 @@
                      {} expanded)
         of-kind (fn [k] (into {} (keep (fn [[nm [k' x]]] (when (= k k') [nm x]))) defs))]
     (assoc (of-kind ::form)
-           ::methods methods ::records (of-kind ::records) ::refines (of-kind ::refines))))
+           ::methods methods ::records (of-kind ::records) ::refines (of-kind ::refines)
+           ::lines (definition-lines fs))))
 
 (defn read-file-defns
   "Read and index `source` in namespace `ns-sym`, returning the indexed map or
@@ -311,17 +350,29 @@
         (swap! ns-cache assoc ns-sym defns)
         defns)))
 
+(defn- fn-ns
+  "The munged name of the namespace fn `f`'s class says it was made in, or nil when the class
+   names none."
+  [f]
+  (second (re-matches #"(?:class )?([^$]+)\$.*" (str (class f)))))
+
 (defn closed-multimethod?
   "True unless `v` holds a MultiFn whose runtime dispatch values differ from those
-   defined in its source (`defns`'s `::methods`)."
+   defined in its source (`defns`'s `::methods`), or one of whose methods another
+   namespace put in place of the source's."
   [v defns]
   (or (not (instance? clojure.lang.MultiFn @v))
-      (= (set (keys (methods @v))) (get-in defns [::methods (:name (meta v))]))))
+      (let [ms (methods @v)
+            home (munge (str (ns-name (:ns (meta v)))))]
+        (and (= (set (keys ms)) (get-in defns [::methods (:name (meta v))]))
+             (every? #(contains? #{nil home} (fn-ns %)) (vals ms))))))
 
 (defn lookup-defn
   "Look up var `v` in indexed namespace forms `defns` (as returned by `index-forms`,
    `read-file-defns`, or `read-ns-defns`):
    - returns `defns` unchanged when it is `{::unreadable detail}`
+   - returns `{::unreadable detail}` when the file's definition is not the one `v` was
+     loaded from (`misplaced`)
    - returns `{:form defn-form :ns nsym}` (with `:file` when non-nil) for a defn or
      closed multimethod
    - returns `{:record {:record R :fields [...] :kind :ctor|:map} :ns nsym}` (with
@@ -336,13 +387,16 @@
      defns
      (let [nm (:name (meta v))
            base (cond-> {:ns nsym} file (assoc :file file))]
-       (if-let [form (get defns nm)]
-         (when (and (defn-form? form) (closed-multimethod? v defns))
-           (assoc base :form form))
-         (let [rec (get-in defns [::records nm])
-               refine (get-in defns [::refines nm])]
-           (cond rec (assoc base :record rec)
-                 refine (assoc base :refine refine))))))))
+       (when-let [found (if-let [form (get defns nm)]
+                          (when (and (defn-form? form) (closed-multimethod? v defns))
+                            (assoc base :form form))
+                          (let [rec (get-in defns [::records nm])
+                                refine (get-in defns [::refines nm])]
+                            (cond rec (assoc base :record rec)
+                                  refine (assoc base :refine refine))))]
+         (if-let [why (misplaced v (::lines defns))]
+           {::unreadable why}
+           found))))))
 
 (defn- source-key
   "Canonical identity for a source `s` (File or URL) so a File and a file: URL
@@ -360,7 +414,8 @@
   "Look up var `v`'s source definition from its file via the unified reader:
    - returns nil when `v` has no resolvable :file metadata (e.g. defined or redefined
      at the REPL) or is not found
-   - returns `{::unreadable detail}` when the file does not read in full
+   - returns `{::unreadable detail}` when the file does not read in full, or its definition
+     is not the one `v` was loaded from (`misplaced`)
    - returns `{:form defn-form :ns ns-sym :file file}` for a defn or closed multimethod
    - returns `{:record {:record R :fields [...] :kind :ctor|:map} :ns ns-sym :file file}`
      for a defrecord constructor

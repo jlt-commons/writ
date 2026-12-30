@@ -148,7 +148,10 @@
          (when-let [n (report-least-held ts)]
            (str " (each on at least " n " inputs that met its hypothesis)")))))
 
-(defn- kernel-checked? [r] (evidence/kernel-checked? r))
+(defn- taken?
+  "Did writ's kernel check law result r, under an assumption of its own or not?"
+  [r]
+  (= :kernel-checked (get-in r [:kernel :status])))
 
 (defn- report-totality
   "How many signed fns were proved to return on every input their anns
@@ -157,7 +160,7 @@
   [proof laws]
   (when-let [{:keys [proved fns]} (:total proof)]
     (let [tested (filter #(and (evidence/totality? %) (evidence/tested-only? %)) laws)
-          {ks true ts false} (group-by (comp boolean kernel-checked?) tested)]
+          {ks true ts false} (group-by evidence/kernel-checked? tested)]
       (str "\n  " proved " of " fns " signed fns proved total"
            (when (seq ks)
              (str " (" (count ks) " by the kernel, though writ only tested them: "
@@ -187,12 +190,12 @@
   "How many of laws, of which summary counts n, writ's kernel checked, the
   ones among them writ only tested, and why the others were not."
   [summary laws n what]
-  (let [only-tested (keep #(when (and (kernel-checked? %) (not (contains? #{:proved :evaluated} (:status %)))) (:law %)) laws)]
+  (let [only-tested (keep #(when (and (taken? %) (not (contains? #{:proved :evaluated} (:status %)))) (:law %)) laws)]
     (str "\n  " (:checked summary) " of " n " " what " checked by writ's kernel"
          (when (seq only-tested)
            (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
                 "; their status is still writ's): " (str/join ", " only-tested)))
-         (apply str (for [[a ls] (group-by #(get-in % [:kernel :assumes]) (filter kernel-checked? laws))
+         (apply str (for [[a ls] (group-by #(get-in % [:kernel :assumes]) (filter taken? laws))
                           :when a]
                       (str "\n    checked assuming " a " (" (count ls) "): " (str/join ", " (map :law ls)))))
          (apply str (for [[reason c] (:not-checked summary)
@@ -626,10 +629,11 @@
   (let [tot? (evidence/totality? r)
         who (if (and need (not tot?)) "law" "spec")
         has (if (evidence/writ-proved? r) "proved by writ" "tested")
-        why (if k
-              (str (evidence/reason-text (:reason k))
-                   (when (:detail k) (str " (" (:detail k) ")")))
-              "the kernel did not run (pass :kernel true or drop :kernel false)")]
+        why (cond
+              (nil? k) "the kernel did not run (pass :kernel true or drop :kernel false)"
+              (evidence/kernel-assumes r) (str "checked only assuming " (evidence/kernel-assumes r))
+              :else (str (evidence/reason-text (:reason k))
+                         (when (:detail k) (str " (" (:detail k) ")"))))]
     (str "\n\nlaw `" l "` is " has ", not checked by writ's kernel, and the " who " requires kernel evidence"
          "\n  the kernel: " why
          (if tot?

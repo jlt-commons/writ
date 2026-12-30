@@ -2147,7 +2147,14 @@ One source reader, variadic policy, and explicit source registry live in
 `writ.lean.clj-model.boundary/model-source` now read through `writ.source`
 (with `find-source` and `model-source` routing through `writ.source/var-defn`
 so a var without resolvable `:file` metadata, such as a same-name REPL
-redefinition, is refused rather than modelled from its classpath file, and
+redefinition, is refused rather than modelled from its classpath file; one
+defined at another line than its last top-level definition in that file, by a
+`when` or `do` at the top level, after an `in-ns`, or by a file edited since it
+was loaded, is an `:error` naming both lines rather than modelled from code that
+does not run; a multimethod with a method another namespace replaced is refused;
+the prover does not unfold such a fn of a library either
+(`writ.spec.fit/lib-pairs`); a `defmodel` source stands only while the var holds
+the fn it defined; and
 `find-source` passing `{:classpath-only? true}` so non-classpath disk-loaded
 files untracked by `kernel-cache` are refused rather than stale-cached)
 with `*read-eval*` false and `:read-cond :allow`, returning `{::unreadable
@@ -2183,8 +2190,7 @@ subset of `#{:test :writ-proof :kernel}`) and an explicit `:kind` from
 `:require :kernel` is supported at the spec, law, and `check` levels (running
 the kernel unless `:kernel false` is set, failing cleanly when kernel evidence
 is absent, and pinning `:kernel :required` in proof bundles); and one shared
-reason vocabulary (`writ.evidence/reasons`, aliased by
-`writ.lean.clj-model.reasons/reasons`) spans the prover (`:reason-code`), the
+reason vocabulary (`writ.evidence/reasons`) spans the prover (`:reason-code`), the
 kernel route, and spec outcomes (`:unproved-reason`). `bundle`, `family`,
 `prove`, `spec`, `termination`, `lean/clj_model/laws`, `spec/action_model`,
 `spec/action_proof`, `spec/behaviour`, `spec/behaviour_induction`,
@@ -2192,8 +2198,14 @@ kernel route, and spec outcomes (`:unproved-reason`). `bundle`, `family`,
 `spec/fit`, `spec/graph`, `spec/instrument`, `spec/kernel_cache`, `spec/liveness`,
 `spec/liveness_rank`, `spec/model_check`, `spec/obligations`, `spec/plan`,
 `spec/prove`, `spec/report`, `spec/surface`, and `spec/trials` moved hashes for
-this, and `writ.lean.clj-model.reasons` is no longer required by the trusted
-base.
+this, and `writ.lean.clj-model.reasons` is gone. A law the kernel checked only
+under an assumption (its outcome's `:assumes`) has no `:kernel` evidence, meets
+neither `:require :kernel` nor a totality requirement, and does not make an
+invariant's, model check's or temporal property's obligation proved
+(`writ.evidence/kernel-checked?`, `kernel-status`). A spec built on one that asks
+for `:kernel` itself runs the kernel on that one too, but under `:kernel false`,
+where both fail. A behaviour spec's vars start from the values its target's source
+gives them as `writ.source` reads it, in the target's namespace.
 
 Effects-as-values cores driven by `writ.spec.values/drive` (and its alias
 `writ.spec/drive`) and recursive callees taking higher-order function arguments

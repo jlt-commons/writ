@@ -14,8 +14,11 @@
             [writ.source :as source]
             [writ.spec-demo.kernel-arities]
             [writ.spec-demo.kernel-multi]
+            [writ.spec :as spec]
+            [writ.spec-demo.kernel-shadowed :as shadowed]
             [writ.spec-demo.kernel-unreadable]
-            [writ.spec-demo.points]))
+            [writ.spec-demo.points]
+            [writ.spec.behaviour-vars :as bvars]))
 
 (defn sample-fn [x y] (+ x y))
 
@@ -287,3 +290,55 @@
           (reset-meta! v orig-meta)
           (io/delete-file p-over true)
           (source/forget-sources!))))))
+
+(deftest a-definition-that-is-not-the-one-that-runs-is-refused
+  (testing "a var defined inside another form, or by the same name after an in-ns, is not modelled from the last top-level defn"
+    (is (= [15 6] [(shadowed/twice 5) (shadowed/bump 5)]))
+    (source/forget-sources!)
+    (doseq [v [#'shadowed/twice #'shadowed/bump]]
+      (is (source/unreadable? (source/var-defn v)) (str v))
+      (is (= :error (try (sources/find-source v) nil
+                         (catch clojure.lang.ExceptionInfo ex
+                           (:writ.lean.clj-model.laws/reason (ex-data ex)))))
+          (str v))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"last top-level definition"
+                            (boundary/model-source (:name (meta v)) 'writ.spec-demo.kernel-shadowed))
+          (str v))))
+  (testing "one defined once is read, a declare after it or not"
+    (is (= '(fn plain [x] (+ x 7)) (:form (sources/find-source #'shadowed/plain))))
+    (is (= '(fn redeclared [x] (+ x 9)) (:form (sources/find-source #'shadowed/redeclared))))
+    (is (some? (sources/find-source #'shadowed/->Pair)))
+    (is (some? (sources/find-source #'shadowed/kind))))
+  (testing "a method put in place of the source's from another namespace"
+    (let [f (get (methods shadowed/kind) :a)
+          other (create-ns 'writ.source-test.other)]
+      (try
+        (binding [*ns* other]
+          (eval '(clojure.core/defmethod writ.spec-demo.kernel-shadowed/kind :a [_] 99)))
+        (is (= 99 (shadowed/kind [:a])))
+        (is (nil? (sources/find-source #'shadowed/kind)))
+        (finally (.addMethod shadowed/kind :a f)
+                 (remove-ns 'writ.source-test.other)))
+      (is (some? (sources/find-source #'shadowed/kind)))))
+  (testing "the prover does not unfold it either: the law is false only where no trial goes"
+    (let [r (spec/check 'writ.spec-demo.shadowed-spec {:seed 1 :cache false :adequacy false :coverage false :more-trials false})
+          l (first (filter #(= 'four-times (:law %)) (:laws r)))]
+      (is (= :tested (:status l)) (:message r))
+      (is (= #{:test} (:evidence l))))))
+
+(deftest a-registered-source-stands-while-the-var-holds-its-fn
+  (let [v (binding [*ns* (the-ns 'writ.source-test)]
+            (eval '(writ.lean.clj-model.callees/defmodel remodelled [x] (+ x 1))))]
+    (is (= {:form '(fn remodelled [x] (+ x 1)) :ns 'writ.source-test} (source/registered-source v)))
+    (is (= {:form '(fn remodelled [x] (+ x 1)) :ns 'writ.source-test}
+           (get (source/registered) "writ.source-test/remodelled")))
+    (binding [*ns* (the-ns 'writ.source-test)] (eval '(defn remodelled [x] (+ x 2))))
+    (is (nil? (source/registered-source v)))
+    (is (= :no-source
+           (:reason (try (boundary/model-source 'remodelled 'writ.source-test) nil
+                         (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))))
+
+(deftest a-vars-initial-value-is-read-in-its-namespace
+  (is (= {'state {::shadowed/mode :idle}}
+         (binding [*ns* (the-ns 'user)]
+           (bvars/init-values {:target 'writ.spec-demo.kernel-shadowed :behaviour-vars '[[state Any]]})))))

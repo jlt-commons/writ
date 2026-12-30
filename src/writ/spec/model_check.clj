@@ -704,7 +704,7 @@
         kernel (when (:kernel opts) (kernel-verdict inv basis (concat why from-inputs) opts))]
     (cond-> {:verdict verdict
              :laws (vec (for [[l r] (map vector laws rs)]
-                          {:law (:name l) :status (status-of r) :kernel (get-in r [:kernel :status])}))
+                          {:law (:name l) :status (status-of r) :kernel (evidence/kernel-status r)}))
              :routing (select-keys basis [:laws :capped :about])
              :capped capped}
       (seq why) (assoc :why (str/join "; " why))

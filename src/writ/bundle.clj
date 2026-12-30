@@ -17,8 +17,8 @@
   its bytes and the laws it checks; the bundle's id covers it, so the
   evidence file can be neither swapped nor edited. Its :required [law …],
   when there is one, names the laws among them whose required proof is
-  the kernel's alone (a fn's totality law writ only tested, under
-  :require :total): those are met only when the evidence is checked
+  the kernel's (a law held to :require :kernel, or a fn's totality law
+  writ only tested, under :require :total): those are met only when the evidence is checked
   again, so a bundle that names them fails without it."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]

@@ -6,12 +6,12 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [writ.evidence :as evidence]
-            [writ.lean.clj-model.reasons :as reasons]
             [writ.spec :as spec]
             [writ.spec.kernel-cache :as kernel-cache]
             [writ.spec.plan :as plan]
             [writ.spec.prove :as spec-prove]
-            [writ.spec.report :as report]))
+            [writ.spec.report :as report]
+            [writ.spec.surface :as surface]))
 
 (defn- law-result [report nm]
   (first (filter #(= nm (:law %)) (:laws report))))
@@ -161,6 +161,52 @@
       (is (= :kernel (:require dec-res)))
       (is (= :not-attempted (:unproved-reason dec-res))))))
 
+(deftest a-law-checked-under-an-assumption-is-not-kernel-evidence
+  (let [assumes "an open record's other entries hold no infinite seq"
+        r {:law 'a :kind :law :status :tested :trials 50
+           :kernel {:status :kernel-checked :theorems 1 :assumes assumes}}
+        [out] (spec-prove/require-evidence [r] [{:name 'a :kind :law}] :kernel)]
+    (is (= #{:test} (evidence/evidence-of r)))
+    (is (not (evidence/kernel-checked? r)))
+    (is (= :not-checked (evidence/kernel-status r)))
+    (is (= :unproved (:status out)))
+    (is (= :open-record (:unproved-reason out)))
+    (is (not (evidence/kernel-required? out :kernel)))
+    (let [msg (report/format-report {:ok false :spec 'demo.spec :target 'demo.core :laws [out]
+                                     :proof {:require :kernel :proved 0 :general 0 :tested 1 :laws 1}})]
+      (is (str/includes? msg (str "checked only assuming " assumes)) msg))))
+
+(deftest a-spec-built-on-one-that-requires-the-kernel-runs-it-there
+  (let [ran (atom [])
+        stub (fn [_ {:keys [spec-ns]} results _ _ _]
+               (swap! ran conj spec-ns)
+               {:results (mapv #(assoc % :kernel {:status :kernel-checked :theorems 1}) results)
+                :evidence nil :cache {:status :off}})
+        check (fn [opts]
+                (reset! ran [])
+                (with-redefs [kernel-cache/check-laws stub]
+                  (spec/check 'writ.spec-demo.slug-user-spec
+                              (merge {:seed 42 :adequacy false :coverage false :cache false} opts))))
+        dep 'writ.spec-demo.slug-spec
+        _ (require 'writ.spec-demo.slug-user-spec)
+        before (get @surface/registry dep)]
+    (testing "a dependency with no kernel requirement is asked for proof, and the kernel is not run on it"
+      (is (:ok (check {:require :kernel})))
+      (is (= '[writ.spec-demo.slug-user-spec] @ran)))
+    (try
+      (swap! surface/registry assoc-in [dep :require] :kernel)
+      (testing "its own requirement is met by its own kernel run"
+        (doseq [opts [{} {:require :kernel}]]
+          (let [r (check opts)]
+            (is (:ok r) (:message r))
+            (is (some #{dep} @ran)))))
+      (testing ":kernel false leaves it unmet, and what is built on it fails"
+        (let [r (check {:kernel false})]
+          (is (not (:ok r)))
+          (is (= [] @ran))
+          (is (str/includes? (:message r) "the kernel did not run") (:message r))))
+      (finally (swap! surface/registry assoc dep before)))))
+
 (deftest kernel-checked-law-is-not-reported-as-tested-not-proved
   (let [k-law {:law 'k-only :kind :law :status :tested :trials 50 :discarded 0
                :evidence #{:test :kernel}
@@ -214,8 +260,7 @@
 ;; ── One shared reason vocabulary ────────────────────────────────────────────────────────
 
 (deftest one-shared-reason-vocabulary
-  (testing "writ.lean.clj-model.reasons aliases writ.evidence/reasons"
-    (is (identical? evidence/reasons reasons/reasons))
+  (testing "every reason has its phrase"
     (doseq [k [:unsupported-type :unsupported-form :script-failed :no-proof
                :open-record :budget :timeout :out-of-scope :axioms :throws
                :vacuous :rejected :not-proved :not-attempted :commit-conflict :error]]

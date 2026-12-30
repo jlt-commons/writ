@@ -648,7 +648,7 @@
              :obligations (vec (for [[l r] (map vector (:laws pl) rs)]
                                  (cond-> {:law (:name l) :status (:status r)}
                                    ;; when the check took its laws to the kernel
-                                   (:kernel r) (assoc :kernel (get-in r [:kernel :status])))))
+                                   (:kernel r) (assoc :kernel (evidence/kernel-status r)))))
              :reasons (if (= :proved verdict) [] reasons)
              :routing (when pl (select-keys basis [:laws :capped :about]))}
       kernel (assoc :kernel kernel))))

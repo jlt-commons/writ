@@ -197,6 +197,12 @@
 
 ### Lean kernel checks
 
+- `{:require :kernel}` on a spec, a law or a check asks that writ's kernel
+  check the law, and runs the kernel for it. A law's `:evidence` is now a set of
+  `:test`, `:writ-proof` and `:kernel`, where it was `:test` or `:proof`. (#228)
+- A fn whose running definition is not the last top-level one of its name in its
+  file (a `defn` inside a `when`, one after an `in-ns`, a file edited since it
+  was loaded) is no longer modelled or unfolded from that one. (#226)
 - `writ.kernel` is a Lean 4 kernel ported to Jolt from Ansatz's Java kernel
   (attribution in `NOTICE`). It admits Lean's Init subset from an empty
   environment and refuses corrupted declarations. It requires nothing from
