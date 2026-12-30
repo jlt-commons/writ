@@ -1239,6 +1239,13 @@
   "True while a rule that holds only of booleans asks whether its term is one."
   false)
 
+(defn- instance-holds?
+  "Does h, an instance of a lemma's hypothesis for rewriting x, have a
+  value for each of the lemma's variables vars, and hold under ctx?"
+  [ctx x vars h]
+  (and (not-any? #(contains? vars %) (t/vars h))
+       (holds-reading? ctx x h)))
+
 (defn lemma-rewrite
   "Rewrite x by an earlier proved law: its left side matched against x,
   its hypothesis, instantiated, normalised to true here.  A variable of
@@ -1260,10 +1267,7 @@
                       (let [y (t/subst rhs m)]
                         (when (and (not= x y)
                                    (not (loops? x y))
-                                   (or (nil? hyp)
-                                       (let [h (t/subst hyp m)]
-                                         (and (every? #(not (contains? vars %)) (t/vars h))
-                                              (holds-reading? ctx x h)))))
+                                   (or (nil? hyp) (instance-holds? ctx x vars (t/subst hyp m))))
                           (swap! (:lemmas-used ctx) conj name)
                           y))))
                   (if (and hyp (some #(and (contains? vars %) (not (contains? m0 %))) (t/vars hyp)))
