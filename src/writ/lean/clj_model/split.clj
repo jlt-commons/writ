@@ -55,7 +55,8 @@
             [writ.lean.reduce :as red]
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
-            [writ.lean.clj-model.boundary :as b]))
+            [writ.lean.clj-model.boundary :as b]
+            [writ.lean.clj-model.proof :as proof]))
 
 (defn- nm [s] (name/from-string s))
 (defn- const
@@ -478,14 +479,27 @@
              (e/app ne (e/app* (const "Eq.trans" [one]) str-ty l1 x l2
                                (e/app* (const "Eq.symm" [one]) str-ty x l1 p1) p2)))))))))
 
+(defn- refl-refutation
+  "A proof of `False` from a branch fact `h : decide (a = a) = false` (`¬(a = a)`), or nil."
+  [st]
+  (first
+   (for [[h d v] (:facts st)
+         :when (and (= bfalse v) (decide-app? d))
+         :let [[_ [p inst]] (e/get-app-fn-args d)
+               [eq-h args] (e/get-app-fn-args p)]
+         :when (and (= "Eq" (head-name p)) (= 3 (count args)) (= (nth args 1) (nth args 2)))]
+     (e/app (e/app* (const "of_decide_eq_false") p inst (e/fvar h))
+            (e/app* (const "Eq.refl" (e/const-levels eq-h)) (first args) (nth args 1))))))
+
 (declare refute-ints)
 
 (defn- refute
-  "A proof of `False` from the branch's facts: a String said to be two literals
-  (`string-refutation`), or Int comparisons, by omega over the Int parameters they read, and
-  the counts of a record's keys those read (`count-facts`); throws when neither finds one."
+  "A proof of `False` from the branch's facts: a reflexive equality negated
+  (`refl-refutation`), a String said to be two literals (`string-refutation`), or Int
+  comparisons, by omega over the Int parameters they read, and the counts of a record's keys
+  those read (`count-facts`); throws when none finds one."
   [st]
-  (or (string-refutation st) (refute-ints st)))
+  (or (refl-refutation st) (string-refutation st) (refute-ints st)))
 
 (defn- refute-ints
   "A proof of `False` from the branch's facts that are Int comparisons, by omega over the
@@ -1030,11 +1044,11 @@
 
 (defn check-split-conforms!
   "Admit `f.conforms` with a `proof` the kernel checks; mark f :proved. Throws when no proof is
-   found or the kernel rejects it."
-  [f]
+   found or the kernel rejects it. Optional `opts` map forwards `:steps` / `:deadline` to `proof`."
+  [f & [opts]]
   (let [{:keys [pairs statement] :as i} (b/info f)
         goal (:type-ansatz (a/elab-signature (a/env) pairs statement))
-        p (proof (a/env) goal {:deadline config/*deadline*})]
+        p (proof (a/env) goal (merge {:deadline config/*deadline*} opts))]
     (swap! state/lean-env env/check-constant (env/mk-thm (name/from-string (str f ".conforms")) [] goal p))
     (reset! (:status i) :proved)
     :proved))

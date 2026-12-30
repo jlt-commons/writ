@@ -28,28 +28,35 @@
             [writ.lean.config :as config]
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.hof :as hof]
+            [writ.lean.clj-model.sources :as sources]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.env :as env]
-            [writ.lean.name :as name]))
+            [writ.lean.name :as name]
+            [writ.source :as source]))
 
 ;; ── defmodel ────────────────────────────────────────────────────────────────────────────
 
-(defonce ^{:doc "\"ns/name\" → {:form (fn name …) :ns ns-sym}: the sources of defmodel functions."}
-  model-source-registry (atom {}))
+(def ^{:doc "\"ns/name\" → {:form (fn name …) :ns ns-sym}: the sources of defmodel functions."}
+  model-source-registry source/registry)
 
 (defn register-source!
-  "Record the source of the defmodel var `ns-sym/fname`: `fn-form` read in `ns-sym`."
-  [ns-sym fname fn-form]
-  (swap! model-source-registry assoc (str ns-sym "/" fname) {:form fn-form :ns ns-sym}))
+  "Record the source of the defmodel var `ns-sym/fname`: `fn-form` read in `ns-sym`, which
+   stands while the var holds `value`, the fn it defines, when that is given."
+  ([ns-sym fname fn-form] (source/register! ns-sym fname fn-form))
+  ([ns-sym fname fn-form value] (source/register! ns-sym fname fn-form value)))
 
 (defmacro defmodel
   "`defn` that also records the function's source for the model (Ansatz's a/defmodel): calls
    of it from a modelled function are modelled from this source. `^{:fuel form}` on the name
    sets the fuel of a recursive function, a form over its parameters (it stays off the var)."
   [fname & decl]
-  (let [fn-form (tr/defn->fn (list* 'defn fname decl))]
-    `(do (register-source! '~(ns-name *ns*) '~fname '~fn-form)
-         (defn ~(vary-meta fname dissoc :fuel) ~@decl))))
+  (let [defn-form (list* 'defn fname decl)
+        _ (source/defn-arities defn-form)
+        fn-form (tr/defn->fn defn-form)]
+    `(let [v# (defn ~(vary-meta fname dissoc :fuel) ~@decl)]
+       (register-source! '~(ns-name *ns*) '~fname '~fn-form @v#)
+       v#)))
 
 (def ^:dynamic *find-constant*
   "nil, or a fn of a var giving {:value v} when it is a def of constant data (its source
@@ -94,7 +101,8 @@
   [v]
   (or (when-let [o (:source *source-override*)] (o v))
       (when-let [find *find-source*] (find v))
-      (get @model-source-registry (qname v))
+      (source/registered-source v)
+      (sources/writ-modelled-source v)
       (::source (meta v))))
 
 (defn- mangle [s] (str/replace (str s) #"[^A-Za-z0-9_]" "_"))
@@ -117,13 +125,6 @@
   [v]
   (:arities (tr/parse-fn (:form (source-of v)))))
 
-(defn- pick-index
-  "The index of the arity of `as` Clojure picks for `n` arguments: the fixed arity of exactly n,
-   else the variadic one n reaches; nil when none takes them."
-  [as n]
-  (or (first (keep-indexed (fn [i a] (when (and (nil? (:rest a)) (= n (count (:params a)))) i)) as))
-      (first (keep-indexed (fn [i a] (when (and (:rest a) (<= (count (:params a)) n)) i)) as))))
-
 (defn- sourced-var
   "The modelled var symbol `s` names in namespace `nsp`, or nil."
   [nsp s]
@@ -144,7 +145,7 @@
               (cond
                 (and (seq? x) (sourced-var nsp (first x)))
                 (let [w (sourced-var nsp (first x))]
-                  (when-let [j (pick-index (arities-of w) (count (rest x)))]
+                  (when-let [j (hof/pick-arity-index (arities-of w) (count (rest x)))]
                     (vswap! out conj [w j]))
                   (run! walk (rest x)))
                 (sourced-var nsp x)
@@ -229,13 +230,14 @@
   (str base (if rest ".tv" ".t") (count params)))
 
 (defn- entries
-  "The arity nodes of one group as [{:node :var :ns :ar :fuel :base}], sorted; `base-of-node`
-   names each node's definitions."
+  "The arity nodes of one group as [{:node :var :ns :ar :all-arities :fuel :base}], sorted;
+   `base-of-node` names each node's definitions."
   [nodes base-of-node]
   (vec (for [[v i :as n] (sort-by (fn [[v i]] [(qname v) i]) nodes)
              :let [{:keys [form ns]} (source-of v)
                    {:keys [self arities]} (tr/parse-fn form)]]
-         {:node n :var v :ns ns :ar (nth arities i) :fuel (:fuel (meta self)) :base (base-of-node n)})))
+         {:node n :var v :ns ns :ar (assoc (nth arities i) :ar-idx i)
+          :all-arities arities :fuel (:fuel (meta self)) :base (base-of-node n)})))
 
 (defn- group-forms
   "The definitions of the group of arity entries `es`: per arity an entry; a recursive group
@@ -256,11 +258,13 @@
             {:keys [members names]} (tr/index-members (map (fn [vs] {:name (:var (first vs)) :arities (mapv :ar vs)
                                                                      :ns (:ns (first vs)) :fuel (:fuel (first vs))})
                                                            by-var))
+            vars (into {} (for [vs by-var :let [v (:var (first vs))]]
+                            [v {:idxs (get names v) :arities (:all-arities (first vs))}]))
             F (str (:base (first es)) (if throw? ".TF" ".F"))
             lits (tr/int-weight (map :body members))]
         (tr/with-translation (:ns (first es))
           (fn []
-            (let [{:keys [k binders body]} (tr/group-functional {} members {} names)]
+            (let [{:keys [k binders body]} (tr/group-functional {} members {} vars)]
               (cons (defn* F binders body)
                     (doall (for [vs by-var
                                  [e i] (map vector vs (get names (:var (first vs))))]
@@ -359,7 +363,7 @@
   [v]
   (let [as (arities-of v)]
     (fn [atoms]
-      (if-let [i (pick-index as (count atoms))]
+      (if-let [i (hof/pick-arity-index as (count atoms))]
         (let [r (if (tr/throw-mode?) (ensure-twin! [v i]) (ensure-node! [v i]))]
           (list* (symbol (:kname r)) (tr/pack-args r atoms)))
         (tr/throws-term)))))

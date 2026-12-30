@@ -1021,9 +1021,11 @@
 
 (defn- law-failure [st cex]
   (let [{:keys [out-of-steps ran-out stuck attempts asked rules-read]} st]
-    (cond-> {:proved false :reason (cond @out-of-steps "the search ran out of steps"
-                                         @ran-out "the search ran out of fuel"
-                                         :else "no proof found")
+    (cond-> {:proved false
+             :reason-code (if (or @out-of-steps @ran-out) :budget :no-proof)
+             :reason (cond @out-of-steps "the search ran out of steps"
+                           @ran-out "the search ran out of fuel"
+                           :else "no proof found")
              :stuck (stuck-report @stuck @attempts)
              ;; the terms themselves, for proposing lemmas; not cached
              :stuck-raw (vec (take 6 (stuck-ranked @stuck @attempts)))}
@@ -1048,9 +1050,11 @@
 (defn- law-outcome [{:keys [lemma allow-vacuous] :as args} st cex trace target-used checked]
   (cond
     (nil? trace) (law-failure st cex)
-    (and (empty? target-used) (not lemma) (not allow-vacuous)) {:proved false :reason "the proof does not use the code"}
+    (and (empty? target-used) (not lemma) (not allow-vacuous))
+    {:proved false :reason-code :vacuous :reason "the proof does not use the code"}
     (not (:ok checked)) (do (swap! (:attempts st) #(conj (pop %) (assoc (peek %) :outcome :rejected)))
                             {:proved false
+                             :reason-code :rejected
                              :reason (str "the proof checker rejected the proof: " (:reason checked))})
     :else (law-proof args st trace)))
 
@@ -1104,8 +1108,8 @@
           (assoc :attempts @(:attempts st))))
     (catch clojure.lang.ExceptionInfo e
       (cond
-        (tr/outside-reason e) {:proved false :reason (ex-message e)}
-        (:writ.prove.rewrite/fuel (ex-data e)) {:proved false :reason "the search ran out of fuel"}
+        (tr/outside-reason e) {:proved false :reason-code :unsupported-form :reason (ex-message e)}
+        (:writ.prove.rewrite/fuel (ex-data e)) {:proved false :reason-code :budget :reason "the search ran out of fuel"}
         :else (throw e)))))
 
 (defn- lemma-fires?

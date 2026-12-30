@@ -197,7 +197,7 @@
            edge sfx off-proof]}]
   (when landing?
     (cons (off-proof
-            {:name (symbol edge) :oid (str "edge." gname "." (name from) "." f sfx)
+            {:name (symbol edge) :kind :graph-edge :oid (str "edge." gname "." (name from) "." f sfx)
              :prop (list 'forall binders (under (lands tos)))
              :explain (str "a " f " from " (name from)
                            (when test " that passes its guard")
@@ -209,6 +209,7 @@
              :total true})
           (for [t (when refined? tos)]
             (cond-> {:name (symbol (str edge "->" (name t)))
+                     :kind :graph-step
                      :oid (str "step." gname "." (name from) "." f "." (name t))
                      :prop (list 'exists binders (if pre (list 'and pre (in t)) (in t)))
                      :explain (str "the graph says a " f " can take " (name from) " to "
@@ -238,6 +239,7 @@
           paths (mapv #(if (vector? %) (mapv at %) %) changes)]
       [(off-proof
          {:name (symbol (str edge ":frame"))
+          :kind :graph-edge
           :oid (str "frame." gname "." (name from) "." f sfx)
           :prop (list 'forall binders
                       (under (frame-test paths call v)))
@@ -253,6 +255,7 @@
     (let [view (get-in m [:model :view])]
       [(off-proof
          {:name (symbol (str edge ":model"))
+          :kind :graph-edge
           :oid (str "model." gname "." (name from) "." f sfx)
           :prop (list 'forall binders
                       (under (list '= (list view call) (list* model-step (list view v) avs))))
@@ -269,6 +272,7 @@
           pairs (for [i (range (count tests)) j (range (inc i) (count tests))] [i j])]
       (cons (off-proof
               {:name (symbol (str step-name ":refused"))
+               :kind :graph-edge
                :oid (str "refused." gname "." (name from) "." f)
                ;; some case holds, or the state is kept: an
                ;; implication from "no case holds" starves
@@ -282,6 +286,7 @@
                :total true})
             (for [[i j] pairs]
               {:name (symbol (str step-name ":cases" (when (next pairs) (str "." (inc i) "." (inc j)))))
+               :kind :graph-guard
                :oid (str "cases." gname "." (name from) "." f "." (inc i) "." (inc j))
                :prop (list 'forall binders
                            (let [p (list 'not (list 'and (nth tests i) (nth tests j)))]
@@ -300,6 +305,7 @@
   (when (and (nil? case) (or (= :keep else) (ref-of else) (inv? else)))
     [(off-proof
        {:name (symbol (str edge ":refused"))
+        :kind :graph-edge
         :oid (str "refused." gname "." (name from) "." f)
         :prop (list 'forall binders
                     (list '=> (if held (list 'and held (list 'not test)) (list 'not test))
@@ -326,6 +332,7 @@
     (concat
       (edge-refused-laws c)
       [{:name (symbol (str edge ":when"))
+        :kind :graph-guard
         :oid (str "guard." gname "." (name from) "." f sfx)
         :prop (list 'exists binders test)
         :explain (str "the guard of " f " from " (name from) " never holds: no generated "
@@ -334,6 +341,7 @@
       (let [cs (guard-clauses test)]
         (for [[i c] (map-indexed vector cs)]
           {:name (symbol (str edge ":when." (inc i)))
+           :kind :graph-guard
            :oid (str "guard." gname "." (name from) "." f sfx "." (inc i))
            :prop (list 'exists binders
                        (list* 'and (list 'not c) (concat (take i cs) (drop (inc i) cs))))
@@ -390,6 +398,7 @@
                    post (guard-of ensures (conj avs call))
                    pre (when requires (guard-of requires avs))]]
          {:name (symbol (str f ":ensures"))
+          :kind :ensures
           :oid (str "ensures." f)
           :prop (list 'forall (vec (interleave avs params)) (if pre (list '=> pre post) post))
           :explain (str "what `" f "` returns must meet its :ensures, " (pr-str (nth ensures 2)))})))
@@ -465,6 +474,7 @@
                      post (list 'or call true)
                      pre (domain-of e f clauses avs refs)]]
            {:name (symbol (str f ":total"))
+            :kind :totality
             :oid (str "total." f)
             :fn f
             :prop (if (seq avs)

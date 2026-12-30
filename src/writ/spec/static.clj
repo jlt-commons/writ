@@ -12,6 +12,7 @@
             [writ.check :as ck]
             [writ.kind :as kind]
             [writ.loop :as loop]
+            [writ.source :as source]
             [writ.spec.returns :as returns]
             [writ.spec.vars :as vars]
             [writ.types :as ty]
@@ -87,8 +88,13 @@
   [{:keys [target] :as e}]
   (if-let [text (:writ.spec/source e)]
     (binding [*ns* (the-ns 'user)]
-      (book/read-forms (java.io.StringReader. text)))
-    (book/read-forms (source-url target))))
+      (source/read-forms (java.io.StringReader. text)))
+    (source/read-forms (source-url target))))
+
+(defn record-ctors
+  "The constructors of the spec's records."
+  [e]
+  (set (mapcat record/constructor-names (keys (:records e)))))
 
 (defn- validate-records!
   "Each record of the spec names a defrecord of target, with its fields
@@ -109,8 +115,7 @@
   arity, and each defn a mutant stands in for read as the mutant's
   source."
   [{:keys [target] :as e}]
-  (cond->> (arity/split-forms (multi/expand-forms (record/expand-forms (target-forms e)))
-                              target)
+  (cond->> (source/expand-forms (target-forms e) target)
     ;; steps that run at once: the code is checked as the calls it runs,
     ;; its futures, pmap and core.async read away (returns/unscheduled)
     (some #(and (seq? %) (contains? '#{all any} (first %))) (mapcat (comp vals second) (:behaviour-graph e)))

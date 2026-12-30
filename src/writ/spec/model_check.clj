@@ -58,6 +58,7 @@
   each nested move on its run is one the nested spec's own runs make (`interface-only`)."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
+            [writ.evidence :as evidence]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-env :as benv]
             [writ.spec.behaviour-graph :as bgraph]
@@ -366,7 +367,8 @@
 (defn- law-name [ctx inv & parts] (symbol (apply str (:gname ctx) "#model:" (:name inv) parts)))
 
 (defn- cert-law [ctx inv suffix prop explain]
-  {:name (law-name ctx inv suffix) :oid (str "behaviour.model." (:gname ctx) "." (:name inv) (str/replace suffix ":" "."))
+  {:name (law-name ctx inv suffix) :kind :certificate
+   :oid (str "behaviour.model." (:gname ctx) "." (:name inv) (str/replace suffix ":" "."))
    :prop prop :explain explain :certificate true :invariant (:name inv)})
 
 (defn block-laws
@@ -622,7 +624,7 @@
   "Is law result r proved: by writ (or decided by evaluation), or by the kernel though writ
   only tested it?"
   [r]
-  (or (contains? #{:proved :evaluated} (status-of r)) (= :kernel-checked (get-in r [:kernel :status]))))
+  (or (contains? #{:proved :evaluated} (status-of r)) (evidence/kernel-checked? r)))
 
 (defn- search-summary
   "The verdict of invariant inv the search alone decides: a violation, a bound, a refusal;
@@ -702,7 +704,7 @@
         kernel (when (:kernel opts) (kernel-verdict inv basis (concat why from-inputs) opts))]
     (cond-> {:verdict verdict
              :laws (vec (for [[l r] (map vector laws rs)]
-                          {:law (:name l) :status (status-of r) :kernel (get-in r [:kernel :status])}))
+                          {:law (:name l) :status (status-of r) :kernel (evidence/kernel-status r)}))
              :routing (select-keys basis [:laws :capped :about])
              :capped capped}
       (seq why) (assoc :why (str/join "; " why))

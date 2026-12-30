@@ -1,15 +1,16 @@
 (ns writ.spec.surface
   "The spec surface's state and the checks its macros run: the registry
   of specs and proofs, signatures, and the shape of a `graph`."
-  (:require [clojure.java.io :as io]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [writ.arity :as arity]
             [clojure.walk :as walk]
             [writ.book :as book]
+            [writ.evidence :as evidence]
             [writ.kind :as kind]
             [writ.lower :as l]
             [writ.prove.term :as pterm]
-            [writ.rng :as rng]))
+            [writ.rng :as rng]
+            [writ.source :as source]))
 
 (defn fail! [& msg]
   (throw (ex-info (str "Writ: " (apply str msg)) {:writ/error true})))
@@ -348,16 +349,12 @@
   false)
 
 (def levels
-  "What a law's evidence may be, strongest first.  A law is proved when the
-  prover proves it, when it is closed and evaluates to true, or when an
-  existential has a witness; tested when it only ran on generated inputs.
-  :total asks for proof of every law, each signed fn's totality included,
-  which :proved leaves tested."
-  [:total :proved :tested])
+  "What a law's evidence may be required to meet, strongest first
+  (writ.evidence/levels)."
+  evidence/levels)
 
 (defn check-level! [where lv]
-  (when-not (some #{lv} levels)
-    (fail! where ": :require must be :total, :proved or :tested, had: " (pr-str lv))))
+  (evidence/check-level! where lv))
 
 (defn contract-fn!
   "Check an ann's :requires or :ensures: (fn [arg ...] test), taking n
@@ -962,9 +959,8 @@
   pterm/same)
 
 (defn source-url [target]
-  (let [base (-> (name target) (str/replace "-" "_") (str/replace "." "/"))]
-    (or (io/resource (str base ".clj")) (io/resource (str base ".cljc"))
-        (fail! "cannot find the source of `" target "` on the classpath"))))
+  (or (source/source-url target)
+      (fail! "cannot find the source of `" target "` on the classpath")))
 
 (defn defn-parts
   "[name docstring? attrs? params body] positions for a defn form."

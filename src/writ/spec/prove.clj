@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [writ.arity :as arity]
             [writ.book :as book]
+            [writ.evidence :as evidence]
             [writ.hash :as hash]
             [writ.loop :as loop]
             [writ.prove :as prover]
@@ -365,7 +366,7 @@
                   prop (desugar form)
                   t (test-law ctx {:name named :prop prop} {:trials 100 :seed 1 :max-size 30})]
             :when (contains? #{:tested :evaluated} (:status t))
-            :when (:proved (prove {:prop prop :lemma true :law named} lemmas nil))
+            :when (:proved (prove {:prop prop :kind :lemma :lemma true :law named} lemmas nil))
             :when (:proved (prove r (conj lemmas {:name named :prop prop}) nil))]
         form))))
 
@@ -551,7 +552,7 @@
                          :let [[_ f] (re-matches #"(.+):total" (name n))]
                          :when f]
                      [(symbol (str target) f) :proved]))
-    (:totality r) (assoc (symbol (str target) (str (:fn r))) :self)))
+    (evidence/totality? r) (assoc (symbol (str target) (str (:fn r))) :self)))
 
 (defn- target-requires
   "The :requires of the target's fns, by qualified name, as params and
@@ -585,8 +586,8 @@
      ;; a termination law, a fact of the spec's own predicates (a ranking's region),
      ;; or an obligation that holds where its transition cannot fire, is proved of no
      ;; code by design
-     :allow-vacuous (or (:termination r) (:spec-fact r) (:vacuous-ok r))
-     :lemma (:lemma r)
+     :allow-vacuous (evidence/allow-vacuous? r)
+     :lemma (evidence/lemma? r)
      :sigs sigs :contracts (:rules @contracts)
      :defs ds :tenv tenv
      :target target :spec-ns spec-ns :own (merge own (nth @libs+refers 2))
@@ -629,7 +630,7 @@
   [st r lemmas replay & [hint]]
   (try (prover/prove-law (law-prover-args st r lemmas replay hint))
        (catch Throwable e
-         {:proved false :reason (str "the prover failed: " (ex-message e))})))
+         {:proved false :reason-code :error :reason (str "the prover failed: " (ex-message e))})))
 
 (defn- merged-asked
   "What a lemma would need to change either of two failed searches."
@@ -650,7 +651,7 @@
   (let [pr (attempt-law st r lemmas replay)]
     ;; a totality law says nothing but that the fn returns: without
     ;; that part there is nothing left to prove
-    (if (or (:proved pr) (not (:total r)) (:totality r))
+    (if (or (:proved pr) (not (:total r)) (evidence/totality? r))
       pr
       (let [pr2 (attempt-law st (dissoc r :total) lemmas replay)]
         (if (:proved pr2)
@@ -740,7 +741,7 @@
           (when (and (not (:proved pr)) (:asked pr))
             (swap! searched assoc law-id {:lemmas lemmas :result pr}))
           (swap! cached assoc-in [:laws k]
-                 (select-keys pr [:proved :summary :lemmas :reason :counterexample :stuck]))
+                 (select-keys pr [:proved :summary :lemmas :reason :reason-code :counterexample :stuck]))
           (when (:trace pr) (swap! @traces assoc law-id (:trace pr)))
           (reset! fresh true)
           pr))))
@@ -843,7 +844,7 @@
   [r]
   (and (:prop r)
        (or (contains? #{:tested :failed} (:status r))
-           (and (:termination r) (= :evaluated (:status r))))
+           (and (evidence/termination? r) (= :evaluated (:status r))))
        (not (:proof r)) (not (:unproved-final r))))
 
 (defn- step-search
@@ -865,7 +866,7 @@
   "Proof result pr of law r, or the proved law same says the same when
   the search failed, with the assumptions of the lemmas it cites."
   [lemmas r same pr]
-  (let [pr (if (or (:proved pr) (not same) (:totality r))
+  (let [pr (if (or (:proved pr) (not same) (evidence/totality? r))
              pr
              {:proved true
               :assumptions-used (:assumptions-used same)
@@ -904,12 +905,12 @@
                :args (law-proof-args st r (vec (remove same? lemmas)))
                :trace (:trace pr)
                :assumptions-used (:assumptions-used pr)})
-      (:termination r) (assoc :termination true)))))
+      (evidence/termination? r) (assoc :termination true)))))
 
 (defn- proved-step
   "A tested law r the prover proved, and the lemma it becomes."
   [opts r pr]
-  [(cond-> (-> r (dissoc :unproved :stuck)
+  [(cond-> (-> r (dissoc :unproved :unproved-reason :stuck)
                (cond-> (and (:explain opts) (:attempts pr)) (assoc :attempts (:attempts pr)))
                (assoc :status :proved :proof (:summary pr)
                       :assumptions-used (vec (:assumptions-used pr))))
@@ -942,13 +943,15 @@
 (defn- unproved-step
   "A tested law r the prover could not prove, with the reason."
   [opts r pr]
-  [(cond-> (assoc r :unproved (:reason pr))
-     (seq (:stuck pr)) (assoc :stuck (:stuck pr))
-     (and (:explain opts) (:attempts pr)) (assoc :attempts (:attempts pr))
-     ;; outside the model: no lemma changes that
-     (str/starts-with? (str (:reason pr)) "outside")
-     (assoc :unproved-final true))
-   nil])
+  (let [code (or (:reason-code pr)
+                 (when (str/starts-with? (str (:reason pr)) "outside") :unsupported-form)
+                 :no-proof)]
+    [(cond-> (assoc r :unproved (:reason pr) :unproved-reason code)
+       (seq (:stuck pr)) (assoc :stuck (:stuck pr))
+       (and (:explain opts) (:attempts pr)) (assoc :attempts (:attempts pr))
+       ;; outside the model: no lemma changes that
+       (= :unsupported-form code) (assoc :unproved-final true))
+     nil]))
 
 (defn- step-outcome
   "Law r after its proof result pr, and the lemma it becomes when proved."
@@ -989,7 +992,7 @@
   and its proof's evidence.  It cites only the laws proved before the pass
   began, so the laws of a pass are tried at once."
   [st lemmas r]
-  (binding [*unprobed* (boolean (:totality r))]
+  (binding [*unprobed* (boolean (evidence/totality? r))]
     (prove-step* st lemmas r)))
 
 (defn- prove-step*
@@ -1054,8 +1057,8 @@
   [{:keys [opts] :as st} rs]
   (if (false? (:prove opts))
     rs
-    (par-map #(binding [*unprobed* (boolean (:totality %))]
-                (or (when (and (= :tested (:status %)) (not (:lemma %)))
+    (par-map #(binding [*unprobed* (boolean (evidence/totality? %))]
+                (or (when (and (= :tested (:status %)) (not (evidence/lemma? %)))
                       (or (try (boundary-refutation st %) (catch Throwable _ nil))
                           (try (turned-clauses st %) (catch Throwable _ nil))))
                     %))
@@ -1066,6 +1069,7 @@
   not outside the model."
   [{:keys [opts ctx anns target] :as st} lemmas suggest-options reuse-index r]
   (if (and (= :tested (:status r)) (:unproved r)
+           (not= :unsupported-form (:unproved-reason r))
            (not (str/starts-with? (str (:unproved r)) "outside")))
     (let [sg (suggest-proof r lemmas (partial attempt-law st) ctx
                             (into {} (for [[nm sig] anns]
@@ -1156,43 +1160,30 @@
     (fail! "law `" name "` is defined more than once; user and generated law names must be unique"))
   nil)
 
-(def ^:private evidence-of
-  {:proved :proof, :evaluated :proof, :witnessed :proof, :tested :test})
-
-(defn kernel-proved-total?
-  "Is r a fn's totality law that writ's kernel checked?"
-  [r]
-  (boolean (and (:totality r) (= :kernel-checked (get-in r [:kernel :status])))))
-
 (defn require-evidence
-  "Mark each law with the evidence it got (:proof or :test) and what it
-  needed.  A law that needs proof and was only tested is :unproved, but
-  for a fn's totality law writ's kernel checked: the kernel's proof is
-  the proof it needs, and it keeps writ's :status and :evidence (the
-  kernel's is its :kernel entry)."
+  "Mark each law with its per-law `:evidence` set (subset of
+  `#{:test :writ-proof :kernel}`) and what it needed. A law whose evidence
+  does not satisfy its effective requirement becomes `:unproved` with a
+  reason from `writ.evidence/reasons`."
   [results laws level]
   (let [opts (into {} (map (juxt :name :opts)) laws)]
     (mapv (fn [r]
             (let [o (get opts (:law r))
-                  ;; a fn's totality needs proof only when the spec asks
-                  ;; for :total: an ordinary :proved spec of code that
-                  ;; walks a collection would otherwise need what
-                  ;; symbolic evaluation cannot give
-                  need (or (:require o)
-                           (cond (:totality r) (if (= :total level) :proved :tested)
-                                 (= :total level) :proved
-                                 :else level))
-                  ev (if (and (:termination r) (contains? #{:evaluated :witnessed} (:status r)))
-                       :test
-                       (evidence-of (:status r)))
-                  ;; a totality law's need is its own, apart from the
-                  ;; spec's level, and its record says so
-                  r (cond-> (merge (cond-> r (:totality r) (assoc :require need))
-                                   (select-keys o [:require :because]))
-                      ev (assoc :evidence ev))]
-              (if (and (= :proved need) (= :test ev) (not (kernel-proved-total? r)))
-                (assoc r :status :unproved)
-                r)))
+                  need (evidence/required-level r o level)
+                  ev (evidence/evidence-of r)
+                  ;; persist the effective requirement whenever a law carries
+                  ;; its own requirement (explicit option, totality, or
+                  ;; termination law) so bundle/attestation checks see the
+                  ;; resolved level rather than an unpromoted raw option
+                  r (cond-> (assoc r :evidence ev)
+                      (:because o) (assoc :because (:because o))
+                      (or (:require o) (evidence/totality? r) (evidence/termination? r))
+                      (assoc :require need))]
+              (if (or (contains? #{:failed :vacuous :inconclusive} (:status r))
+                      (evidence/satisfied? need ev r))
+                r
+                (assoc r :status :unproved
+                       :unproved-reason (evidence/unmet-reason need r)))))
           results)))
 
 (declare proof-coverage*)
@@ -1203,22 +1194,22 @@
   kernel ran, :kernel: how many of the proved writ only tested and its
   kernel proved."
   [results level]
-  (let [{tot true results false} (group-by #(boolean (:totality %)) results)
-        tested (filter #(= :test (:evidence %)) tot)
-        kernel (count (filter kernel-proved-total? tested))]
+  (let [{tot true results false} (group-by evidence/totality? results)
+        tested (filter evidence/tested-only? tot)
+        kernel (count (filter evidence/kernel-checked? tested))]
     (cond-> (proof-coverage* results level)
-      (seq tot) (assoc :total (cond-> {:proved (+ kernel (count (filter #(= :proof (:evidence %)) tot)))
+      (seq tot) (assoc :total (cond-> {:proved (+ kernel (count (filter evidence/writ-proved? tot)))
                                        :tested (- (count tested) kernel)
                                        :fns (count tot)}
                                 (some :kernel tot) (assoc :kernel kernel))))))
 
 (defn- proof-coverage* [results level]
   {:require level
-   :proved (count (filter #(= :proof (:evidence %)) results))
+   :proved (count (filter evidence/writ-proved? results))
    ;; of those, the ones about every input: a closed law, run on the values
    ;; it names, is an example however it was proved
-   :general (count (filter #(and (= :proof (:evidence %)) (:writ.spec/general %)) results))
-   :tested (count (filter #(= :test (:evidence %)) results))
+   :general (count (filter #(and (evidence/writ-proved? %) (:writ.spec/general %)) results))
+   :tested (count (filter evidence/tested-only? results))
    :laws (count results)})
 
 (defn step-fns

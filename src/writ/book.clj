@@ -8,11 +8,7 @@
   Order carries meaning, as in bend: a def may reference only names defined
   earlier (no mutual recursion), a law may be cited only by a proof that comes
   after its own proof, and a law name is declared once."
-  (:require [clojure.java.io :as io]
-            [writ.arity :as arity]
-            [writ.multi :as multi]
-            [writ.record :as record]
-            [writ.check :as ck]
+  (:require [writ.check :as ck]
             [writ.lower :as l]
             [writ.data :as dt]
             [writ.kind :as kind]
@@ -20,6 +16,7 @@
             [writ.law :as lw]
             [writ.ann :as ann]
             [writ.defn :as d]
+            [writ.source :as source]
             [writ.types :as ty]
             [writ.norm :as norm]))
 
@@ -178,10 +175,7 @@
 (defn- fn-arity
   "[:min :max] for a parameter vector; a nil max means variadic."
   [psyms]
-  (let [ri (first (keep-indexed (fn [i p] (when (= '& p) i)) psyms))]
-    (if (some? ri)
-      {:min ri :max nil}
-      {:min (count psyms) :max (count psyms)})))
+  (source/param-arity psyms))
 
 (defn- book-arities
   "name -> {:min :max} for every book fn: defn parameters, a def whose value
@@ -367,7 +361,7 @@
   ;; a host member the spec assumes a signature for is called like an
   ;; assumed fn
   (binding [l/*assumed-hosts* (into l/*assumed-hosts* (filter l/host-member?) (keys *extra-sigs*))]
-    (check-book* (arity/split-forms (multi/expand-forms (record/expand-forms forms))))))
+    (check-book* (source/expand-forms forms))))
 
 (defn- check-unique-decls!
   "No data name is declared twice, and no two types declare a constructor
@@ -646,23 +640,12 @@
       (lw/gate laws proofs tenv))
     {:ok true}))
 
-(defn read-forms
+(def read-forms
   "Read every top-level form in a source file.  After its ns form, the rest
   is read in that namespace, so ::k and ::alias/k resolve as they do when
   the file is compiled.  A namespace not loaded yet is loaded for that; one
   that cannot be is read as before, where only plain keywords resolve."
-  [path]
-  (with-open [r (java.io.PushbackReader. (io/reader path))]
-    (loop [forms [], the-ns *ns*]
-      (let [form (binding [*ns* the-ns] (read {:eof ::eof} r))]
-        (if (= ::eof form)
-          forms
-          (recur (conj forms form)
-                 (or (when (and (empty? forms) (seq? form) (= 'ns (first form)) (symbol? (second form)))
-                       (or (find-ns (second form))
-                           (try (require (second form)) (find-ns (second form))
-                                (catch Throwable _ nil))))
-                     the-ns)))))))
+  source/read-forms)
 
 (defn check-files
   "Read the given source files and check them as one book."

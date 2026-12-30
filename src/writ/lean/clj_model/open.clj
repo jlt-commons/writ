@@ -67,7 +67,8 @@
    unfold besides `unfolds`."
   [keys & [more]]
   (let [unfolds (into unfolds more)]
-   (concat ['(revert h) '(induction c) (list 'all_goals (list 'simp_all unfolds)) '(all_goals (intro h))
+   (concat ['(revert h) '(induction c) '(all_goals (try (intro _) (rfl)))
+           (list 'all_goals (list 'simp_all unfolds)) '(all_goals (intro h))
            '(rename_i k2 w t ih1 ih2 ih3)]
           (map (fn [[n x]] (list 'all_goals (list 'cases n (list 'CljM.keq x 'k2)))) keys)
           [(list 'all_goals (list 'simp_all unfolds))
@@ -77,7 +78,7 @@
 (defn- by-count
   "Induction on the chain c, a case on each key comparison `(keq k k2)` dropK makes."
   [f]
-  ['(induction c) (list 'all_goals (list 'simp ['CljM.dropK f 'CljM.clen])) '(rename_i k2 w t ih1 ih2 ih3)
+  ['(induction c) '(all_goals (try (rfl))) (list 'all_goals (list 'simp ['CljM.dropK f 'CljM.clen])) '(rename_i k2 w t ih1 ih2 ih3)
    '(cases hq (CljM.keq k k2)) (list 'all_goals (list 'simp_all ['CljM.dropK f 'CljM.clen]))
    '(rename_i q) '(cases q) (list 'all_goals (list 'simp_all ['CljM.dropK f 'CljM.clen]))])
 
@@ -92,7 +93,9 @@
   (walk/postwalk-replace
    {'KW kw-unfolds}
    (concat (when hyp? ['(revert h)])
-           ['(induction c) '(all_goals (simp_all KW))]
+           ['(induction c)
+            (if hyp? '(all_goals (try (intro _) (rfl))) '(all_goals (try (rfl))))
+            '(all_goals (simp_all KW))]
            (when hyp? ['(all_goals (intro h))])
            ['(rename_i k2 w t ih1 ih2 ih3)]
            tail)))
@@ -109,9 +112,9 @@
         simp '[(all_goals (try (simp_all KW)))]]
     (walk/postwalk-replace
      {'KW kw-unfolds}
-     (concat '[(simp [CljM.kwIs] at h) (induction c) (all_goals (try (simp_all KW)))
+     (concat '[(simp [CljM.kwIs] at h) (induction c) (all_goals (try (rfl))) (all_goals (try (simp_all KW)))
                (all_goals (try (rw [(decide_eq_false h)]))) (all_goals (try (simp_all KW)))
-               (rename_i k2 w t ih1 ih2 ih3) (cases k2) (all_goals (try (simp_all KW))) (rename_i x)
+               (rename_i k2 w t ih1 ih2 ih3) (cases k2) (all_goals (try (rfl))) (all_goals (try (simp_all KW))) (rename_i x)
                (by_cases hx :- (= String s x)) (all_goals (by_cases hy :- (= String j x)))]
              rws simp rws simp rws '[(all_goals (simp_all KW))]))))
 
@@ -156,7 +159,7 @@
    ['CljM.find_dropK_self
     (thm 'CljM.find_dropK_self '[k :- CljM.V, c :- CljM.V]
          (list '= '(Option (Option CljM.V)) '(CljM.find k (CljM.dropK k c)) some-none)
-         '[(induction c) (all_goals (simp [CljM.dropK CljM.find])) (rename_i k2 w t ih1 ih2 ih3)
+         '[(induction c) (all_goals (try (rfl))) (all_goals (simp [CljM.dropK CljM.find])) (rename_i k2 w t ih1 ih2 ih3)
            (cases hq (CljM.keq k k2)) (all_goals (simp_all [CljM.dropK CljM.find CljM.ob_none CljM.ob_some]))
            (rename_i q) (cases q) (all_goals (simp_all [CljM.dropK CljM.find CljM.ob_none CljM.ob_some]))])]
    ['CljM.clen_keysC_dropK
@@ -297,7 +300,7 @@
    ['CljM.sameId_self
     (thm 'CljM.sameId_self '[a :- CljM.V, h :- (= Bool (CljM.plain a) true)]
          '(= Bool (CljM.sameId a a) true)
-         '[(revert h) (induction a) (all_goals (simp_all [CljM.plain CljM.sameId CljM.isNil]))
+         '[(revert h) (induction a) (all_goals (try (intro _) (rfl))) (all_goals (simp_all [CljM.plain CljM.sameId CljM.isNil]))
            (all_goals (try (rename_i f))) (all_goals (try (cases (Float.beq f f)))) (all_goals (simp_all))])]
    ;; plain's step at a container, its recursive calls spelled as calls
    ['CljM.plain_ventry
@@ -317,23 +320,23 @@
    ['CljM.plain_dropK
     (thm 'CljM.plain_dropK '[k :- CljM.V, c :- CljM.V, h :- (= Bool (CljM.plain c) true)]
          '(= Bool (CljM.plain (CljM.dropK k c)) true)
-         '[(revert h) (induction c) (all_goals (simp_all [CljM.plain CljM.dropK])) (rename_i k2 w t ih1 ih2 ih3)
+         '[(revert h) (induction c) (all_goals (try (intro _) (rfl))) (all_goals (simp_all [CljM.plain CljM.dropK])) (rename_i k2 w t ih1 ih2 ih3)
            (cases hq (CljM.keq k k2)) (all_goals (simp_all [CljM.plain CljM.dropK]))
            (all_goals (try (rename_i q))) (all_goals (try (cases q))) (all_goals (simp_all [CljM.plain CljM.dropK]))])]
    ['CljM.plain_appendE
     (thm 'CljM.plain_appendE '[a :- CljM.V, b :- CljM.V, ha :- (= Bool (CljM.plain a) true), hb :- (= Bool (CljM.plain b) true)]
          '(= Bool (CljM.plain (CljM.appendE a b)) true)
-         '[(revert ha) (induction a) (all_goals (simp_all [CljM.plain CljM.appendE]))])]
+         '[(revert ha) (induction a) (all_goals (try (intro _) (rfl))) (all_goals (simp_all [CljM.plain CljM.appendE]))])]
    ['CljM.plain_assocKw
     (thm 'CljM.plain_assocKw '[s :- String, v :- CljM.V, c :- CljM.V, hv :- (= Bool (CljM.plain v) true),
                                h :- (= Bool (CljM.plain c) true)]
          '(= Bool (CljM.plain (CljM.assocKw s v c)) true)
-         '[(revert h) (induction c) (all_goals (simp_all [CljM.plain CljM.assocKw])) (rename_i k2 w t ih1 ih2 ih3)
+         '[(revert h) (induction c) (all_goals (try (intro _) (rfl))) (all_goals (simp_all [CljM.plain CljM.assocKw])) (rename_i k2 w t ih1 ih2 ih3)
            (cases hq (CljM.kwIs s k2)) (all_goals (simp_all [CljM.plain CljM.assocKw]))])]
    ['CljM.plain_dissocKw
     (thm 'CljM.plain_dissocKw '[s :- String, c :- CljM.V, h :- (= Bool (CljM.plain c) true)]
          '(= Bool (CljM.plain (CljM.dissocKw s c)) true)
-         '[(revert h) (induction c) (all_goals (simp_all [CljM.plain CljM.dissocKw])) (rename_i k2 w t ih1 ih2 ih3)
+         '[(revert h) (induction c) (all_goals (try (intro _) (rfl))) (all_goals (simp_all [CljM.plain CljM.dissocKw])) (rename_i k2 w t ih1 ih2 ih3)
            (cases hq (CljM.kwIs s k2)) (all_goals (simp_all [CljM.plain CljM.dissocKw]))])]
    ;; a keyword put in and taken out again, or put in twice: a frame's two sides
    ['CljM.dissocKw_assocKw

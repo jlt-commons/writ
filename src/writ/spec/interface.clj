@@ -16,35 +16,15 @@
   other form is Any.  `join` is the shape both of two values have."
   (:require [writ.kind :as kind]
             [writ.spec.prop :as prop]
-            [writ.spec.surface :refer [registry]]))
+            [writ.spec.surface :refer [registry]]
+            [writ.type-rep :as type-rep]))
 
 ;; --- shapes as tests ---------------------------------------------------------------
-
-(def ^:private base-tests
-  "The test of a value of each base type, as a fn of the value's form."
-  {'Int (fn [v] (list 'integer? v))
-   'Nat (fn [v] (list 'and (list 'integer? v) (list '<= 0 v)))
-   'String (fn [v] (list 'string? v))
-   'Keyword (fn [v] (list 'keyword? v))
-   'Symbol (fn [v] (list 'symbol? v))
-   'Bool (fn [v] (list 'boolean? v))
-   'Char (fn [v] (list 'char? v))
-   'Unit (fn [v] (list 'nil? v))
-   'Float (fn [v] (list 'number? v))
-   'Double (fn [v] (list 'number? v))
-   'Float! (fn [v] (list 'number? v))
-   'Double! (fn [v] (list 'number? v))})
 
 (defn any?*
   "Does shape t hold of every value: Any, or nothing said?"
   [t]
-  (or (nil? t) (contains? '#{Any Any!} (prop/plain t))))
-
-(defn- conj-test
-  "The conjunction of tests ts, true dropped."
-  [ts]
-  (let [ts (mapcat #(if (and (seq? %) (= 'and (first %))) (rest %) [%]) (remove true? ts))]
-    (cond (empty? ts) true (next ts) (cons 'and ts) :else (first ts))))
+  (or (nil? t) (type-rep/any-type? (prop/plain t))))
 
 (declare shape-test)
 
@@ -52,36 +32,22 @@
   "The test that value form v has map shape t: each key present with its
   shape, an Opt key absent or nil or of its shape."
   [st t v]
-  (conj-test (cons (list 'map? v)
-                   (for [[k kt] (sort-by (comp str key) t)
-                         :let [g (list 'get v k)]]
-                     (if (prop/opt-type? kt)
-                       (let [inner (st (second kt) g)]
-                         (if (true? inner) true (list 'or (list 'nil? g) inner)))
-                       (conj-test [(list 'contains? v k) (st kt g)]))))))
-
-(defn- every-test
-  "kind? of v, and inner of each item, named x, unless inner is true."
-  [kind x inner v]
-  (conj-test [kind (if (true? inner) true (list 'every? (list 'fn [x] inner) v))]))
+  (type-rep/conj-test
+    (cons (list 'map? v)
+          (for [[k kt] (sort-by (comp str key) t)
+                :let [g (list 'get v k)]]
+            (if (prop/opt-type? kt)
+              (let [inner (st (second kt) g)]
+                (if (true? inner) true (list 'or (list 'nil? g) inner)))
+              (type-rep/conj-test [(list 'contains? v k) (st kt g)]))))))
 
 (defn- form-shape-test
   "The test that value form v has shape t, a form (Opt a), (Vec a),
   (Set a), (List a), (Map k a), (Tuple ...) or (Or ...); nil for any
   other.  st tests a part, x names an item."
   [st x t v]
-  (let [[h a b] t]
-    (case h
-      Opt (let [inner (st a v)] (if (true? inner) true (list 'or (list 'nil? v) inner)))
-      Vec (every-test (list 'vector? v) x (st a x) v)
-      Set (every-test (list 'set? v) x (st a x) v)
-      List (every-test (list 'or (list 'nil? v) (list 'sequential? v)) x (st a x) v)
-      Map (let [kt (st a (list 'key x)) vt (st b (list 'val x))]
-            (every-test (list 'map? v) x (if (and (true? kt) (true? vt)) true (conj-test [kt vt])) v))
-      (Tuple &) (conj-test (concat [(list 'vector? v) (list '= (count (rest t)) (list 'count v))]
-                                   (map-indexed (fn [i a] (st a (list 'nth v i))) (rest t))))
-      Or (let [ts (map #(st % v) (rest t))] (if (some true? ts) true (cons 'or ts)))
-      nil)))
+  (when-let [f (type-rep/shape-form (first t))]
+    (f st x t v)))
 
 (def ^:private max-alias-depth
   "How deep shape-test reads refinements that are aliases before it leaves
@@ -145,11 +111,11 @@
            (any?* t) true
            ;; a refinement is read before a name of writ's, as conforms? reads it
            base (shape-test spec-ns base v (inc depth))
-           closed (conj-test [(map-shape-test st closed v) (closed-test closed (symbol (str "k__" depth)) v)])
+           closed (type-rep/conj-test [(map-shape-test st closed v) (closed-test closed (symbol (str "k__" depth)) v)])
            ;; its base's shape, then its predicate, read only of a value of that shape
            rb (let [bt (shape-test spec-ns rb v (inc depth))]
-                (if (true? pred) bt (conj-test [bt (list 'let [x v] pred)])))
-           (and (symbol? t) (contains? base-tests t)) ((get base-tests t) v)
+                (if (true? pred) bt (type-rep/conj-test [bt (list 'let [x v] pred)])))
+           (and (symbol? t) (type-rep/conformer-form t v)) (type-rep/conformer-form t v)
            (kind/literal-type? t) (list '= t v)
            (map? t) (map-shape-test st t v)
            (and (seq? t) (symbol? (first t))) (form-shape-test st (symbol (str "x__" depth)) t v))

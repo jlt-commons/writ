@@ -47,6 +47,7 @@
   them as it runs, and J holds of each branch at its step with the vars as they are, which
   another branch's step may have changed (writ-c7d.14)."
   (:require [clojure.string :as str]
+            [writ.evidence :as evidence]
             [writ.spec.action-live-model :as action-live-model]
             [writ.spec.action-model :as action-model]
             [writ.spec.action-proof :as action-proof]
@@ -344,6 +345,7 @@
   "The law of p's obligation id, over the values at position pos."
   [{:keys [e gname] :as ctx} p id pos body spec-only?]
   (cond-> {:name (symbol (str gname "#temporal:" (:name p) ":" id))
+           :kind (if spec-only? :spec-fact :temporal)
            :oid (str "behaviour." gname ".temporal." (:name p) "." (str/replace id ":" "."))
            ;; with vars, over every value of their shapes too
            :prop (bgraph/with-mapped-calls e (list 'forall (into ['in (carrier ctx pos)] (bvars/binders e)) body))
@@ -585,7 +587,7 @@
 (defn- proved?
   "Is law result r proved: by writ, or by the kernel though writ only tested it?"
   [r]
-  (or (= :proved (:status r)) (= :kernel-checked (get-in r [:kernel :status]))))
+  (or (= :proved (:status r)) (evidence/kernel-checked? r)))
 
 (defn- obligation-reasons
   "Why the obligations rs of plan pl leave the property unproved, if they do."
@@ -646,7 +648,7 @@
              :obligations (vec (for [[l r] (map vector (:laws pl) rs)]
                                  (cond-> {:law (:name l) :status (:status r)}
                                    ;; when the check took its laws to the kernel
-                                   (:kernel r) (assoc :kernel (get-in r [:kernel :status])))))
+                                   (:kernel r) (assoc :kernel (evidence/kernel-status r)))))
              :reasons (if (= :proved verdict) [] reasons)
              :routing (when pl (select-keys basis [:laws :capped :about]))}
       kernel (assoc :kernel kernel))))

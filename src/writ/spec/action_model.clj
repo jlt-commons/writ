@@ -20,6 +20,7 @@
   Without a model check the property's proof is the induction's
   (writ.spec.action-proof)."
   (:require [clojure.string :as str]
+            [writ.evidence :as evidence]
             [writ.spec.action :as action]
             [writ.spec.action-proof :as ap]
             [writ.spec.behaviour-induction :as ind]
@@ -74,6 +75,7 @@
            :kws (map (comp keyword str first) (bvars/declared e))
            :law (fn [tr suffix prop explain]
                   {:name (law-name ctx p tr suffix)
+                   :kind :certificate
                    :oid (str "behaviour.model." (:gname ctx) ".temporal." (:name p) "." (str/replace (str (:id tr) suffix) ":" "."))
                    :prop prop :explain explain :certificate true})
            :where (fn [tr] (str "from each state the search reached at `" (:from tr) "`, the transition " (:id tr)
@@ -178,7 +180,7 @@
   built with the laws), given its laws' results rs: c, when it is checked and so is every
   law it rests on; or why not."
   [c rs]
-  (let [unchecked (remove #(= :kernel-checked (get-in % [:kernel :status])) rs)]
+  (let [unchecked (remove evidence/kernel-checked? rs)]
     (cond (nil? c) {:status :not-checked :reason "the kernel built no certificate"}
           (not= :kernel-checked (:status c)) c
           (seq unchecked) (assoc c :status :not-checked
@@ -230,7 +232,7 @@
              :search search-law :states (count (:states g))
              :obligations (vec (for [[l r] (map vector laws rs)]
                                  (cond-> {:law (:name l) :status (:status r)}
-                                   (:kernel r) (assoc :kernel (get-in r [:kernel :status])))))
+                                   (:kernel r) (assoc :kernel (evidence/kernel-status r)))))
              :reasons (if (= :proved v) [] reasons)
              :routing (select-keys basis [:laws :capped :about])}
       bad (assoc :trace bad)

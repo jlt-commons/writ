@@ -95,7 +95,8 @@
   (doseq [op '[seq first rest next second last empty? vec set reverse distinct frequencies sort keys vals]]
     (let [r (run (list 'fn '[a] (list op 'a)) (map vector (concat values [false "" [] () {} #{}])))]
       (is (= [] (:bad r)) (str op))
-      (is (= 15 (:thr r)) (str op ": booleans, numbers, chars, keywords and symbols"))
+      ;; distinct is lazy: its throw comes when the seq is realised
+      (is (= (if (= 'distinct op) 0 15) (:thr r)) (str op ": booleans, numbers, chars, keywords and symbols"))
       (is (pos? (:ret r)) (str op)))))
 
 (deftest invoking-a-value
@@ -226,6 +227,12 @@
     (is (= 0 (:thr (run '(fn [xs] (map kt/non-neg xs)) (map vector colls)))))
     (is (= 0 (:thr (run '(fn [xs] (writ.spec/throws? (first (map kt/non-neg xs)))) (map vector colls))))
         "throws? of first realises only the first chunk"))
+  (testing "distinct of a scalar throws where its seq is realised, and not before"
+    (let [scalars (map vector [5 true 1.5 \a :k 'sy [1 1] nil])
+          forced (run '(fn [x] (writ.spec/throws? (distinct x))) scalars)
+          unused (run '(fn [x] (writ.spec/throws? (let [y (distinct x)] 1))) scalars)]
+      (is (= {:ret 8 :thr 0 :nc 0 :bad []} forced))
+      (is (= {:ret 2 :thr 0 :nc 6 :bad []} unused))))
   (testing "a macro that puts the same form in a non-tail and a tail position: only the tail
             one is realised (forced is the position, not the form object)"
     (let [form '(fn [v] (writ.spec/throws? (kt/rebind-then v [1] (map kt/non-neg v))))

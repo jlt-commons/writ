@@ -18,11 +18,11 @@
   (let [r (spec/check 'writ.spec-demo.sort-spec {:seed 42})]
     (is (:ok r) (:message r))
     (testing "proof by the prover, by evaluating a closed law, or by a witness"
-      (is (= :proof (:evidence (law-result r 'sorted))))
-      (is (= :proof (:evidence (law-result r 'insert-empty))))
-      (is (= :proof (:evidence (law-result r 'has-fixed-point)))))
+      (is (= #{:test :writ-proof} (:evidence (law-result r 'sorted))))
+      (is (= #{:writ-proof} (:evidence (law-result r 'insert-empty))))
+      (is (= #{:writ-proof} (:evidence (law-result r 'has-fixed-point)))))
     (testing "a law that only ran on generated inputs is tested"
-      (is (= :test (:evidence (law-result r 'smallest-first)))))
+      (is (= #{:test} (:evidence (law-result r 'smallest-first)))))
     (testing "the report counts them"
       ;; seven laws, the graph's two edges and a witness for each step
       (is (= {:require :tested :proved 10 :general 6 :tested 1 :laws 11
@@ -65,7 +65,9 @@
 
 (deftest proof-options-are-checked-when-the-spec-loads
   (is (str/includes? (expansion-error '(writ.spec/spec my.ns {:require :sure}))
-                     ":require must be :total, :proved or :tested"))
+                     ":require must be :kernel, :total, :proved or :tested"))
+  (is (nil? (expansion-error '(writ.spec/spec my.ns {:require :kernel :test false}))))
+  (is (nil? (expansion-error '(writ.spec/law l {:require :kernel} (= 1 1)))))
   (is (str/includes? (expansion-error '(writ.spec/spec my.ns {:strict true}))
                      "unknown options"))
   (is (str/includes? (expansion-error '(writ.spec/spec my.ns {:test :yes}))

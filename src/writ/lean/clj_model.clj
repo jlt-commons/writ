@@ -464,6 +464,18 @@
    (defm 'CljM.not '[[a CljM.V]] OV (boolV '(Bool.not (CljM.truthy a))))
    (defm 'CljM.identity '[[a CljM.V]] OV (someV 'a))])
 
+(defn- extra-num-forms
+  "Absolute value (integers, exact with BigInt promotion; no claim on doubles, matching
+   `quot`/`rem`/`mod` so `CljMR.abs_def` holds cleanly without IEEE float unfolding) and
+   numeric equality (`==`)."
+  []
+  [(defm 'CljM.abs '[[a CljM.V]] OV
+     (vm 'a OV noneV {'vlong [['i] (list 'if '(< i 0) (someV (c 'vlong '(- i))) (someV (c 'vlong 'i)))]}))
+   (defm 'CljM.numEqL '[[i Int] [b CljM.V]] OV (vm 'b OV noneV {'vlong [['j] (boolV '(== i j))]}))
+   (defm 'CljM.numEqD '[[f Float] [b CljM.V]] OV (vm 'b OV noneV {'vdouble [['g] (boolV '(Float.beq f g))]}))
+   (defm 'CljM.numEq '[[a CljM.V] [b CljM.V]] OV
+     (vm 'a OV noneV {'vlong [['i] '(CljM.numEqL i b)] 'vdouble [['f] '(CljM.numEqD f b)]}))])
+
 (defn- number-forms
   "Arithmetic, comparison, the numeric and type predicates."
   []
@@ -473,6 +485,7 @@
    (arith-forms "mul" '*)
    (cmp-forms "lt" '<)
    (cmp-forms "le" '<=)
+   (extra-num-forms)
    [(defm 'CljM.gt '[[a CljM.V] [b CljM.V]] OV '(CljM.lt b a))
     (defm 'CljM.ge '[[a CljM.V] [b CljM.V]] OV '(CljM.le b a))
     ;; (+ x) is (cast Number x), and (cast Number nil) is nil
@@ -514,6 +527,9 @@
     (pred 'CljM.intQ '{vlong [[i] (CljM.inLong i)]})
     ;; a long or a big integer, which the model's vlong is either way
     (pred 'CljM.integerQ '{vlong [[i] true]})
+    (pred 'CljM.natIntQ {'vlong [['i] (list 'Bool.and '(<= 0 i) (list '<= 'i long-max))]})
+    (pred 'CljM.posIntQ {'vlong [['i] (list 'Bool.and '(< 0 i) (list '<= 'i long-max))]})
+    (pred 'CljM.negIntQ {'vlong [['i] (list 'Bool.and (list '<= long-min 'i) '(< i 0))]})
     (pred 'CljM.mapQ '{vmap [[e] true] vrec [[t e] true] vumap [[e] true]})
     (pred 'CljM.vectorQ '{vvec [[e] true]})]))
 
@@ -794,9 +810,91 @@
   [r]
   (str (type r)))
 
+(defn- round-trippable-named? [x]
+  (let [ns (namespace x)
+        nm (name x)]
+    (and (or (nil? ns) (and (seq ns) (not (str/includes? ns "/"))))
+         (seq nm)
+         (or (not (str/includes? nm "/")) (= "/" nm)))))
+
+(defn round-trippable-sym?
+  "Is `x` a symbol uniquely determined by `(str x)`? True iff its namespace (if any) is
+   non-empty and contains no `/`, and its name is non-empty and either contains no `/` or is
+   `/` itself (covering `'/` and `'clojure.core//`, while rejecting `(symbol nil \"foo/bar\")`
+   which collides with `'foo/bar` under `(str x)`)."
+  [x]
+  (and (symbol? x) (round-trippable-named? x)))
+
+(defn round-trippable-kw?
+  "Is `x` a keyword uniquely determined by `(str x)`? True iff its namespace (if any) is
+   non-empty and contains no `/`, and its name is non-empty and either contains no `/` or is
+   `/` itself (rejecting `(keyword nil \"foo/bar\")` which collides with `:foo/bar` under
+   `(str x)`)."
+  [x]
+  (and (keyword? x) (round-trippable-named? x)))
+
+(defn valid-char?
+  "Is `x` a character whose code point is a valid Unicode scalar value
+   (0..0xD7FF or 0xE000..0x10FFFF)? Lean's `Char.ofNat` collapses surrogates
+   and out-of-range values to 0."
+  [x]
+  (and (char? x)
+       (let [n (long (int x))]
+         (and (<= 0 n 0x10FFFF)
+              (not (<= 0xD800 n 0xDFFF))))))
+
+(defn- encode-char [x]
+  (if (valid-char? x)
+    (vctor 'vchar (list 'Char.ofNat (long (int x))))
+    (throw (ex-info "clj-model: character is not a Unicode scalar value"
+                    {:kind :clj/refused :reason :unmodelled-form :form x}))))
+
+(defn- encode-sym [x]
+  (if (round-trippable-sym? x)
+    (vctor 'vsym (str x))
+    (throw (ex-info "clj-model: symbol is not uniquely determined by (str x)"
+                    {:kind :clj/refused :reason :unmodelled-form :form x}))))
+
+(defn- encode-kw [x]
+  (if (round-trippable-kw? x)
+    (vctor 'vkw (subs (str x) 1))
+    (throw (ex-info "clj-model: keyword is not uniquely determined by (str x)"
+                    {:kind :clj/refused :reason :unmodelled-form :form x}))))
+
+(defn sorted-coll?
+  "Is x a sorted map or set? One keeps its keys in their comparator's order and throws on a
+   key that does not compare, neither of which `vmap` and `vset` say, so it has no model."
+  [x]
+  (and (coll? x) (sorted? x)))
+
+(defn- check-unsorted! [x]
+  (when (sorted-coll? x)
+    (throw (ex-info "clj-model: no model for a sorted map or set"
+                    {:kind :clj/refused :reason :unmodelled-form :form x}))))
+
+(defn map-ctor
+  "The constructor of map x: `vmap`, its entries in the order they went in, or `vumap` for a
+   hash map of at most 8 entries, as `(hash-map :z 1 :y 2)` makes, whose order is its hash's
+   and changes with the next key. A larger `vmap` claims no order. Throws for a sorted map."
+  [x]
+  (check-unsorted! x)
+  (if (and (instance? clojure.lang.PersistentHashMap x) (<= 2 (count x) 8)) 'vumap 'vmap))
+
+(defn set-ctor
+  "The constructor of set x, `vset`. Throws for a sorted set."
+  [x]
+  (check-unsorted! x)
+  'vset)
+
+(declare encode)
+
+(defn- encode-entries [x]
+  (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc)) (vctor 'vnil) (reverse (seq x))))
+
 (defn encode
   "The surface term of the `CljM.V` of a Clojure value. A seq is `vlseq true` (ordered), a list
-   `vlist`; a map or set chains its entries in its iteration order. A NaN is `0.0 / 0.0` and
+   `vlist`; a map or set chains its entries in its iteration order (`map-ctor`), a sorted one
+   is refused. A NaN is `0.0 / 0.0` and
    an infinity `1.0 / 0.0` (or its negation), which the kernel's Float evaluates to them."
   [x]
   (cond
@@ -809,16 +907,14 @@
                                       ;; the elaborator takes no negative Float literal (-0.0 included)
                                       (str/starts-with? (str x) "-") (list 'Float.neg (- x))
                                       :else x))
-    (char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
+    (char? x) (encode-char x)
     (string? x) (vctor 'vstr x)
-    (keyword? x) (vctor 'vkw (subs (str x) 1))
-    (symbol? x) (vctor 'vsym (str x))
+    (keyword? x) (encode-kw x)
+    (symbol? x) (encode-sym x)
     (map-entry? x) (vctor 'vment (encode (key x)) (encode (val x)))
-    (record? x) (vctor 'vrec (record-tag x) (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
-                                                    (vctor 'vnil) (reverse (seq x))))
-    (map? x) (vctor 'vmap (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
-                                  (vctor 'vnil) (reverse (seq x))))
-    (set? x) (vctor 'vset (chain-of (map encode x)))
+    (record? x) (vctor 'vrec (record-tag x) (encode-entries x))
+    (map? x) (vctor (map-ctor x) (encode-entries x))
+    (set? x) (vctor (set-ctor x) (chain-of (map encode x)))
     (vector? x) (vctor 'vvec (chain-of (map encode x)))
     (list? x) (vctor 'vlist (chain-of (map encode x)))
     (seq? x) (vctor 'vlseq true (chain-of (map encode x)))

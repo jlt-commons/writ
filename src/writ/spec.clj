@@ -1525,7 +1525,7 @@
   [nm prop]
   (when-not (simple-sym? nm)
     (fail! "a `lemma` name must be a simple symbol: `" (pr-str nm) "`"))
-  `(-register-proof! '~(ns-name *ns*) :lemma '~{:name nm :prop prop}))
+  `(-register-proof! '~(ns-name *ns*) :lemma '~{:name nm :kind :lemma :prop prop}))
 
 (defmacro hint
   "Tell the prover how to prove one of the spec's laws (or a lemma):
@@ -1817,7 +1817,7 @@
      (fail! "`law " nm "` takes (law name prop) or (law name {options} prop), had a "
             (pr-str opts) " where the options go"))
    (law-opts! nm opts)
-   `(-register! '~(ns-name *ns*) :law '~(cond-> {:name nm :prop prop}
+   `(-register! '~(ns-name *ns*) :law '~(cond-> {:name nm :kind :law :prop prop}
                                           (seq opts) (assoc :opts opts)))))
 
 (defmacro example
@@ -1837,5 +1837,6 @@
         n (inc (count (filter #(and (:example %) (= f (:fn (:example %))))
                               (:laws (get @registry spec-ns)))))]
     `(-register! '~spec-ns :law '~{:name (symbol (str "example:" f ":" n))
+                                   :kind :example
                                    :prop (list '= (list* f args) out)
                                    :example {:fn f :args args :out out}})))

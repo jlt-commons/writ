@@ -34,7 +34,10 @@
         '(induction a) '(all_goals (simp_all [CljM.appendC])))
    (thm 'CljMR.clen_chars '[l :- (List Char)]
         '(= Nat (CljM.clen (CljM.charsC l)) (List.length l))
-        '(induction l) '(all_goals (simp_all [CljM.clen CljM.charsC List.length])) '(all_goals (try (omega))))])
+        '(induction l) '(all_goals (simp_all [CljM.clen CljM.charsC List.length])) '(all_goals (try (omega))))
+   (thm 'CljMR.int_lt '[a :- Int, b :- Int]
+        '(= Prop (Int.lt a b) (< a b))
+        '(rfl))])
 
 
 (defn install-simp-set!
@@ -82,7 +85,7 @@
 
 (def ^:private unfold
   '[clj_model CljMR.norm CljMR.chain CljMR.bind_none CljMR.clen_append CljMR.append_nil
-    CljMR.append_assoc CljMR.clen_chars])
+    CljMR.append_assoc CljMR.clen_chars CljMR.int_lt])
 
 (def ^:private finish
   [(list 'repeat '(any_goals (first (split_ifs) (clj_model_split_find)))
@@ -170,7 +173,7 @@
    CljMR.reverse_nil 0 CljMR.reverse_empty.list 0 CljMR.reverse_empty.seq 0
    CljMR.reverse_empty.vector 0 CljMR.reverse_elems.list 1 CljMR.reverse_elems.seq 1
    CljMR.reverse_elems.vector 1 CljMR.vec_def 0 CljMR.mapv_def 4 CljMR.filterv_def 4
-   CljMR.not_any_def 1})
+   CljMR.not_any_def 1 CljMR.abs_def 3})
 
 (def unproved
   "writ's rules some theorem of which no script proves, as of this table: not tried again

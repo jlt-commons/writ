@@ -36,7 +36,6 @@
 
    Ported from Ansatz's src/ansatz/clj_model/boundary.clj (Apache 2.0). See NOTICE."
   (:require [clojure.string :as str]
-            [clojure.java.io :as io]
             [writ.hash]
             [writ.lean.core :as a]
             [writ.lean.config :as config]
@@ -44,13 +43,16 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.keyed :as keyed]
             [writ.lean.clj-model.proof :as proof]
-            [writ.lean.clj-model.translate :as translate]
+            [writ.lean.clj-model.sources :as sources]
+            [writ.lean.clj-model.translate :as tr]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
             [writ.lean.name :as name]
             [writ.lean.surface.elaborate :as elab]
-            [writ.lean.surface.ingest :as ingest]))
+            [writ.lean.surface.ingest :as ingest]
+            [writ.source :as source]
+            [writ.type-rep :as type-rep]))
 
 ;; ── Kernel codecs ───────────────────────────────────────────────────────────────────────
 
@@ -102,15 +104,13 @@
 
 ;; ── Per-type boundary ───────────────────────────────────────────────────────────────────
 
+(declare compound-codec)
+
 (defn codec
   "The boundary of a type form: kernel enc/dec names and the default term."
   [ty]
-  (case ty
-    Nat {:enc "CljM.encNat" :dec "CljM.decNat" :default 0}
-    Int {:enc "CljM.encInt" :dec "CljM.decInt" :default 0}
-    Bool {:enc "CljM.encBool" :dec "CljM.decBool" :default false}
-    String {:enc "CljM.encString" :dec "CljM.decString" :default ""}
-    ((requiring-resolve 'writ.lean.clj-model.boundary/compound-codec) ty)))
+  (or (type-rep/direct-codec ty)
+      (compound-codec ty)))
 
 ;; ── Compound codecs (G2) ────────────────────────────────────────────────────────────────
 
@@ -149,14 +149,28 @@
      (defn* 'CljM.decProd (into AB '[da :- (=> CljM.V (Option α)), db :- (=> CljM.V (Option β)), v :- CljM.V]) '(Option (Prod α β))
        (m/vm 'v '(Option (Prod α β)) (none-t '(Prod α β)) (seq-arms '(Prod α β) (fn [it] (list 'let ['c it] pair)))))
      '(writ.lean.core/defn CljM.encFloat [f :- Float] CljM.V (CljM.V.vdouble f))
-     (m/defm 'CljM.decFloat '[[v CljM.V]] '(Option Float) (m/vm 'v '(Option Float) (none-t 'Float) {'vdouble [['f] '(Option.some f)]}))]))
+     (m/defm 'CljM.decFloat '[[v CljM.V]] '(Option Float) (m/vm 'v '(Option Float) (none-t 'Float) {'vdouble [['f] '(Option.some f)]}))
+     ;; Double/Float conformance at runtime is `number?`, covering both integers and doubles
+     '(writ.lean.core/inductive CljM.Num [] (nint [i Int]) (nflt [f Float]))
+     '(writ.lean.core/defn CljM.encNum [n :- CljM.Num] CljM.V
+        (match-as n CljM.Num CljM.V (nint [i] (CljM.V.vlong i)) (nflt [f] (CljM.V.vdouble f))))
+     (m/defm 'CljM.decNum '[[v CljM.V]] '(Option CljM.Num)
+       (m/vm 'v '(Option CljM.Num) (none-t 'CljM.Num)
+             {'vlong [['i] '(Option.some (CljM.Num.nint i))]
+              'vdouble [['f] '(Option.some (CljM.Num.nflt f))]}))
+     '(writ.lean.core/theorem CljM.decNum_encNum [n :- CljM.Num]
+        (= (Option CljM.Num) (CljM.decNum (CljM.encNum n)) (Option.some n))
+        (cases n) (all_goals (rfl)))
+     '(writ.lean.core/theorem CljM.numberQ_encNum [n :- CljM.Num]
+        (= (Option CljM.V) (CljM.numberQ (CljM.encNum n)) (Option.some (CljM.V.vbool true)))
+        (cases n) (all_goals (rfl)))]))
 
 (defn- install-poly! []
   (install-codecs!)
   (config/off-the-clock
    (fn []
      (locking #'install-codecs!
-       (when-not (installed-const? "CljM.decFloat")
+       (when-not (installed-const? "CljM.numberQ_encNum")
          (m/eval-forms! poly-forms))))))
 
 (defn- mangle [ty]
@@ -173,13 +187,11 @@
 (def keyword-codec
   "A keyword as the String of its full name, `CljM.V.vkw s`. Every String is taken, so a
    statement over it covers every keyword (and strings no keyword has)."
-  {:enc "CljM.encKw" :dec "CljM.decKw" :default ""})
+  (type-rep/codec-of 'Keyword))
 
 (def symbol-codec
   "A symbol as the String of its full name, `CljM.V.vsym s`."
-  {:enc "CljM.encSym" :dec "CljM.decSym" :default ""})
-
-(declare compound-codec)
+  (type-rep/codec-of 'Symbol))
 
 (defn list-rep-codec
   "The codec of a `List T` (T's codec from `codec`) carried as `rep`: :vector (the `List`
@@ -222,7 +234,7 @@
                  {:enc enc :dec dec :default (none-t (second ty)) :nil? true})
       Prod (do (mono (list 'CljM.encProd (sym (:enc c1)) (sym (:enc c2)) 'x) (list 'CljM.decProd (sym (:dec c1)) (sym (:dec c2)) 'v))
                {:enc enc :dec dec :default (list 'Prod.mk (:default c1) (:default c2))})
-      Float {:enc "CljM.encFloat" :dec "CljM.decFloat" :default 0.0}
+      Float (type-rep/codec-of 'Float)
       (throw (ex-info (str "clj-model: no boundary codec for " (pr-str ty)
                            " (Nat, Int, Bool, String, Float, List, Option, Prod)")
                       {:kind :clj-model/no-codec :type ty})))))
@@ -317,7 +329,7 @@
   in every session's base: there it makes each law that fails to check seconds slower."
   []
   (install-poly!)
-  {:enc "CljM.encFloat"})
+  (select-keys (type-rep/codec-of 'Float) [:enc]))
 
 (defn- prod-type [tys] (reduce (fn [acc t] (list 'Prod t acc)) (reverse tys)))
 
@@ -556,38 +568,32 @@
 (defn- install-fn-codec!
   "Define the function codec `c` (`fn-codec`) if it is not yet."
   [{:keys [enc forms]}]
+  (install-poly!)
   (define-codec! enc forms))
 
 ;; ── Where the source comes from ─────────────────────────────────────────────────────────
 
-(defn- read-source
-  "The form defined at the var `v`'s :file/:line, read in its namespace (clojure.repl/source-fn
-   does not find project sources on Jolt), or nil."
-  [v]
-  (let [{:keys [file line]} (meta v)]
-    (when (and file line (not= "NO_SOURCE_PATH" file))
-      (when-let [text (some-> (or (io/resource file) (let [f (io/file file)] (when (.exists f) f))) slurp)]
-        (let [lines (str/split-lines text)
-              rest-text (str/join "\n" (drop (dec line) lines))]
-          (binding [*ns* (:ns (meta v)) *read-eval* false]
-            (read-string rest-text)))))))
-
 (defn model-source
   "The fn form to translate and the namespace to read it in: an inline fn literal; for a symbol
-   naming a var, its defmodel source, else the defn form at the var's source line. A var
-   defined at the REPL has no source: refused."
+   naming a var, its registered `defmodel` source, else its definition from `writ.source`
+   (plain defn, closed multimethod, defrecord constructor, or refinement predicate). A var defined at the REPL has
+   no source: refused. Throws if the var's source file does not read in full."
   [impl-form ns-sym]
   (if-not (symbol? impl-form)
     {:form impl-form :ns ns-sym :from :inline}
     (let [v (ns-resolve ns-sym impl-form)
-          _ (when-not (var? v) (translate/refuse! :no-source impl-form))
-          qname (str (ns-name (:ns (meta v))) "/" (:name (meta v)))]
-      (or (get @@(requiring-resolve 'writ.lean.clj-model.callees/model-source-registry) qname)
-          (let [form (try (read-source v) (catch Exception _ nil))
-                _ (when-not (and (seq? form) (#{'defn 'defn- 'clojure.core/defn 'clojure.core/defn-} (first form))
-                                 (= (:name (meta v)) (second form)))
-                    (translate/refuse! :no-source impl-form))]
-            {:form (translate/defn->fn form) :ns (ns-name (:ns (meta v))) :from :source :file (:file (meta v))})))))
+          _ (when-not (var? v) (tr/refuse! :no-source impl-form))]
+      (or (source/registered-source v)
+          (sources/writ-modelled-source v)
+          (let [found (source/var-defn v)]
+            (when (source/unreadable? found)
+              (throw (ex-info (::source/unreadable found)
+                              {:writ.lean.clj-model.laws/reason :error
+                               ::source/unreadable (::source/unreadable found)})))
+            (let [form (sources/found-defn found (:name (meta v)))]
+              (when-not form
+                (tr/refuse! :no-source impl-form))
+              {:form (tr/defn->fn form) :ns (:ns found) :from :source :file (:file found)}))))))
 
 ;; ── define-modelled! ────────────────────────────────────────────────────────────────────
 
@@ -606,7 +612,7 @@
    :codecs, the parameters' codecs in place of each type's own `codec` (a keyword, a list
    carried as a PersistentList); :mode :throw, the source translated in throw mode
    (writ.lean.clj-model.throws), `f.clj` then `CljM.R.toOpt` of its result."
-  [fn-name params ret-type impl-form ns-sym & [{given :codecs mode :mode}]]
+  [fn-name params ret-type impl-form ns-sym & [{given :codecs mode :mode assumed-hosts :assumed-hosts}]]
   (install-codecs!)
   (when (= :throw mode) ((requiring-resolve 'writ.lean.clj-model.throws/install!)))
   (let [pairs (ingest/parse-params params)
@@ -618,18 +624,19 @@
         source (model-source impl-form ns-sym)
         model-name (str fn-name ".clj")
         fn-params (into {} (keep-indexed (fn [i c] (when-let [k (:fn-arity c)] [i k]))) codecs)
-        model-form (translate/model-defn model-name (:form source) (:ns source) fn-name
-                                         (cond-> {:arity (count pairs)}
-                                           mode (assoc :mode mode)
-                                           (seq fn-params) (assoc :fn-params fn-params)))
+        model-form (tr/model-defn model-name (:form source) (:ns source) fn-name
+                                  (cond-> {:arity (count pairs)}
+                                    mode (assoc :mode mode)
+                                    (seq fn-params) (assoc :fn-params fn-params)
+                                    (seq assumed-hosts) (assoc :assumed-hosts assumed-hosts)))
         arity (select-keys (meta model-form) [:clj-model/fixed :clj-model/rest?])
-        _ (when-not (translate/accepts? arity (count pairs))
+        _ (when-not (tr/accepts? arity (count pairs))
             (throw (ex-info "clj-model: the fn literal's arity differs from the declared parameters"
                             {:params params :impl impl-form})))
         _ (m/eval-forms! [model-form])
         args (mapv first pairs)
         model-app (list* (symbol model-name)
-                         (translate/pack-args arity (map (fn [p c] (list (symbol (:enc c)) p)) args codecs)))
+                         (tr/pack-args arity (map (fn [p c] (list (symbol (:enc c)) p)) args codecs)))
         result (list 'Option.bind model-app (symbol (:dec rc)))
         body (list 'Option.getD result (:default rc))
         statement (list '= 'Bool (list 'Option.isSome result) true)
@@ -656,9 +663,10 @@
    groups first)."
   [f]
   (let [{:keys [params statement pairs codecs ret-codec model-name mode]} (info f)
-        cname (str f)]
-    (proof/prepare! model-name codecs ret-codec)
-    (if (proof/recursive-model? cname)
+        cname (str f)
+        rec? (proof/recursive-model? cname)]
+    (proof/prepare! model-name codecs ret-codec {:recursive? rec?})
+    (if rec?
       ((requiring-resolve 'writ.lean.clj-model.recursion/recursive-script)
        params statement
        (proof/compute-script (mapv (fn [[p t]] [p t]) pairs) (proof/model-unfold cname) true)

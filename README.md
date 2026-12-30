@@ -3730,8 +3730,8 @@ chain says how data moves inside one fn, a step included. It was the
  :spec        my.sort-spec
  :target      my.sort
  :static      {:ok true}
- :laws        [{:law sorted :status :proved :evidence :proof :assumptions-used [...] ...}
-               {:law smallest-first :status :tested :evidence :test :trials 100 ...} ...]
+ :laws        [{:law sorted :status :proved :evidence #{:test :writ-proof} :assumptions-used [...] ...}
+               {:law smallest-first :status :tested :evidence #{:test} :trials 100 ...} ...]
  :proof       {:require :tested :proved 6 :tested 1 :laws 7}
  :gaps        []                ; fns the laws don't pin down
  :rejected    [{:fn isort ...}] ; per fn: its laws and the stand-ins they rejected
@@ -3781,9 +3781,10 @@ It works in three stages, and each runs only if the one before passed.
    ran, `{:name [:induct xs] :outcome :failed :fuel 3951 :ms 591}`, the
    outcome `:proved`, `:failed`, `:fuel` (it ran out) or `:rejected` (the
    checker refused its proof), and the report shows the stuck goals of
-   laws that are only tested too. Each law's `:evidence` is `:proof` (proved,
-   evaluated or witnessed) or `:test`, and `:proof` in the report counts
-   them. When the spec requires proof, a law that is only tested gets
+   laws that are only tested too. Each law's `:evidence` is a set of
+   `:writ-proof` (proved, evaluated or witnessed), `:test` and `:kernel`
+   (writ's kernel checked the law as written), and `:proof` in the report
+   counts them. When the spec requires proof, a law that is only tested gets
    `:status :unproved` and fails; see [Requiring proof](#requiring-proof). While laws run, the target's signed fns are instrumented, so a
    value of the wrong type fails at the fn that produced it.
 3. **Adequacy.** When every law holds, each signed public fn is swapped for
@@ -4209,6 +4210,13 @@ go unnoticed:
   {:require :tested :because "the prover has no model of min over a list yet"}
   (forall [xs (List Nat)] ...))
 ```
+
+`{:require :kernel}`, for a spec or a law, asks that writ's kernel check the law
+(see [Laws checked by writ's kernel](#laws-checked-by-writs-kernel)), and the check runs the kernel
+for it without `{:kernel true}`. A law the kernel does not take or does not check
+fails, and so does one it checked only under an assumption of its own; with
+`{:kernel false}` every such law fails. An `exists` law, a graph step's among
+them, is not one the kernel takes: give it `{:require :proved}`.
 
 A closed law that evaluates to true, and an `exists` law with a witness,
 count as proved: running pure, terminating code on fixed inputs decides

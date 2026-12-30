@@ -48,6 +48,7 @@
                           ["the timeout" (assoc in :kopts {:timeout-ms 5})]
                           ["writ, the model and the kernel" (assoc in :writ-version "v2")]
                           ["the spec's types" (assoc in :tenv {'Grade {:arity 0 :params [] :ctors {}}})]
+                          ["the signatures it assumes" (assoc in :assumes {'Math/abs '{:params [Double] :ret Double}})]
                           ["the certificates" (assoc in :kopts {:writ.lean.clj-model.laws/certificates [{:key 'inv :G "G"}]})]]]
         (is (not= k (kc/cache-key in')) what)))
     (testing "a map's order does not change it, nor a fn in the types"
@@ -64,6 +65,19 @@
       (is (= 64 (count (get m S))))
       (is (= :writ (get m 'writ.spec)))
       (is (= m (kc/sources-now m))))))
+
+(deftest a-source-that-does-not-read-is-never-current
+  ;; what it requires is unknown, so a change there could not be seen
+  (let [dir (temp-dir)
+        file (fn [n text] (let [f (io/file dir n)] (spit f text) (.toURL (.toURI f))))
+        good (file "good.clj" "(ns good)")
+        bad (file "bad.clj" "(ns bad (:require [good]))\n(def x")]
+    (with-redefs [kc/source-url {'good good 'bad bad}]
+      (let [m (kc/sources ['good])]
+        (is (= m (kc/sources-now m))))
+      (let [m (kc/sources ['bad])]
+        (is (contains? m 'bad))
+        (is (not= m (kc/sources-now m)))))))
 
 ;; ── Replay ──────────────────────────────────────────────────────────────────────────────
 

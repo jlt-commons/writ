@@ -2197,6 +2197,12 @@ statement is the one it always was, and the law's export carries the lemma's and
 the lift's theorems for `writ.bundle.kernel` to admit again. A lemma counts toward
 no law in the kernel summary. `laws`' hash moved for this.
 
+A conformance proof installs only the lemmas its script applies: `boundary`'s
+`conformance-script` tells `proof/prepare!` (outside the trusted base) whether the model
+is recursive, and the open-record lemmas wait for the session's library
+(`proof/install-library!`). The statement and its kernel check are unchanged;
+`boundary`'s hash moved for the call.
+
 A check's kernel outcome is cached and replayed (writ-x9d.5). `writ.spec.kernel-cache`
 (pinned) keeps the last outcome of a spec and target in the proof cache's directory,
 `kernel--<spec>--<target>.edn` with the export in it, under the sha256 of what the
@@ -2228,7 +2234,11 @@ kernel theorem proved by induction, the invariant being the law's own
 continuation. The summary is only a hint: whatever script it picks, the kernel
 checks the proof against the same conformance statement, so a wrong hint costs
 time and no verdict. `hints` is outside the trusted base; `laws`' hash moved
-again for the call.
+again for the call. `laws/split-or-script!` also consults
+`writ.lean.clj-model.proof/dispatch-policy` so deep non-recursive closed models
+prefer the script (`clj_model_total`) before a bounded `split` fallback; both
+routes produce proof terms checked by the kernel against the same conformance
+statement (`laws`' hash moved for this dispatch change).
 
 A shell law over fakes (writ-3pl.3) is taken to the kernel by
 `writ.spec.fakes`, through the same `check-laws`. It binds
@@ -2243,6 +2253,208 @@ fakes is never reused without them. A store (`writ.spec/store`, registered by
 `surface`) is an atom of the spec's, passed as state like any declared var.
 `state`, `fakes`, `writ.spec` (`fake` keeps its fn form, `store`), `surface`
 and `report` (the shell law's kernel line) moved hashes for this.
+
+One source reader, variadic policy, and explicit source registry live in
+`writ.source` (writ-x9d.7, pinned). `writ.book/read-forms`,
+`writ.lean.clj-model.sources/find-source`, and
+`writ.lean.clj-model.boundary/model-source` now read through `writ.source`
+(with `find-source` and `model-source` routing through `writ.source/var-defn`
+so a var without resolvable `:file` metadata, such as a same-name REPL
+redefinition, is refused rather than modelled from its classpath file; one
+defined at another line than its last top-level definition in that file, by a
+`when` or `do` at the top level, after an `in-ns`, or by a file edited since it
+was loaded, is an `:error` naming both lines rather than modelled from code that
+does not run; a multimethod with a method another namespace replaced is refused;
+the prover does not unfold such a fn of a library either
+(`writ.spec.fit/lib-pairs`); a `defmodel` source stands only while the var holds
+the fn it defined; and
+`find-source` passing `{:classpath-only? true}` so non-classpath disk-loaded
+files untracked by `kernel-cache` are refused rather than stale-cached)
+with `*read-eval*` false and `:read-cond :allow`, returning `{::unreadable
+detail}` rather than silently truncating an unreadable file; `writ.book`,
+`writ.lower`, `writ.check`, `writ.lean.clj-model.callees`, `sources`, and
+`boundary` share one variadic policy (`parse-params`, `defn-arities`: fixed
+or well-formed single-arity variadic defns, fixed arities only in multi-arity
+defns via `writ.arity` and in multimethods via `writ.multi`, while `index-forms`
+retains well-formed multi-arity defns that also include a variadic clause such
+as `clojure.set/union` for fixed-arity callee resolution); the kernel route
+reads arities, closed multimethods, and defrecord constructors through #59's
+readers (`writ.arity`, `writ.multi`, `writ.record`); and `callees` and
+`kernel-cache` share `writ.source/registry` for `defmodel` sources. `book`,
+`lower`, `check`, `surface`, `static`, `kernel-cache`, `sources`, `callees`,
+`boundary`, and `laws` moved hashes for this.
+
+One type-representation table lives in `writ.type-rep` (writ-x9d.8, pinned).
+Per-type runtime representations, test.check generators, runtime conformer
+predicates, Clojure conformer/shape forms, and kernel codec / value
+descriptors are consolidated in `writ.type-rep/base-types` and
+`writ.type-rep/compound-types`. `writ.spec.gen`, `writ.spec.prop`,
+`writ.spec.interface`, `writ.lean.clj-model.boundary`, and
+`writ.lean.clj-model.laws` (`cases`, `value-desc`, `conform-form`) derive from
+it, removing the duplicate scalar tables and `laws.clj`'s duplicates of
+`writ.spec.prop` (`plain`, `subst`, `refinement`, `data-decl`). `prop`,
+`gen`, `interface`, `boundary`, and `laws` moved hashes for this.
+
+One evidence, law-kind, requirement, and reason model lives in `writ.evidence`
+(writ-x9d.9, pinned). Each checked law carries a per-law `:evidence` set (a
+subset of `#{:test :writ-proof :kernel}`) and an explicit `:kind` from
+`writ.evidence/law-kinds` instead of ad-hoc flag inference (removing
+`writ.lean.clj-model.laws/keeps-requires?`'s inference over `:guard-law`);
+`:require :kernel` is supported at the spec, law, and `check` levels (running
+the kernel unless `:kernel false` is set, failing cleanly when kernel evidence
+is absent, and pinning `:kernel :required` in proof bundles); and one shared
+reason vocabulary (`writ.evidence/reasons`) spans the prover (`:reason-code`), the
+kernel route, and spec outcomes (`:unproved-reason`). `bundle`, `family`,
+`prove`, `spec`, `termination`, `lean/clj_model/laws`, `spec/action_model`,
+`spec/action_proof`, `spec/behaviour`, `spec/behaviour_induction`,
+`spec/behaviour_plan`, `spec/behaviour_vars`, `spec/check`, `spec/fakes`,
+`spec/fit`, `spec/graph`, `spec/instrument`, `spec/kernel_cache`, `spec/liveness`,
+`spec/liveness_rank`, `spec/model_check`, `spec/obligations`, `spec/plan`,
+`spec/prove`, `spec/report`, `spec/surface`, and `spec/trials` moved hashes for
+this, and `writ.lean.clj-model.reasons` is gone. A law the kernel checked only
+under an assumption (its outcome's `:assumes`) has no `:kernel` evidence, meets
+neither `:require :kernel` nor a totality requirement (its reason is
+`:assumed`), and does not make an
+invariant's, model check's or temporal property's obligation proved
+(`writ.evidence/kernel-checked?`, `kernel-status`). A spec built on one that asks
+for `:kernel` itself runs the kernel on that one too, but under `:kernel false`,
+where both fail. A behaviour spec's vars start from the values its target's source
+gives them as `writ.source` reads it, in the target's namespace.
+
+Effects-as-values cores driven by `writ.spec.values/drive` (and its alias
+`writ.spec/drive`) and recursive callees taking higher-order function arguments
+are modelled in the kernel route (writ-3pl.5.1.20 / #218).
+`writ.lean.clj-model.sources/writ-modelled` models both `writ.spec.values/drive`
+and `writ.spec/drive` by `writ.spec.values/drive`'s exact definition (`:Done`,
+`max-steps` 1000 with explicit loop fuel `1001`, 3-element `:Do`, and
+malformed-step `:error`), consulted by `sources/find-source`, `callees/source-of`,
+and `boundary/model-source` without mutating `writ.source/registry` (keeping
+`kernel-cache` keys identical between cold and warm runs). Its malformed-step
+error message calls the internal `translate/pr-str-head` (`CljM.prStr` in
+`writ.lean.clj-model.colls`), which matches Jolt's `pr-str` on nil, booleans,
+longs and BigInts (`N` suffix), strings (Jolt's 7 backslash escapes), keywords,
+symbols, vectors, lists, and ordered seqs, and makes no claim (`none`) on any
+other value while keeping `clojure.core/pr-str` refused as `:side-effect` in
+user code. Recursive callees taking higher-order function arguments (self-
+recursive via `recur` or by name, multi-arity, or mutually recursive, including
+swapping invariant function arguments) are specialized into finite `CljM.fix<k>`
+groups over their value parameters via `writ.lean.clj-model.hof` (pinned) and
+`writ.lean.clj-model.translate`; `recur` passes filtered value atoms directly
+without double-packing variadic rest parameters, runtime arity selection checks
+the complete declaration before group membership (so non-group arities dispatch
+outside the group instead of mis-dispatching to a variadic arity or fabricating
+throws), sourced recursive members resolve by Var identity rather than bare
+lexical names, and recursive calls that change or shadow a function argument, or
+pass a function into a variadic rest, are refused.
+`writ.lean.clj-model.recursion` and `writ.lean.clj-model.split` (both outside
+the trusted base as proof producers) include `F`'s free variables in a recursive
+group's context, try pure `weight(x_i) - 1` measures for mutual recursion, and
+close negated reflexive equalities `¬(a = a)` by `Eq.refl`. `colls`, `sources`,
+`callees`, `boundary`, `translate`, and the new `hof` are pinned for this.
+
+Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
+- **Recursive `data` structural induction (`writ.lean.clj-model.data-ind`):**
+  listed under `:outside` as an untrusted proof producer. When a law model
+  recurses over a recursive `data` codec, `writ.lean.clj-model.laws` now calls
+  `data-ind/prove!` instead of refusing unconditionally; every fuel-independence,
+  unfolding, return-shape, equality-reflexivity, and law theorem `data-ind`
+  produces is checked by `writ.kernel` on Lean's standard axioms only, and any
+  failure refuses cleanly with `:script-failed`.
+- **Refinements with `:build` (`fit.clj`, `laws.clj`, `built.clj`):** at
+  runtime `writ.spec.prop/conforms?` checks `(and (conforms? Base v tenv) (pred
+  v))`, and `fit.clj`'s `built-refine-gen` enforces both `(conforms? Base %
+  tenv)` and `pred` on built candidates so a builder returning a value outside
+  `Base` can never reach trials. `refinement-drawn!` accepts non-`record-built?`
+  `:build` refinements (quantifying soundly over *all* values of `Base`
+  satisfying `pred`, never restricting to a non-surjective builder's image) only
+  when `Base` passes the positive allowlist of `writ.lean.clj-model.built`
+  (`writ.type-rep`'s `:build-base?` scalars `Nat`/`Int`/`Bool`/`String`,
+  round-trippable literal types, non-record
+  refinements over allowed bases, record maps whose values are allowed, and
+  `Opt`/`Or` of allowed types—excluding `Vec`/`Tuple`/`&`/`List`,
+  `Keyword`/`Symbol`, `Set`, `Map`/`Index`, `Double`/`Float`, `data`, `Any`,
+  `Fn`/`->`, `defrecord`, and any unknown type); and when `Base` contains a
+  map/record, `built/refusal` also verifies that the builder
+  resolves in `spec-ns` and translates cleanly with its transitive callees and
+  inlined `def` constants with zero `CljM.V.vrec` / `CljM.mapToRec` / host
+  interop / unmodelled forms, refusing conservatively as `:unsupported-type`
+  otherwise.
+- **Additional core ops, literals, and source extraction (`clj_model.clj`,
+  `colls.clj`, `core_ops.clj`, `literal.clj`, `translate.clj`, `sources.clj`):**
+  - `nat-int?`, `pos-int?`, `neg-int?` (`CljM.natIntQ`/`posIntQ`/`negIntQ`) check
+    64-bit signed long bounds (`0..Long/MAX_VALUE`, `1..Long/MAX_VALUE`,
+    `Long/MIN_VALUE..-1`), returning `false` on BigInts as Jolt does.
+  - `abs` (`CljM.abs`) is exact on integers (matching Jolt's BigInt promotion of
+    `(abs Long/MIN_VALUE)`) and makes no claim on doubles (matching
+    `quot`/`rem`/`mod`, so `CljMR.abs_def` is kernel-proved cleanly).
+  - `==` (`CljM.numEq`) compares two integers or two doubles (no claim on mixed
+    int/double or non-numbers); `compare` (`CljM.compare`) compares same-kind
+    ints, bools, chars, or `nil` (no claim on strings/keywords/doubles or
+    incompatible pairs); `seqable?`, `peek`, `pop`, `butlast`, `merge-with`
+    (1/2/3 args), computed-key map literals (`CljM.mapLit`), non-finite double
+    (`##NaN`/`##Inf`/`##-Inf`) and BigInt literals match Jolt's runtime semantics.
+  - `clojure.string/trim` (`CljM.trim`) trims ASCII whitespace (`9..13, 28..32`)
+    when `CljM.asciiL` holds and makes no claim (`noneV`) on non-ASCII strings,
+    because Jolt trims Unicode whitespace such as `\u2000`.
+  - `m/round-trippable-sym?` and `m/round-trippable-kw?` are enforced everywhere
+    a symbol or keyword enters `CljM.V.vsym` / `CljM.V.vkw` (`clj_model.clj`,
+    `literal.clj`, `translate.clj`, `sources.clj`), ensuring `(str x)` is
+    injective (accepting `'/` and `'clojure.core//` while refusing colliding
+    names such as `(symbol nil "foo/bar")` or `(keyword nil "foo/bar")` with
+    `:unsupported-form`).
+  - `m/valid-char?` is enforced everywhere a character enters `CljM.V.vchar`
+    (`clj_model.clj`, `translate.clj`, `sources.clj`, and `literal.clj` via
+    `encode`), rejecting UTF-16 surrogates (`0xD800..0xDFFF`) and out-of-range
+    code points that Lean's `Char.ofNat` would otherwise collapse to `0`.
+  - `translate/literal` encodes `MapEntry` constants as `CljM.V.vment` (checked
+    before `record?`/`vector?`) and distinguishes lists (`CljM.V.vlist`) from
+    non-list seqs (`CljM.V.vlseq true`), matching `clj_model/encode` and
+    `literal/value-expr`.
+  - A map literal with a NaN key is refused: Jolt 0.8.37 compiles `{##NaN 1}` to a
+    map whose value there is nil.
+  - A sorted map or set has no model: it keeps its comparator's order and throws
+    on a key that does not compare, which `vmap` and `vset` do not say, so
+    `encode`, `literal`, `value-expr` and `find-constant` refuse one (a law about
+    `(first (assoc sorted :a 1))` was read in insertion order). A hash map of 2
+    to 8 entries, as `hash-map` makes, is a `vumap`, its order not claimed.
+  - `writ.source` indexes `(refine Name ...)` forms (and keeps the later of two
+    definitions of one name, as loading does), from which `sources.clj` and
+    `boundary.clj` read the generated `Name?` predicate; `sources.clj`
+    recognizes `writ.spec/indexed?`, skips reading `clojure.core` and
+    `clojure.string` sources (while still reading `clojure.set` and other
+    namespaces), and allows round-trippable keywords/symbols, valid Unicode
+    scalar chars, and `MapEntry` values (excluding `defrecord`s) in
+    `data-value?`.
+- **Assumed pure host members (`laws.clj`, `boundary.clj`, `translate.clj`):**
+  a static host member (`Math/sqrt`, `Math/abs`) explicitly declared via
+  `assume` in the spec with scalar signature (`Double`/`Int`/`Nat`/`Bool`/`String`)
+  is universally quantified as an uninterpreted total function parameter of that
+  type and recorded explicitly in `:assumes` as `"total pure host
+  signature(s): ..."`. For `Double`/`Float` parameters and returns, `boundary.clj`
+  encodes values with `CljM.Num` (`nint Int | nflt Float`, covering both
+  `CljM.V.vlong` and `CljM.V.vdouble` to match runtime `number?` conformance,
+  refusing false claims like `(not (integer? (Math/round x)))`). Shared helpers
+  `hosts/resolve-member` and `hosts/referenced-keys` run normal
+  Clojure var and namespace-alias resolution before host resolution and match
+  strictly by `[fully-qualified-class-name member-name]`. Unassumed host interop
+  continues to be refused with `:unsupported-form` (`:interop`), and no unproved
+  mathematical facts about assumed host functions are fabricated.
+- **`Any`'s `Int` domain (BigInt soundness):** `Any` (`CljM.AnyV`) intentionally
+  keeps unbounded `Int` inside `CljM.V.vlong` rather than narrowing to 64-bit
+  longs, because Jolt's `(conforms? 'Any 9223372036854775808N {})` is `true`
+  and boxed arithmetic promotes to BigInts (`writ.lean.clj-model-values-test`
+  tests BigInts in `Any`). Narrowing `Any` to longs would be unsound and would
+  falsely prove `(forall [x Any] (=> (integer? x) (int? x)))`.
+- **`distinct` in throw mode (`translate.clj`):** it is lazy, so its throw on a
+  scalar comes when its seq is realised: `thr` only where the result is, else no
+  claim. `(throws? (let [x (distinct 5)] 1))` was kernel-checked, and is false.
+- **Kernel cache (`kernel_cache.clj`):** the key takes the signatures the spec
+  assumes, which a law's host calls are now read by.
+`fit.clj`, `clj_model.clj`, `boundary.clj`, `colls.clj`, `core_ops.clj`,
+`laws.clj`, `literal.clj`, `source.clj`, `sources.clj`, `translate.clj` and
+`type_rep.clj` are repinned for these changes, and `built.clj` is new. The
+translator's destructuring and its reading of host members moved out of
+`translate.clj` unchanged, to `destructure.clj` and `hosts.clj`, pinned.
 
 ## Below Writ
 

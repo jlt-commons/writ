@@ -353,8 +353,89 @@
     (is (= [(c "Bool.false")] (normal-form (str-dec "name" "n") [] {:only? false :result-type bool})))
     (is (= [(c "Bool.true")] (normal-form (str-dec "n" "n") [] {:only? false :result-type bool})))
     (is (= [(c "Bool.false")] (normal-form (nat-dec 1 2) [] {:only? false :result-type bool})))
+    (testing "simp only looks inside decide too, with no simprocs to compare the literals"
+      (is (= [(c "Bool.true")] (normal-form (str-dec "n" "n") [] {:result-type bool})))
+      (is (= [(str-dec "name" "n")] (normal-form (str-dec "name" "n") [] {:result-type bool}))))
     (testing "a proposition simp cannot decide stays"
       (let [p (eq (c "Nat") (e/fvar 102) (e/lit-nat 2))
             d (dec p (e/app* (c "instDecidableEqNat") (e/fvar 102) (e/lit-nat 2)))]
         (is (= [d] (normal-form d [] {:only? false :result-type bool
                                      :extra-lctx {102 {:tag :local :id 102 :name (name/binder "n") :type (c "Nat")}}})))))))
+
+(defn- normal-form-in [e expr names & [opts]]
+  (let [nat (or (:result-type opts) (c "Nat"))
+        lctx (merge {100 {:tag :local :id 100 :name (name/binder "b") :type (c "Bool")}
+                     101 {:tag :local :id 101 :name (name/binder "P") :type (e/forall' "n" nat (e/sort' lvl/zero) :default)}}
+                    (:extra-lctx opts))
+        target (e/app (e/fvar 101) expr)
+        [ps _] (proof/start-proof e target)
+        goal (proof/current-goal ps)
+        ps (assoc-in ps [:meta-mctx :decls (:id goal) :lctx] lctx)
+        ps (simp/simp ps names (merge {:only? true} opts))]
+    (second (e/get-app-fn-args (:type (proof/current-goal ps))))))
+
+(deftest simp-index-cache-isolates-late-and-divergent-declarations
+  (let [base (env/check-constant (a/env) (env/mk-axiom (name/from-string "cache_iso_target") [] (c "Nat")))
+        eq-ty (fn [n] (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)])
+                              (c "Nat") (c "cache_iso_target") (e/lit-nat n)))]
+    (testing "default @[simp] cache invalidates when a registered declaration is added later"
+      (let [env1 (env/update-extension base :simp-lemmas #{} conj "cache_iso_default_thm")
+            env2 (env/check-constant env1 (env/mk-axiom (name/from-string "cache_iso_default_thm") [] (eq-ty 41)))]
+        (is (identical? (:extensions env1) (:extensions env2)))
+        ;; Warm cache while declaration is absent; then verify env2 sees the newly added theorem.
+        (is (= [(c "cache_iso_target")] (normal-form-in env1 (c "cache_iso_target") [] {:only? false})))
+        (is (= [(e/lit-nat 41)] (normal-form-in env2 (c "cache_iso_target") [] {:only? false})))))
+    (testing "custom simp-set cache invalidates on late addition and isolates divergent declarations"
+      (let [env1 (env/update-extension base :simp-sets {} assoc "cache_iso_set" ["cache_iso_set_thm"])
+            env-a (env/check-constant env1 (env/mk-axiom (name/from-string "cache_iso_set_thm") [] (eq-ty 11)))
+            env-b (env/check-constant env1 (env/mk-axiom (name/from-string "cache_iso_set_thm") [] (eq-ty 22)))]
+        (is (identical? (:extensions env1) (:extensions env-a)))
+        (is (identical? (:extensions env-a) (:extensions env-b)))
+        (is (= [(c "cache_iso_target")] (normal-form-in env1 (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))
+        (is (= [(e/lit-nat 11)] (normal-form-in env-a (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))
+        (is (= [(e/lit-nat 22)] (normal-form-in env-b (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))))))
+
+(deftest simp-index-cache-invalidates-on-rfl-theorem-chain-change
+  (let [lhs-name (name/from-string "cache_rfl_lhs")
+        h2-name (name/from-string "cache_rfl_h2")
+        h1-name (name/from-string "cache_rfl_h1")
+        main-name (name/from-string "cache_rfl_main")
+        eq-ty (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)])
+                      (c "Nat") (c "cache_rfl_lhs") (e/lit-nat 1))
+        refl-pf (e/app* (e/const' (name/from-string "Eq.refl") [(lvl/succ lvl/zero)])
+                        (c "Nat") (e/lit-nat 1))
+        h1-ci (env/mk-thm h1-name [] eq-ty (c "cache_rfl_h2"))
+        main-ci (env/mk-thm main-name [] eq-ty (c "cache_rfl_h1"))
+        base (-> (a/env)
+                 (env/check-constant (env/mk-def lhs-name [] (c "Nat") (e/lit-nat 1)))
+                 (env/update-extension :simp-lemmas #{} conj "cache_rfl_main")
+                 (env/update-extension :simp-sets {} assoc "cache_rfl_set" ["cache_rfl_main"]))
+        ;; Same :extensions and identical h1/main ConstantInfos; only transitive helper h2 differs.
+        env-rfl (-> base
+                    (env/check-constant (env/mk-thm h2-name [] eq-ty refl-pf))
+                    (env/check-constant h1-ci)
+                    (env/check-constant main-ci))
+        env-non-rfl (-> base
+                        (env/check-constant (env/mk-axiom h2-name [] eq-ty))
+                        (env/check-constant h1-ci)
+                        (env/check-constant main-ci))
+        find-rfl (fn [tree]
+                   (let [rules (atom [])]
+                     (letfn [(walk [node]
+                               (when (map? node)
+                                 (when-let [vs (:values node)]
+                                   (swap! rules into vs))
+                                 (doseq [child (vals (:children node))]
+                                   (walk child))))]
+                       (walk tree))
+                     (:rfl (first (filter #(= main-name (:name %)) @rules)))))]
+    (is (identical? (:extensions env-rfl) (:extensions env-non-rfl)))
+    (is (identical? (env/lookup env-rfl main-name) (env/lookup env-non-rfl main-name)))
+    (testing "custom simp-set cache updates :rfl when transitive rfl helper changes"
+      (is (true? (find-rfl (:post (#'simp/simp-set-theorems env-rfl "cache_rfl_set")))))
+      (is (false? (find-rfl (:post (#'simp/simp-set-theorems env-non-rfl "cache_rfl_set")))))
+      (is (true? (find-rfl (:post (#'simp/simp-set-theorems env-rfl "cache_rfl_set"))))))
+    (testing "default @[simp] cache updates :rfl when transitive rfl helper changes"
+      (is (true? (find-rfl (first (:indexes (#'simp/default-simp-base env-rfl))))))
+      (is (false? (find-rfl (first (:indexes (#'simp/default-simp-base env-non-rfl))))))
+      (is (true? (find-rfl (first (:indexes (#'simp/default-simp-base env-rfl)))))))))
