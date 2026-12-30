@@ -136,8 +136,10 @@
         :else x))
 
 (defn- check-literal-keys!
-  "Refuse a map literal m with a NaN among its keys: Jolt compiles `{##NaN 1}` to a map whose
-   value there is nil."
+  "Refuse a map literal m with a NaN among its keys. Jolt 0.8.37 keeps the value there when it
+   compiles the literal from source, but not when it evals a form built as data, as writ runs
+   a law: it looks each value up by its key, and no lookup finds a NaN. The code and a tested
+   law would disagree."
   [m]
   (when (some #(and (double? %) (Double/isNaN %)) (keys m))
     (refuse! :unmodelled-form m "a map literal with a NaN key")))
