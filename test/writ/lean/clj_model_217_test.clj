@@ -55,8 +55,9 @@
        (str msg " refused for non-semantic reason: " (pr-str (select-keys r [:reason :detail :heartbeats]))))
    (is (= expected (:reason r)) (str msg " got: " (pr-str (select-keys r [:reason :detail]))))))
 
-(def ^:private law-opts {:max-heartbeats 2000000 :timeout-ms 45000})
-(def ^:private data-law-opts {:max-heartbeats 10000000 :timeout-ms 120000})
+;; the heartbeats are the limit; the wall clock is a safety stop, wide enough for a slow CI runner
+(def ^:private law-opts {:max-heartbeats 2000000 :timeout-ms 300000})
+(def ^:private data-law-opts {:max-heartbeats 10000000 :timeout-ms 600000})
 
 (def ^:private arith-tenv
   '{Expr {:ctors {num {:fields [Int]} var {:fields [Keyword]}
