@@ -149,14 +149,28 @@
      (defn* 'CljM.decProd (into AB '[da :- (=> CljM.V (Option α)), db :- (=> CljM.V (Option β)), v :- CljM.V]) '(Option (Prod α β))
        (m/vm 'v '(Option (Prod α β)) (none-t '(Prod α β)) (seq-arms '(Prod α β) (fn [it] (list 'let ['c it] pair)))))
      '(writ.lean.core/defn CljM.encFloat [f :- Float] CljM.V (CljM.V.vdouble f))
-     (m/defm 'CljM.decFloat '[[v CljM.V]] '(Option Float) (m/vm 'v '(Option Float) (none-t 'Float) {'vdouble [['f] '(Option.some f)]}))]))
+     (m/defm 'CljM.decFloat '[[v CljM.V]] '(Option Float) (m/vm 'v '(Option Float) (none-t 'Float) {'vdouble [['f] '(Option.some f)]}))
+     ;; Double/Float conformance at runtime is `number?`, covering both integers and doubles
+     '(writ.lean.core/inductive CljM.Num [] (nint [i Int]) (nflt [f Float]))
+     '(writ.lean.core/defn CljM.encNum [n :- CljM.Num] CljM.V
+        (match-as n CljM.Num CljM.V (nint [i] (CljM.V.vlong i)) (nflt [f] (CljM.V.vdouble f))))
+     (m/defm 'CljM.decNum '[[v CljM.V]] '(Option CljM.Num)
+       (m/vm 'v '(Option CljM.Num) (none-t 'CljM.Num)
+             {'vlong [['i] '(Option.some (CljM.Num.nint i))]
+              'vdouble [['f] '(Option.some (CljM.Num.nflt f))]}))
+     '(writ.lean.core/theorem CljM.decNum_encNum [n :- CljM.Num]
+        (= (Option CljM.Num) (CljM.decNum (CljM.encNum n)) (Option.some n))
+        (cases n) (all_goals (rfl)))
+     '(writ.lean.core/theorem CljM.numberQ_encNum [n :- CljM.Num]
+        (= (Option CljM.V) (CljM.numberQ (CljM.encNum n)) (Option.some (CljM.V.vbool true)))
+        (cases n) (all_goals (rfl)))]))
 
 (defn- install-poly! []
   (install-codecs!)
   (config/off-the-clock
    (fn []
      (locking #'install-codecs!
-       (when-not (installed-const? "CljM.decFloat")
+       (when-not (installed-const? "CljM.numberQ_encNum")
          (m/eval-forms! poly-forms))))))
 
 (defn- mangle [ty]

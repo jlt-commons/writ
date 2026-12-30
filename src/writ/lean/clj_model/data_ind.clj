@@ -207,31 +207,35 @@
             vthm)
           (catch Throwable th (when (config/budget-error? th) (throw th)) nil))))))
 
+(defn- prove-data-eq-self! [D wenc ctors]
+  (let [eqf-nm (str D ".eqF_refl") self-nm (str D ".eq_self")
+        ctor-heads (mapv (fn [idx] (some-> (env/lookup (a/env) (nm (str wenc ".eq_" (inc idx)))) :type vvec-field-heads))
+                         (range (count ctors)))]
+    (when (every? (fn [chs] (and chs (every? (fn [fh] (or (= fh wenc) (contains? scalar-eqf-ge fh))) chs))) ctor-heads)
+      (binding [a/*verbose* false]
+        (prove-safe! (symbol eqf-nm)
+                     ['x :- D 'n :- 'Nat 'hn :- (list '< (list 'CljM.size (list (symbol wenc) 'x)) 'n)]
+                     (list '= '(Option Bool) (list 'CljM.eqF 'n 0 (list (symbol wenc) 'x) (list (symbol wenc) 'x)) '(Option.some true))
+                     (into ['(induction x generalizing n)]
+                           (mapcat (fn [i chs] (ctor-eqf-tactics wenc i chs)) (range) ctor-heads)))
+        (when (present? eqf-nm)
+          (let [sz (list 'CljM.size (list (symbol wenc) 'x))
+                fl (list '+ 4 (list '* 2 (list '+ sz sz)))]
+            (prove-safe! (symbol self-nm) ['x :- D]
+                         (list '= '(Option CljM.V) (list 'CljM.eq (list (symbol wenc) 'x) (list (symbol wenc) 'x))
+                               '(Option.some (CljM.V.vbool true)))
+                         [(list 'simp ['CljM.eq 'CljM.fuel]) (list 'have 'hlt (list '< sz fl))
+                          '(omega) (list 'have 'h ':= (list (symbol eqf-nm) 'x fl 'hlt)) '(simp [h Option.bind])])
+            (when (present? self-nm)
+              (swap! state/lean-env attrs/add-to-simp-set proof/simp-set [self-nm])
+              (doseq [[i c] (map-indexed vector ctors)] (add-eq-self-v-ctor! D wenc i c)))))))))
+
 (defn- ensure-data-eq-self! [D wenc ctors]
-  (let [eqf-nm (str D ".eqF_refl") self-nm (str D ".eq_self")]
-    (when (and (not (present? self-nm))
-               (every? #(and (<= (count (:fields %)) 3) (every? :discrete? (:fields %))) ctors))
-      (ensure-eqF-steps!)
-      (let [ctor-heads (mapv #(some-> (env/lookup (a/env) (nm (str wenc ".eq_" (inc %)))) :type vvec-field-heads)
-                             (range (count ctors)))]
-        (when (every? #(and % (every? (fn [fh] (or (= fh wenc) (contains? scalar-eqf-ge fh))) %)) ctor-heads)
-          (binding [a/*verbose* false]
-            (prove-safe! (symbol eqf-nm)
-                         ['x :- D 'n :- 'Nat 'hn :- (list '< (list 'CljM.size (list (symbol wenc) 'x)) 'n)]
-                         (list '= '(Option Bool) (list 'CljM.eqF 'n 0 (list (symbol wenc) 'x) (list (symbol wenc) 'x)) '(Option.some true))
-                         (into ['(induction x generalizing n)]
-                               (mapcat #(ctor-eqf-tactics wenc %1 %2) (range) ctor-heads)))
-            (when (present? eqf-nm)
-              (let [sz (list 'CljM.size (list (symbol wenc) 'x))
-                    fl (list '+ 4 (list '* 2 (list '+ sz sz)))]
-                (prove-safe! (symbol self-nm) ['x :- D]
-                             (list '= '(Option CljM.V) (list 'CljM.eq (list (symbol wenc) 'x) (list (symbol wenc) 'x))
-                                   '(Option.some (CljM.V.vbool true)))
-                             [(list 'simp ['CljM.eq 'CljM.fuel]) (list 'have 'hlt (list '< sz fl))
-                              '(omega) (list 'have 'h ':= (list (symbol eqf-nm) 'x fl 'hlt)) '(simp [h Option.bind])])
-                (when (present? self-nm)
-                  (swap! state/lean-env attrs/add-to-simp-set proof/simp-set [self-nm])
-                  (doseq [[i c] (map-indexed vector ctors)] (add-eq-self-v-ctor! D wenc i c)))))))))))
+  (when (and (not (present? (str D ".eq_self")))
+             (every? #(and (<= (count (:fields %)) 3) (every? :discrete? (:fields %))) ctors))
+    (config/off-the-clock
+     #(do (ensure-eqF-steps!)
+          (prove-data-eq-self! D wenc ctors)))))
 
 (def ^:private seq-lemma-defs
   [['CljM.isNil_appendC_snoc '[xs :- CljM.V, x :- CljM.V]
@@ -275,7 +279,8 @@
           (catch Throwable th (when (config/budget-error? th) (throw th)) nil))))))
 
 (defn- ensure-fold-lemmas! [D wenc ctors]
-  (vec (keep-indexed #(add-fold-ctor! D wenc %1 %2) ctors)))
+  (config/off-the-clock
+   #(vec (keep-indexed (fn [i c] (add-fold-ctor! D wenc i c)) ctors))))
 
 ;; ── Callee inspection, fuel-independence, unfolding, return-shape ───────────────────────
 
@@ -402,7 +407,7 @@
       :lam (e/lam (e/lam-name x) (swap-expr pat rep (e/lam-type x)) (swap-expr pat rep (e/lam-body x)) (e/lam-info x))
       x)))
 
-(defn- add-unfold-v-ctor! [D wenc idx {:keys [short]} uthm]
+(defn- add-unfold-v-ctor! [{:keys [D wenc]} idx {:keys [short]} uthm]
   (let [suffix (str ".unfold_" (short-name D) "_" short)
         vthm (str (subs uthm 0 (- (count uthm) (count suffix))) ".unfold_v_" (short-name D) "_" short)]
     (if (present? vthm)
@@ -427,7 +432,8 @@
             (catch Throwable th (when (config/budget-error? th) (throw th)) nil)))))))
 
 (defn- ensure-unfold-v-lemmas! [D wenc ctors unfold-thms]
-  (vec (keep-indexed (fn [i c] (when-let [u (nth unfold-thms i nil)] (add-unfold-v-ctor! D wenc i c u))) ctors)))
+  (let [dinfo {:D D :wenc wenc}]
+    (vec (keep-indexed (fn [i c] (when-let [u (nth unfold-thms i nil)] (add-unfold-v-ctor! dinfo i c u))) ctors))))
 
 (defn- scan-consts [env cns]
   (let [s (volatile! #{})]
@@ -537,55 +543,70 @@
                                   {:ctor ctor :tag' short :fields (mapv (fn [fh f] {:head fh :ty (:ty f)}) fhs fields)})))
                             ctors))})))
 
-(defonce ^:private failed-ret-cache
-  "Set of `[callee-name D-str]` pairs where `ensure-ret-lemma!` already failed in this process,
-   so subsequent laws in the same spec do not repeat a slow failed `ret` search."
-  (atom #{}))
+(def ^:dynamic *failed-ret-cache*
+  "Per-check atom of `[env-id callee-name D-str arg-encs pos]` tuples where `ensure-ret-lemma!`
+   already failed for a non-budget reason in the current check, or nil outside a multi-law check."
+  nil)
+
+(defn- prepare-callee-ret! [acc {:keys [D callee arg-encs pos] :as cctx} uthms]
+  (let [env-id (System/identityHashCode (env/lookup (a/env) (nm (:name callee))))
+        ret-key [env-id (:name callee) (str D) arg-encs pos]]
+    (when-not (and *failed-ret-cache* (@*failed-ret-cache* ret-key))
+      (binding [t/*ret-lemmas* (:ret-map @acc)]
+        (if-let [ri (try (ensure-ret-lemma! (assoc cctx :unfold-thms uthms))
+                         (catch Throwable th
+                           (when (config/budget-error? th) (throw th))
+                           nil))]
+          (swap! acc assoc-in [:ret-map (:name callee)] ri)
+          (when *failed-ret-cache*
+            (swap! *failed-ret-cache* conj ret-key)))))))
 
 (defn- prepare-one-callee! [acc ctx c]
   (let [{:keys [D wenc ctors model-name codecs]} ctx
         arg-encs (callee-arg-encoders (a/env) model-name (:name c) {:k (:k c) :codecs codecs})
         pos (or (first (keep-indexed #(when (= %2 wenc) %1) arg-encs)) 0)
-        cctx (assoc ctx :callee c :pos pos :arg-encs arg-encs)
-        ret-key [(:name c) (str D)]]
+        cctx (assoc ctx :callee c :pos pos :arg-encs arg-encs)]
     (when-let [ft (ensure-fuel-indep! cctx)]
       (let [uthms (ensure-unfold-lemmas! (assoc cctx :fuel-thm ft))]
         (when (seq uthms)
           (let [vthms (ensure-unfold-v-lemmas! D wenc ctors uthms)]
             (swap! acc #(-> % (update :unfold-thms into (concat uthms vthms))
                             (update :F-syms conj (:F c))))
-            (when-not (@failed-ret-cache ret-key)
-              (binding [t/*ret-lemmas* (:ret-map @acc)]
-                (if-let [ri (try (config/with-limits (config/heartbeats-left 3500000) (+ (System/nanoTime) 35000000000)
-                                     (ensure-ret-lemma! (assoc cctx :unfold-thms uthms)))
-                                   (catch Throwable _ nil))]
-                  (swap! acc assoc-in [:ret-map (:name c)] ri)
-                  (swap! failed-ret-cache conj ret-key))))))))))
+            (prepare-callee-ret! acc cctx uthms)))))))
 
 (defn- prepare-one-data! [acc ctx [D wenc]]
   (when-let [ctors (data-ctors-info (a/env) D wenc)]
-    (ensure-data-eq-self! D wenc ctors)
-    (when-let [entry (eqf-refl-entry D wenc ctors)]
-      (swap! acc assoc-in [:eqf-refl-map (str D)] entry))
-    (when (present? (str D ".eq_self"))
-      (let [vs (filter present? (map #(str D ".eq_self_v_" (:short %)) ctors))]
-        (swap! acc update :eqself-thms into (cons (str D ".eq_self") vs))))
+    (when (:needs-eq? ctx)
+      (ensure-data-eq-self! D wenc ctors)
+      (when-let [entry (eqf-refl-entry D wenc ctors)]
+        (swap! acc assoc-in [:eqf-refl-map (str D)] entry))
+      (when (present? (str D ".eq_self"))
+        (let [vs (filter present? (map #(str D ".eq_self_v_" (:short %)) ctors))]
+          (swap! acc update :eqself-thms into (cons (str D ".eq_self") vs)))))
     (let [fthms (ensure-fold-lemmas! D wenc ctors)
           dctx (assoc ctx :D D :wenc wenc :ctors ctors :fold-thms fthms)]
       (swap! acc update :fold-thms into fthms)
       (doseq [c (:rcallees ctx)] (prepare-one-callee! acc dctx c)))))
+
+(def ^:private seq-trigger-ops #{"CljM.conjC" "CljM.appendC" "CljM.lastC" "CljM.conj" "CljM.conj1" "CljM.into"})
+(def ^:private eq-trigger-ops #{"CljM.eq" "CljM.eqS" "CljM.neq" "CljM.eqF"})
 
 (defn- prepare-callees! [model-name {:keys [dparams codecs pairs helpers]}]
   (let [env (a/env)
         unique-ds (distinct (map (fn [[_ D wenc]] [D wenc]) dparams))
         data-map (into {} (map (fn [[D wenc]] [(str D) wenc]) unique-ds))
         acc (atom {:unfold-thms [] :fold-thms [] :eqself-thms [] :eqf-refl-map {} :F-syms [] :ret-map {} :data-map data-map})
+        rcallees (vec (keep #(callee-fix-info env %) (proof/user-model-defs env model-name)))
+        model-cs (scan-consts env [model-name])
+        all-cs (scan-consts env (concat [model-name] helpers (map :F rcallees)))
         ctx {:model-name model-name :codecs codecs :helpers helpers
+             :needs-eq? (boolean (some eq-trigger-ops model-cs))
              :codec-by-enc (into {} (map (fn [[_ ty] c] [(:enc c) {:ty ty :codec c}]) pairs codecs))
-             :rcallees (vec (keep #(callee-fix-info env %) (proof/user-model-defs env model-name)))}]
-    (ensure-seq-lemmas!)
-    (when (present? "CljM.conjC_vvec_ex")
-      (swap! acc assoc-in [:ret-map "CljM.conjC"] {:thm "CljM.conjC_vvec_ex" :k 2 :pos 1 :arg-encs ["CljM.V.vvec" nil]}))
+             :rcallees rcallees}]
+    (when (some seq-trigger-ops all-cs)
+      (ensure-seq-lemmas!)
+      (when (present? "CljM.conjC_vvec_ex")
+        (swap! acc assoc-in [:ret-map "CljM.conjC"] {:thm "CljM.conjC_vvec_ex" :k 2 :pos 1 :arg-encs ["CljM.V.vvec" nil]})))
     (binding [t/*data-types* data-map]
       (doseq [dw unique-ds] (prepare-one-data! acc ctx dw)))
     @acc))
@@ -625,6 +646,36 @@
                                        ['(try (all_goals (try (omega))))])))
                       (range 2))))))
 
+(def ^:private provable-law-ops
+  "Top-level ops `data_ind` can discharge (equalities and collection membership/universal
+   predicates); bare inequality invariants like `(<= 0 (depth t))` fast-fail before `prepare!`."
+  #{"CljM.eq" "CljM.eqS" "CljM.sameV" "CljM.sameS" "CljM.some" "CljM.every"})
+
+(defn- law-supported? [env model-name]
+  (boolean (some provable-law-ops (scan-consts env [model-name]))))
+
+(defn- prove-supported! [n dparams {:keys [codecs ret-codec model-name pairs]}]
+  (proof/prepare! model-name codecs ret-codec)
+  (let [helpers (non-rec-helpers (a/env) model-name)
+        {:keys [unfold-thms fold-thms eqself-thms eqf-refl-map F-syms ret-map data-map]}
+        (try (prepare-callees! model-name {:dparams dparams :codecs codecs :pairs pairs :helpers helpers})
+             (catch Throwable th
+               (when (config/budget-error? th) (throw th))
+               {:unfold-thms [] :fold-thms [] :eqself-thms [] :eqf-refl-map {} :F-syms [] :ret-map {} :data-map {}}))
+        ring (map symbol (filter present? int-ring-lemmas))
+        script (law-script {:model-sym (symbol model-name) :fold-syms (mapv symbol fold-thms)
+                            :unfold-only (mapv symbol unfold-thms) :eqself-syms (mapv symbol eqself-thms)
+                            :simp-syms (vec (concat [(symbol model-name)] (map symbol helpers)
+                                                    (map symbol F-syms) ring [(symbol proof/simp-set)]))})]
+    (when (seq unfold-thms)
+      (binding [t/*ret-lemmas* ret-map t/*data-types* data-map t/*eqf-refl-lemmas* eqf-refl-map]
+        (let [r0 (try-script! n script)]
+          (cond
+            (:proved r0) :proved
+            (not (goals-mention-wenc? (:msg r0) (vals data-map))) nil
+            :else (when (some (fn [[p _ _]] (:proved (try-script! n (into [(list 'induction p)] script)))) dparams)
+                    :proved)))))))
+
 (defn prove!
   "Try to prove conformance of recursive-data law model `n` by structural induction over its
    recursive `data` parameters. Returns :proved on success, or nil when this strategy does not
@@ -632,24 +683,6 @@
   [n]
   (let [dparams (data-params n)]
     (when (seq dparams)
-      (let [{:keys [codecs ret-codec model-name pairs]} (b/info n)]
-        (proof/prepare! model-name codecs ret-codec)
-        (let [helpers (non-rec-helpers (a/env) model-name)
-              {:keys [unfold-thms fold-thms eqself-thms eqf-refl-map F-syms ret-map data-map]}
-              (config/off-the-clock
-               #(config/with-limits (config/heartbeats-left 6000000) (+ (System/nanoTime) 60000000000)
-                  (try (prepare-callees! model-name {:dparams dparams :codecs codecs :pairs pairs :helpers helpers})
-                       (catch Throwable _ {:unfold-thms [] :fold-thms [] :eqself-thms [] :eqf-refl-map {} :F-syms [] :ret-map {} :data-map {}}))))
-              ring (map symbol (filter present? int-ring-lemmas))
-              script (law-script {:model-sym (symbol model-name) :fold-syms (mapv symbol fold-thms)
-                                  :unfold-only (mapv symbol unfold-thms) :eqself-syms (mapv symbol eqself-thms)
-                                  :simp-syms (vec (concat [(symbol model-name)] (map symbol helpers)
-                                                          (map symbol F-syms) ring [(symbol proof/simp-set)]))})]
-          (when (seq unfold-thms)
-            (binding [t/*ret-lemmas* ret-map t/*data-types* data-map t/*eqf-refl-lemmas* eqf-refl-map]
-              (let [r0 (try-script! n script)]
-                (cond
-                  (:proved r0) :proved
-                  (not (goals-mention-wenc? (:msg r0) (vals data-map))) nil
-                  :else (when (some (fn [[p _ _]] (:proved (try-script! n (into [(list 'induction p)] script)))) dparams)
-                          :proved))))))))))
+      (let [info (b/info n)]
+        (when (law-supported? (a/env) (:model-name info))
+          (prove-supported! n dparams info))))))

@@ -261,47 +261,41 @@
                :when (= :key kind)]
            k))))
 
-(defn- contains-float-type?
-  "Does type t (through refinements) mention Double/Float (whose runtime conformer is number?,
-   accepting integers outside the Float codec)?"
-  [t tenv & [seen]]
-  (let [t (if (symbol? t) (plain t) t)
-        seen (or seen #{})]
-    (cond
-      ('#{Double Float Double! Float!} t) true
-      (and (symbol? t) (refinement-of t tenv) (not (seen t)))
-      (contains-float-type? (:base (refinement-of t tenv)) tenv (conj seen t))
-      (seq? t) (boolean (some #(contains-float-type? % tenv seen) (rest t)))
-      (map? t) (boolean (some #(contains-float-type? % tenv seen) (vals t)))
-      :else false)))
-
-(defn- refinement-drawn!
-  "Refuse refinement r when writ may draw values of it outside its base's representations:
-   one built by a fn of the spec (:build) whose base mentions Double/Float (conforms? checks
-   number?, so the builder may return an integer outside the Float codec); one whose predicate
-   pins an optional field of a record (writ.spec.fit's fitting assocs it) may have that field
-   last, out of its key order."
-  [r tenv]
-  (let [base (plain (:base r))]
-    (when (and (:build r) (contains-float-type? base tenv))
-      (unsupported! :unsupported-type (str "a refinement built by " (:build r) " over Double/Float (its values may be integers)")))
-    (when (some (opt-fields base tenv) (pinned-keys r tenv))
-      (unsupported! :unsupported-type "a refinement that sets an optional field of a record (assoc puts it out of key order)"))))
-
 (defn- data-of [t tenv]
   (let [h (if (seq? t) (first t) t)
         d (get tenv h)]
     (when (and d (map? d) (:ctors d) (not (:tvar d)))
       [d (if (seq? t) (vec (rest t)) [])])))
 
-(defn- mentions? [t nm]
-  (boolean (some #{nm} (tree-seq #(or (seq? %) (map? %) (vector? %)) #(if (map? %) (vals %) (seq %))
-                                 (if (or (seq? t) (map? t) (vector? t)) t (list t))))))
-
 (defn- subst [t m]
   (cond (symbol? t) (get m t t)
         (seq? t) (apply list (map #(subst % m) t))
         :else t))
+
+(def ^:private record-built? src/record-built?)
+
+(defn- refinement-drawn!
+  "Refuse refinement r when writ may draw values of it outside its base's representations:
+   a `:build` refinement over Float/Double, data, Any, Fn, defrecord, or Map/Index, or over a
+   record/map whose builder does not translate cleanly with zero `vrec`/interop; or one whose
+   predicate pins an optional field of a record (assoc puts it out of key order)."
+  [r tenv]
+  (let [base (plain (:base r))]
+    (when (:build r)
+      (when (record-built? r)
+        (unsupported! :unsupported-type (str "a defrecord refinement `" (:name r) "` inside a compound value")))
+      (when (src/contains-float-type? base tenv)
+        (unsupported! :unsupported-type (str "a refinement built by " (:build r) " over Double/Float (its values may be integers)")))
+      (when-let [why (src/build-unsafe-reason base tenv)]
+        (unsupported! :unsupported-type (str "a refinement built by " (:build r) " over " why)))
+      (when (and (src/contains-record-type? base tenv) (not (src/safe-record-builder? r *spec-ns*)))
+        (unsupported! :unsupported-type (str "a refinement built by " (:build r) " over a record/map (builder must translate cleanly with no defrecords or interop)"))))
+    (when (some (opt-fields base tenv) (pinned-keys r tenv))
+      (unsupported! :unsupported-type "a refinement that sets an optional field of a record (assoc puts it out of key order)"))))
+
+(defn- mentions? [t nm]
+  (boolean (some #{nm} (tree-seq #(or (seq? %) (map? %) (vector? %)) #(if (map? %) (vals %) (seq %))
+                                 (if (or (seq? t) (map? t) (vector? t)) t (list t))))))
 
 (declare cases)
 
@@ -551,13 +545,6 @@
                    {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))))))))
 
 (declare cases record-cases)
-
-(defn- record-built?
-  "Is refinement r a defrecord's record type (writ.spec/record-type): its values `(map->R m)`
-   of its base's values m (writ.spec.fit draws them so, and moves an integer inside one, which
-   is map->R of the base value moved the same way)?"
-  [r]
-  (and (:record r) (symbol? (:build r)) (= (str "map->" (:name r)) (name (:build r)))))
 
 (defn- refinement-cases [r tenv counter]
   (let [{v :var base :base} r
@@ -838,8 +825,10 @@
     :else f))
 
 (def ^:private host-fn-scalar
-  (let [fc ['Float {:enc "CljM.encFloat" :dec "CljM.decFloat" :default 0.0}]]
-    (merge scalar {'Double fc 'Float fc 'Double! fc 'Float! fc})))
+  ;; Runtime conformance for Double/Float is `number?`, covering both integers and doubles
+  ;; (`CljM.Num`, the disjoint sum of Int and Float).
+  (let [nc ['CljM.Num {:enc "CljM.encNum" :dec "CljM.decNum" :default '(CljM.Num.nflt 0.0)}]]
+    (merge scalar {'Double nc 'Float nc 'Double! nc 'Float! nc})))
 
 (defn- host-scalar-of [t tenv]
   (loop [t (if (symbol? t) (plain t) t) seen #{}]
@@ -848,59 +837,34 @@
           (when-let [r (refinement-of t tenv)]
             (when (true? (refinement-pred r)) (recur (plain (:base r)) (conj seen t))))))))
 
-(defn- host-member-sym? [spec-ns sym]
-  (when (and (symbol? sym) (namespace sym))
-    (try (class? (ns-resolve (the-ns spec-ns) (symbol (namespace sym)))) (catch Exception _ false))))
-
 (defn- spec-assumed-hosts [spec-ns tenv]
   (when-let [e (when spec-ns (try ((requiring-resolve 'writ.spec.instrument/entry) spec-ns nil) (catch Throwable _ nil)))]
-    (into {} (for [[sym {:keys [params ret] :as sig}] (:assumes e)
-                   :when (and (host-member-sym? spec-ns sym) (seq params)
-                              (every? #(host-scalar-of % tenv) params) (host-scalar-of ret tenv))]
-               [sym sig]))))
-
-(defn- resolve-host-sym [nsp host-set x]
-  (or (when (contains? host-set x) x)
-      (when (namespace x)
-        (let [cls (try (ns-resolve nsp (symbol (namespace x))) (catch Exception _ nil))]
-          (when (class? cls)
-            (let [c (symbol (.getSimpleName ^Class cls) (name x))]
-              (when (contains? host-set c) c)))))))
-
-(defn- user-callee-var [nsp x]
-  (let [v (try (ns-resolve nsp x) (catch Exception _ nil))]
-    (when (and (var? v) (not (str/starts-with? (str (:ns (meta v))) "clojure."))) v)))
+    (let [nsp (the-ns spec-ns)]
+      (into {} (for [[sym {:keys [params ret] :as sig}] (:assumes e)
+                     :let [k (tr/resolve-host-member nsp sym)]
+                     :when (and k (seq params)
+                                (every? #(host-scalar-of % tenv) params) (host-scalar-of ret tenv))]
+                 [k {:sym sym :sig sig}])))))
 
 (defn- referenced-hosts [spec-ns form hosts]
   (when (seq hosts)
-    (let [host-set (set (keys hosts)) found (volatile! #{}) seen (volatile! #{})]
-      (letfn [(walk-form [ns-sym f]
-                (let [nsp (the-ns ns-sym)]
-                  (doseq [x (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) f)
-                          :when (and (symbol? x) (not (special-symbol? x)))]
-                    (if-let [h (resolve-host-sym nsp host-set x)]
-                      (vswap! found conj h)
-                      (when-let [v (user-callee-var nsp x)]
-                        (when-not (@seen v)
-                          (vswap! seen conj v)
-                          (when-let [s (find-source v)] (walk-form (:ns s) (:form s)))))))))]
-        (walk-form spec-ns form)
-        (sort-by str @found)))))
+    (tr/referenced-host-keys spec-ns form (set (keys hosts)) find-source)))
 
 (defn- host-binders-for [used hosts tenv counter]
   (when (seq used)
-    (let [entries (mapv (fn [sym]
-                          (let [{:keys [params ret] :as sig} (get hosts sym)
+    (let [entries (mapv (fn [k]
+                          (let [{:keys [sym sig]} (get hosts k)
+                                {:keys [params ret]} sig
                                 ps (mapv #(host-scalar-of % tenv) params)
                                 [rk rc] (host-scalar-of ret tenv)
                                 kts (mapv first ps)
                                 codec (b/fn-codec kts (mapv second ps) rk rc)
-                                fty (reduce (fn [acc k] (list '=> k acc)) rk (rseq kts))]
-                            {:sym sym :binder [(fresh counter (str "host_" sym)) fty codec] :arity (count params) :sig sig}))
+                                fty (reduce (fn [acc t] (list '=> t acc)) rk (rseq kts))]
+                            {:key k :sym sym :binder [(fresh counter (str "host_" sym)) fty codec] :arity (count params) :sig sig}))
                         used)
           fmt (fn [{:keys [sym sig]}] (str sym " [" (str/join " " (:params sig)) " -> " (:ret sig) "]"))]
       {:entries entries
-       :note (str "assumed host signature" (when (> (count entries) 1) "s") ": " (str/join ", " (map fmt entries)))})))
+       :note (str "assumed total pure host signature" (when (> (count entries) 1) "s") ": " (str/join ", " (map fmt entries)))})))
 
 (defn law-fn
   "The law `prop` (qualified, leading foralls) as [{:params [sym :- T …] :codecs [...] :fn (fn
@@ -929,8 +893,8 @@
                 offset (count base-binders)
                 binders (into base-binders (map :binder host-entries))
                 assumed-hosts (when (seq host-entries)
-                                (into {} (map-indexed (fn [i {:keys [sym arity]}]
-                                                        [sym {:index (+ offset i) :arity arity}])
+                                (into {} (map-indexed (fn [i {:keys [key arity]}]
+                                                        [key {:index (+ offset i) :arity arity}])
                                                       host-entries)))
                 hyps (vec (mapcat :hyps cs))
                 lets (vec (mapcat (fn [[x _] c] [x (:form c)]) bs cs))
@@ -1468,7 +1432,8 @@
                                   (:writ.spec/components opts)
                                   (when (some keeps-requires? results) (components-of spec-ns))))
         outcome #(law-outcome spec-ns % tenv opts taken guards)
-        outcomes (binding [lem/*context* (lem/context-for spec-ns results (::anns opts))]
+        outcomes (binding [lem/*context* (lem/context-for spec-ns results (::anns opts))
+                           data-ind/*failed-ret-cache* (atom #{})]
                    (let [ls (lem/outcomes outcome results)]
                      (vec (map-indexed (fn [i r] (if (:lemma r) (get ls i) (outcome r))) results))))
         ;; the laws checked, and the lemmas, whose theorems the export carries too for a replay

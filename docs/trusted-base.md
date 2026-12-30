@@ -2149,19 +2149,30 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   unfolding, return-shape, equality-reflexivity, and law theorem `data-ind`
   produces is checked by `writ.kernel` on Lean's standard axioms only, and any
   failure refuses cleanly with `:script-failed`.
-- **Refinements with `:build` (`laws.clj`):** at runtime `writ.spec.prop/conforms?`
-  checks `(and (conforms? Base v tenv) (pred v))` — `:build` is only a generator
-  helper. `refinement-drawn!` now accepts `:build` refinements when `Base` does
-  not mention `Double`/`Float`, quantifying soundly over *all* values of `Base`
-  satisfying `pred` (never restricting to a non-surjective builder's image).
-  `:build` refinements over `Double`/`Float` remain refused as `:unsupported-type`.
+- **Refinements with `:build` (`fit.clj`, `laws.clj`, `sources.clj`):** at
+  runtime `writ.spec.prop/conforms?` checks `(and (conforms? Base v tenv) (pred
+  v))`, and `fit.clj`'s `built-refine-gen` enforces both `(conforms? Base %
+  tenv)` and `pred` on built candidates so a builder returning a value outside
+  `Base` can never reach trials. `refinement-drawn!` accepts non-`record-built?`
+  `:build` refinements (quantifying soundly over *all* values of `Base`
+  satisfying `pred`, never restricting to a non-surjective builder's image) only
+  when `Base` does not mention `Double`/`Float` (including through `data`
+  constructor fields), any `data` type (since `prop/conforms-data?` accepts
+  namespaced constructor keywords), `Any`, `Fn`/`->`, a `record-type`
+  (`defrecord`), or an ordered map codec (`Map`/`Index`); and when `Base`
+  contains a map/record, `sources/safe-record-builder?` also verifies that the
+  builder resolves in `spec-ns` and translates cleanly with its transitive
+  callees and inlined `def` constants with zero `CljM.V.vrec` / `CljM.mapToRec`
+  / host interop / unmodelled forms, refusing conservatively as
+  `:unsupported-type` otherwise.
 - **Additional core ops, literals, and source extraction (`clj_model.clj`,
-  `colls.clj`, `core_ops.clj`, `translate.clj`, `sources.clj`):**
+  `colls.clj`, `core_ops.clj`, `literal.clj`, `translate.clj`, `sources.clj`):**
   - `nat-int?`, `pos-int?`, `neg-int?` (`CljM.natIntQ`/`posIntQ`/`negIntQ`) check
     64-bit signed long bounds (`0..Long/MAX_VALUE`, `1..Long/MAX_VALUE`,
     `Long/MIN_VALUE..-1`), returning `false` on BigInts as Jolt does.
   - `abs` (`CljM.abs`) is exact on integers (matching Jolt's BigInt promotion of
-    `(abs Long/MIN_VALUE)`) and maps `-0.0` to `0.0` on doubles.
+    `(abs Long/MIN_VALUE)`) and makes no claim on doubles (matching
+    `quot`/`rem`/`mod`, so `CljMR.abs_def` is kernel-proved cleanly).
   - `==` (`CljM.numEq`) compares two integers or two doubles (no claim on mixed
     int/double or non-numbers); `compare` (`CljM.compare`) compares same-kind
     ints, bools, chars, or `nil` (no claim on strings/keywords/doubles or
@@ -2171,16 +2182,27 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   - `clojure.string/trim` (`CljM.trim`) trims ASCII whitespace (`9..13, 28..32`)
     when `CljM.asciiL` holds and makes no claim (`noneV`) on non-ASCII strings,
     because Jolt trims Unicode whitespace such as `\u2000`.
+  - `m/round-trippable-sym?` is enforced everywhere a symbol enters `CljM.V.vsym`
+    (`clj_model.clj`, `literal.clj`, `translate.clj`, `sources.clj`), ensuring
+    `(str sym)` is injective (accepting `'/` and `'clojure.core//` while refusing
+    colliding symbols such as `(symbol nil "foo/bar")` with `:unsupported-form`).
   - `sources.clj` extracts `(refine Name ...)`'s generated `Name?` predicate,
-    recognizes `writ.spec/indexed?`, skips reading Jolt's `clojure.*` sources so
-    modelled `clojure.string/*` fns are not lowered into host internals, and
-    allows symbol/char constants in `data-value?`.
+    recognizes `writ.spec/indexed?`, skips reading `clojure.core` and
+    `clojure.string` sources (while still reading `clojure.set` and other
+    namespaces), and allows round-trippable symbols and chars (excluding
+    `defrecord`s) in `data-value?`.
 - **Assumed pure host members (`laws.clj`, `boundary.clj`, `translate.clj`):**
   a static host member (`Math/sqrt`, `Math/abs`) explicitly declared via
   `assume` in the spec with scalar signature (`Double`/`Int`/`Nat`/`Bool`/`String`)
-  is universally quantified as an uninterpreted function parameter of that type
-  (with `boundary/install-fn-codec!` installing `install-poly!` for `Float`
-  codecs) and recorded in the outcome's `:assumes` list. Unassumed host interop
+  is universally quantified as an uninterpreted total function parameter of that
+  type and recorded explicitly in `:assumes` as `"assumed total pure host
+  signature(s): ..."`. For `Double`/`Float` parameters and returns, `boundary.clj`
+  encodes values with `CljM.Num` (`nint Int | nflt Float`, covering both
+  `CljM.V.vlong` and `CljM.V.vdouble` to match runtime `number?` conformance,
+  refusing false claims like `(not (integer? (Math/round x)))`). Shared helpers
+  `translate/resolve-host-member` and `translate/referenced-host-keys` run normal
+  Clojure var and namespace-alias resolution before host resolution and match
+  strictly by `[fully-qualified-class-name member-name]`. Unassumed host interop
   continues to be refused with `:unsupported-form` (`:interop`), and no unproved
   mathematical facts about assumed host functions are fabricated.
 - **`Any`'s `Int` domain (BigInt soundness):** `Any` (`CljM.AnyV`) intentionally
@@ -2189,8 +2211,9 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   and boxed arithmetic promotes to BigInts (`writ.lean.clj-model-values-test`
   tests BigInts in `Any`). Narrowing `Any` to longs would be unsound and would
   falsely prove `(forall [x Any] (=> (integer? x) (int? x)))`.
-`clj_model.clj`, `boundary.clj`, `colls.clj`, `core_ops.clj`, `laws.clj`,
-`sources.clj`, and `translate.clj` are repinned for these changes.
+`fit.clj`, `clj_model.clj`, `boundary.clj`, `colls.clj`, `core_ops.clj`,
+`laws.clj`, `literal.clj`, `sources.clj`, and `translate.clj` are repinned for
+these changes.
 
 ## Below Writ
 

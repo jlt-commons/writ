@@ -142,7 +142,9 @@
     (double? x) (vctor 'vdouble (double-term x))
     (string? x) (vctor 'vstr x)
     (keyword? x) (vctor 'vkw (subs (str x) 1))
-    (symbol? x) (vctor 'vsym (str x))
+    (symbol? x) (if (m/round-trippable-sym? x)
+                  (vctor 'vsym (str x))
+                  (refuse! :unmodelled-form x "symbol is not uniquely determined by (str x)"))
     (char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
     (record? x) (refuse! :unmodelled-form x)
     (map? x) (vctor 'vmap (reduce (fn [acc [k v]] (vctor 'ventry (literal k) (literal v) acc))
@@ -613,21 +615,44 @@
     (:macro (meta v)) (refuse! :unmodelled-form form)
     :else {:call ((or (:call-var *ctx*) (requiring-resolve 'writ.lean.clj-model.callees/call-var)) v form)}))
 
-(defn- host-canonical
-  "Canonical short name of a class-qualified static member (`java.lang.Math/abs` -> `Math/abs`),
-   matching `writ.spec/resolve-callee`."
-  [sym]
-  (when (and (symbol? sym) (namespace sym))
-    (let [cls (try (ns-resolve (:ns *ctx*) (symbol (namespace sym))) (catch Exception _ nil))]
-      (when (class? cls)
-        (symbol (.getSimpleName ^Class cls) (name sym))))))
+(defn resolve-host-member
+  "Resolve symbol `sym` in namespace `nsp` to `[fq-class-name member-name]`, or nil.
+   Normal Clojure var and namespace-alias resolution runs BEFORE host resolution."
+  [nsp sym]
+  (when (and (symbol? sym) (namespace sym) (not (special-symbol? sym)))
+    (let [ns-sym (symbol (namespace sym))
+          v (try (ns-resolve nsp sym) (catch Exception _ nil))]
+      (when (and (not (var? v)) (not (contains? (ns-aliases nsp) ns-sym)))
+        (let [cls (try (ns-resolve nsp ns-sym) (catch Exception _ nil))]
+          (when (class? cls) [(.getName ^Class cls) (name sym)]))))))
+
+(defn referenced-host-keys
+  "Sorted assumed host keys (`[fq-class-name member-name]`) in `host-key-set` referenced by
+   `form` in `ns-sym` or any callee reachable via `find-src` (vars resolved before hosts)."
+  [ns-sym form host-key-set find-src]
+  (when (seq host-key-set)
+    (let [found (volatile! #{}) seen (volatile! #{})]
+      (letfn [(walk-form [cur-ns f]
+                (let [nsp (the-ns cur-ns)]
+                  (doseq [x (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) f)
+                          :when (and (symbol? x) (not (special-symbol? x)))]
+                    (let [v (try (ns-resolve nsp x) (catch Exception _ nil))]
+                      (if (var? v)
+                        (when (and (not (#{'clojure.core 'clojure.string} (ns-name (:ns (meta v)))))
+                                   (not (@seen v)))
+                          (vswap! seen conj v)
+                          (when-let [s (find-src v)] (walk-form (:ns s) (:form s))))
+                        (when-let [k (resolve-host-member nsp x)]
+                          (when (contains? host-key-set k) (vswap! found conj k))))))))]
+        (walk-form ns-sym form)
+        (vec (sort @found))))))
 
 (defn- assumed-host-call
-  "When `sym` names a pure host member the spec explicitly assumed (`:assumed-hosts`), its
-   call spec invoking its universally quantified fn parameter; else nil."
+  "When `sym` names an assumed host member (`:assumed-hosts`, keyed by `[fq-class member]`),
+   its call spec invoking its universally quantified fn parameter; else nil."
   [sym]
   (when-let [hosts (:assumed-hosts *ctx*)]
-    (when-let [h (or (get hosts sym) (some-> (host-canonical sym) hosts))]
+    (when-let [h (some-> (resolve-host-member (:ns *ctx*) sym) hosts)]
       {:call (fn [atoms] (if (= (:arity h) (count atoms))
                            (lift-term (list* (:binder h) atoms))
                            (no-claim)))})))
@@ -635,15 +660,15 @@
 (defn- resolve-call [_locals sym form]
   (cond
     (= sym (:foreign-name *ctx*)) (refuse! :recursion form)
-    ;; a method or a constructor
     (or (str/starts-with? (name sym) ".") (and (str/ends-with? (name sym) ".") (not= sym '.)))
     (refuse! :interop form)
-    :else (or (assumed-host-call sym)
-              (let [v (resolve-var sym)]
-                (cond
-                  (class-of? sym v) (refuse! :interop form)
-                  (nil? v) (refuse! :unmodelled-fn form)
-                  :else (var-call v form))))))
+    :else (let [v (resolve-var sym)]
+            (if (var? v)
+              (var-call v form)
+              (or (assumed-host-call sym)
+                  (cond (class-of? sym v) (refuse! :interop form)
+                        (nil? v) (refuse! :unmodelled-fn form)
+                        :else (var-call v form)))))))
 
 (def ^:private intercepted '#{let fn loop letfn case for})
 
@@ -1179,33 +1204,14 @@
       (let [img (when (= "CljM.zipmap" (get-in spec [:fixed 2])) (comprehension/zipmap-image args #(core-name locals %)))]
         (spec-call locals head (if img comprehension/zip-image-spec spec) (or img args) tail?)))))
 
-(defn- sym-matches-host? [nsp host-set x]
-  (or (contains? host-set x)
-      (when (namespace x)
-        (let [cls (try (ns-resolve nsp (symbol (namespace x))) (catch Exception _ nil))]
-          (and (class? cls) (contains? host-set (symbol (.getSimpleName ^Class cls) (name x))))))))
-
 (defn- callee-uses-assumed-host?
   "Does var `v`'s source (or a callee it reaches) call a host member in `:assumed-hosts`?
    Such a non-recursive callee is inlined so its host calls see the law's quantified fn parameter."
   [v]
   (when-let [hosts (seq (:assumed-hosts *ctx*))]
-    (let [host-set (set (keys hosts))
-          inline-src (requiring-resolve 'writ.lean.clj-model.callees/inline-source)
-          seen (volatile! #{})]
-      (letfn [(walk [v]
-                (when-not (contains? @seen v)
-                  (vswap! seen conj v)
-                  (when-let [{src :form sns :ns} (inline-src v)]
-                    (let [nsp (the-ns sns)
-                          syms (filter #(and (symbol? %) (not (special-symbol? %)))
-                                       (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) src))]
-                      (some #(or (sym-matches-host? nsp host-set %)
-                                 (let [w (try (ns-resolve nsp %) (catch Exception _ nil))]
-                                   (and (var? w) (not (str/starts-with? (str (:ns (meta w))) "clojure."))
-                                        (walk w))))
-                            syms)))))]
-        (boolean (walk v))))))
+    (let [inline-src (requiring-resolve 'writ.lean.clj-model.callees/inline-source)]
+      (when-let [{src :form sns :ns} (inline-src v)]
+        (boolean (seq (referenced-host-keys sns src (set (keys hosts)) inline-src)))))))
 
 (defn- tr-call
   "A call whose head is a symbol no special form claims: a macro is expanded, a call of a
@@ -1392,8 +1398,8 @@
                      :mode (or mode :option)}]
       (let [all (all-params ar)
             binders (mapv fresh all)
-            host-map (into {} (for [[sym {:keys [index arity]}] assumed-hosts]
-                                [sym {:binder (nth binders index) :arity arity}]))]
+            host-map (into {} (for [[k {:keys [index arity]}] assumed-hosts]
+                                [k {:binder (nth binders index) :arity arity}]))]
         (binding [*ctx* (cond-> *ctx* (seq host-map) (assoc :assumed-hosts host-map))]
           (when (and (seq fn-params) (recursive? parsed))
             (refuse! :recursion fn-form "a recursive fn taking a function parameter"))

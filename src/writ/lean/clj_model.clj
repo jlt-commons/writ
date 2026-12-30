@@ -465,11 +465,12 @@
    (defm 'CljM.identity '[[a CljM.V]] OV (someV 'a))])
 
 (defn- extra-num-forms
-  "Absolute value and numeric equality (`==`)."
+  "Absolute value (integers, exact with BigInt promotion; no claim on doubles, matching
+   `quot`/`rem`/`mod` so `CljMR.abs_def` holds cleanly without IEEE float unfolding) and
+   numeric equality (`==`)."
   []
-  [(defm 'CljM.absD '[[f Float]] 'Float '(if (Float.beq f 0.0) 0.0 (if (< f 0.0) (- f) f)))
-   (unary-num 'CljM.abs (list 'if '(< i 0) (someV (c 'vlong '(- i))) (someV (c 'vlong 'i)))
-              (someV (c 'vdouble '(CljM.absD f))))
+  [(defm 'CljM.abs '[[a CljM.V]] OV
+     (vm 'a OV noneV {'vlong [['i] (list 'if '(< i 0) (someV (c 'vlong '(- i))) (someV (c 'vlong 'i)))]}))
    (defm 'CljM.numEqL '[[i Int] [b CljM.V]] OV (vm 'b OV noneV {'vlong [['j] (boolV '(== i j))]}))
    (defm 'CljM.numEqD '[[f Float] [b CljM.V]] OV (vm 'b OV noneV {'vdouble [['g] (boolV '(Float.beq f g))]}))
    (defm 'CljM.numEq '[[a CljM.V] [b CljM.V]] OV
@@ -809,6 +810,25 @@
   [r]
   (str (type r)))
 
+(defn round-trippable-sym?
+  "Is `x` a symbol uniquely determined by `(str x)`? True iff its namespace (if any) is
+   non-empty and contains no `/`, and its name is non-empty and either contains no `/` or is
+   `/` itself (covering `'/` and `'clojure.core//`, while rejecting `(symbol nil \"foo/bar\")`
+   which collides with `'foo/bar` under `(str x)`)."
+  [x]
+  (and (symbol? x)
+       (let [ns (namespace x)
+             nm (name x)]
+         (and (or (nil? ns) (and (seq ns) (not (str/includes? ns "/"))))
+              (seq nm)
+              (or (not (str/includes? nm "/")) (= "/" nm))))))
+
+(defn- encode-sym [x]
+  (if (round-trippable-sym? x)
+    (vctor 'vsym (str x))
+    (throw (ex-info "clj-model: symbol is not uniquely determined by (str x)"
+                    {:kind :clj/refused :reason :unmodelled-form :form x}))))
+
 (defn encode
   "The surface term of the `CljM.V` of a Clojure value. A seq is `vlseq true` (ordered), a list
    `vlist`; a map or set chains its entries in its iteration order. A NaN is `0.0 / 0.0` and
@@ -827,7 +847,7 @@
     (char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
     (string? x) (vctor 'vstr x)
     (keyword? x) (vctor 'vkw (subs (str x) 1))
-    (symbol? x) (vctor 'vsym (str x))
+    (symbol? x) (encode-sym x)
     (map-entry? x) (vctor 'vment (encode (key x)) (encode (val x)))
     (record? x) (vctor 'vrec (record-tag x) (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
                                                     (vctor 'vnil) (reverse (seq x))))

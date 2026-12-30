@@ -121,16 +121,16 @@
 
 (defn find-source
   "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, read from its namespace's file,
-   or nil. writ's own namespaces (but for `writ-modelled`) and `clojure.*` namespaces (which
-   translate handles via core-ops / string-ops) are not read from source. Throws (:error) when
-   the file does not read in full."
+   or nil. writ's own namespaces (but for `writ-modelled`) and `clojure.core` / `clojure.string`
+   (which translate handles via core-ops / string-ops) are not read from source, while
+   `clojure.set` and other namespaces are. Throws (:error) when the file does not read in full."
   [v]
   (let [nsym (ns-name (:ns (meta v)))
         q (symbol (str nsym) (str (:name (meta v))))]
     (if-let [f (writ-modelled q)]
       {:form f :ns 'clojure.core}
       (when-not (or (re-matches writ-own (str nsym))
-                    (str/starts-with? (str nsym) "clojure."))
+                    (#{'clojure.core 'clojure.string} nsym))
       (let [defns (read-ns-defns nsym)]
         (when-let [why (::unreadable defns)]
           (unsupported! :error why))
@@ -152,11 +152,12 @@
         :else false))
 
 (defn- data-value?
-  "Is evaluated value v constant data the translator accepts as a literal (including symbols and
-   chars, which are not self-evaluating as forms)?"
+  "Is evaluated value v constant data the translator accepts as a literal (including
+   round-trippable symbols and chars, excluding defrecords)?"
   [v]
-  (cond (or (nil? v) (boolean? v) (string? v) (keyword? v) (symbol? v) (char? v) (integer? v)
-            (and (double? v) (Double/isFinite v))) true
+  (cond (or (nil? v) (boolean? v) (string? v) (keyword? v) (m/round-trippable-sym? v)
+            (char? v) (integer? v) (and (double? v) (Double/isFinite v))) true
+        (record? v) false
         (or (vector? v) (set? v)) (every? data-value? v)
         (map? v) (every? data-value? (mapcat identity v))
         :else false))
@@ -221,3 +222,136 @@
   "The namespaces whose source files were read since the last forget-sources!, sorted."
   []
   (vec (sort (keys @ns-forms))))
+
+(defn- plain-type [t]
+  (cond (symbol? t) (symbol (name t))
+        (seq? t) (apply list (map plain-type t))
+        (map? t) (update-vals t plain-type)
+        :else t))
+
+(defn- refinement-in [t tenv]
+  (when (symbol? t) (get-in tenv [:writ.spec/refines (symbol (name t))])))
+
+(defn- data-in [t tenv]
+  (let [h (if (seq? t) (first t) t)
+        d (get tenv h)]
+    (when (and d (map? d) (:ctors d) (not (:tvar d)))
+      [d (if (seq? t) (vec (rest t)) [])])))
+
+(defn- subst-type [t m]
+  (cond (symbol? t) (get m t t)
+        (seq? t) (apply list (map #(subst-type % m) t))
+        :else t))
+
+(defn record-built?
+  "Is refinement r a defrecord's record type (writ.spec/record-type): its values `(map->R m)`
+   of its base's values m?"
+  [r]
+  (and (:record r) (symbol? (:build r)) (= (str "map->" (:name r)) (name (:build r)))))
+
+(defn contains-float-type?
+  "Does type t (through refinements and data types) mention Double/Float (whose runtime
+   conformer is number?, accepting integers outside the Float codec)?"
+  [t tenv & [seen]]
+  (let [t (if (symbol? t) (plain-type t) t)
+        seen (or seen #{})]
+    (cond
+      ('#{Double Float Double! Float!} t) true
+      (and (symbol? t) (refinement-in t tenv) (not (seen t)))
+      (contains-float-type? (:base (refinement-in t tenv)) tenv (conj seen t))
+      (data-in t tenv)
+      (let [[d args] (data-in t tenv)
+            h (if (seq? t) (first t) t)]
+        (or (boolean (some #(contains-float-type? % tenv seen) args))
+            (and (not (seen h))
+                 (let [seen' (conj seen h) m (zipmap (:params d) args)]
+                   (boolean (some (fn [{:keys [fields]}]
+                                    (some #(contains-float-type? (subst-type % m) tenv seen') fields))
+                                  (vals (:ctors d))))))))
+      (seq? t) (boolean (some #(contains-float-type? % tenv seen) (rest t)))
+      (map? t) (boolean (some #(contains-float-type? % tenv seen) (vals t)))
+      :else false)))
+
+(defn build-unsafe-reason
+  "Why type `t` is not safe as the base of a non-record `:build` refinement, or nil.
+   Refuses Double/Float, data types (conforms-data? accepts namespaced constructor keywords),
+   Any, Fn/->, record-types (defrecord), and ordered map codecs (Map/Index)."
+  [t tenv & [seen]]
+  (let [t (if (symbol? t) (plain-type t) t)
+        seen (or seen #{})
+        head (when (seq? t) (plain-type (first t)))]
+    (cond
+      ('#{Double Float Double! Float!} t) "Double/Float (its values may be integers)"
+      ('#{Any Any!} t) "Any"
+      (or (= 'Fn t) (= '-> head)) "a function type"
+      ('#{Map Index} head) (str "an ordered map codec (" head ")")
+      (data-in t tenv) "a data type (namespaced constructor keywords)"
+      (and (symbol? t) (refinement-in t tenv) (not (seen t)))
+      (let [r (refinement-in t tenv)]
+        (if (or (:record r) (record-built? r))
+          "a defrecord type"
+          (build-unsafe-reason (:base r) tenv (conj seen t))))
+      (seq? t) (some #(build-unsafe-reason % tenv seen) (rest t))
+      (map? t) (some #(build-unsafe-reason % tenv seen) (vals t))
+      :else nil)))
+
+(defn contains-record-type?
+  "Does type `t` (through refinements) contain a map/record type?"
+  [t tenv & [seen]]
+  (let [t (if (symbol? t) (plain-type t) t)
+        seen (or seen #{})]
+    (cond
+      (map? t) true
+      (and (symbol? t) (refinement-in t tenv) (not (seen t)))
+      (contains-record-type? (:base (refinement-in t tenv)) tenv (conj seen t))
+      (seq? t) (boolean (some #(contains-record-type? % tenv seen) (rest t)))
+      :else false)))
+
+(def ^:private record-ctor-syms '#{CljM.V.vrec CljM.mapToRec})
+
+(defn- check-builder-body! [body]
+  (when (some record-ctor-syms (tree-seq coll? seq body))
+    (throw (ex-info "builder constructs a defrecord" {::unsafe-builder true}))))
+
+(defn- builder-call-checker [inline-src seen]
+  (letfn [(check-call-var [w form]
+            (if-let [{src-form :form src-ns :ns} (inline-src w)]
+              (fn [atoms]
+                (let [k [w (count atoms)]]
+                  (when-not (@seen k)
+                    (vswap! seen conj k)
+                    (check-builder-body!
+                     (:body (tr/translate src-form src-ns nil {:arity (count atoms)
+                                                               :call-var check-call-var}))))
+                  '(Option.some CljM.V.vnil)))
+              (if (#{'clojure.core 'clojure.string} (ns-name (:ns (meta w))))
+                (tr/refuse! :unmodelled-fn form)
+                (tr/refuse! :no-source form))))]
+    check-call-var))
+
+(defn safe-record-builder?
+  "Verify that `:build` symbol `b` of refinement `r` resolves cleanly in `spec-ns` and
+   translates via `clj-model` (with all transitive callees and inlined `def` constants)
+   with zero `CljM.V.vrec`, record constructors, host interop, or unmodelled forms."
+  [r spec-ns]
+  (let [b (:build r)
+        nsym (or (:spec-ns r) spec-ns)]
+    (boolean
+     (when (and (symbol? b) nsym (find-ns nsym))
+       (let [v (try (ns-resolve (the-ns nsym) b) (catch Exception _ nil))]
+         (when (and (var? v) (not (:macro (meta v))) (fn? @v))
+           (let [find-src-var (requiring-resolve 'writ.lean.clj-model.callees/*find-source*)
+                 find-const-var (requiring-resolve 'writ.lean.clj-model.callees/*find-constant*)
+                 inline-src (requiring-resolve 'writ.lean.clj-model.callees/inline-source)
+                 find-src (or @find-src-var find-source)
+                 raw-const (or @find-const-var find-constant)
+                 find-const (fn [cv] (when-let [c (raw-const cv)] (dissoc c :shared)))
+                 check-call-var (builder-call-checker inline-src (volatile! #{}))]
+             (try
+               (with-bindings {find-src-var find-src
+                               find-const-var find-const}
+                 (check-builder-body!
+                  (:body (tr/translate (list 'fn '[x__] (list b 'x__)) nsym nil
+                                       {:arity 1 :call-var check-call-var})))
+                 true)
+               (catch Throwable _ false)))))))))

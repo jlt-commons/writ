@@ -59,7 +59,10 @@
     (integer? x) (app (ctor "vlong") (int-expr x))
     (string? x) (app (ctor "vstr") (e/lit-str x))
     (keyword? x) (app (ctor "vkw") (e/lit-str (subs (str x) 1)))
-    (symbol? x) (app (ctor "vsym") (e/lit-str (str x)))
+    (symbol? x) (if (m/round-trippable-sym? x)
+                  (app (ctor "vsym") (e/lit-str (str x)))
+                  (throw (ex-info "clj-model: symbol is not uniquely determined by (str x)"
+                                  {:kind :clj/refused :reason :unmodelled-form :form x})))
     (map-entry? x) (app (ctor "vment") (value-expr (key x)) (value-expr (val x)))
     (record? x) (elaborated x)
     (map? x) (app (ctor "vmap") (entries (seq x)))

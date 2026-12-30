@@ -4,6 +4,7 @@
 
    UNTRUSTED proof helper: every proof term built here is checked by `writ.kernel`."
   (:require [clojure.string :as str]
+            [writ.lean.config :as config]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
@@ -94,15 +95,23 @@
                                     (iterate inc 1))))
                  @wencs))))
 
+(defn- non-budget-nil
+  "Run `(f)`, returning nil on non-budget errors while propagating budget/timeout errors."
+  [f]
+  (try (f)
+       (catch Throwable th
+         (when (config/budget-error? th) (throw th))
+         nil)))
+
 (defn- run-tac-safe [ps tac]
-  (try (a/run-tactic ps tac) (catch Throwable _ nil)))
+  (non-budget-nil #(a/run-tactic ps tac)))
 
 (defn- prove-nat-bound
   "Prove Nat inequality `prop` in goal `g`'s context via `omega` or targeted `size`/`weight`
    `simp` + `omega` (falling back to `clj_model` only if needed)."
   [env g prop]
-  (try
-    (let [[ps0 _] (tp/start-proof env prop)
+  (non-budget-nil
+   #(let [[ps0 _] (tp/start-proof env prop)
           nid (inc (apply max 1 (keys (:lctx g))))
           [ps1 root] (tp/fresh-mvar (assoc ps0 :goals [] :next-id nid) prop (:lctx g))
           ps (assoc ps1 :root-mvar root)
@@ -114,8 +123,7 @@
                          (let [p3 (or (run-tac-safe p2 (list 'simp [(symbol proof/simp-set)])) p2)]
                            (if (empty? (:goals p3)) p3 (run-tac-safe p3 '(omega)))))))]
       (when (and done (empty? (:goals done)))
-        ((requiring-resolve 'writ.lean.tactic.extract/extract) done)))
-    (catch Throwable _ nil)))
+        ((requiring-resolve 'writ.lean.tactic.extract/extract) done)))))
 
 ;; ── Tactic 1: rewrite recursive fix<k> calls using fuel-independence IHs ────────────────
 
@@ -128,7 +136,7 @@
                      (= (e/bvar 3) (:fuel fl)) (= (e/bvar 2) (:fuel fr)))
             {:id (:id d) :name (:name d) :F (:F fl) :args (:args fl)}))))))
 
-(defn- try-rw-fuel-pair [ps g d lc rc]
+(defn- try-rw-fuel-pair [ps {:keys [g d lc rc]}]
   (when (not= (:fuel lc) (:fuel rc))
     (let [t1 (e/instantiate1 (e/forall-body (:type d)) (:fuel lc))
           t2 (e/instantiate1 (e/forall-body t1) (:fuel rc))
@@ -137,15 +145,15 @@
       (when-let [pf1 (prove-nat-bound (:env ps) g p1)]
         (when-let [pf2 (prove-nat-bound (:env ps) g p2)]
           (let [eq-pf (e/app* (e/fvar (:id d)) (:fuel lc) (:fuel rc) pf1 pf2)]
-            (try (basic/rewrite ps eq-pf false) (catch Throwable _ nil))))))))
+            (non-budget-nil #(basic/rewrite ps eq-pf false))))))))
 
-(defn- rw-fuel-ih-for-local [ps g lhs rhs d]
+(defn- rw-fuel-ih-for-local [ps {:keys [g lhs rhs]} d]
   (when-let [{:keys [F args]} (fuel-ih-info d)]
     (let [ih-args (mapv #(e/instantiate % (vec (repeat 4 (e/bvar 0)))) args)
           lcalls (filter #(= ih-args (:args %)) (collect-fix-calls lhs F))
           rcalls (filter #(= ih-args (:args %)) (collect-fix-calls rhs F))]
       (first (for [lc lcalls rc rcalls
-                   :let [ps2 (try-rw-fuel-pair ps g d lc rc)]
+                   :let [ps2 (try-rw-fuel-pair ps {:g g :d d :lc lc :rc rc})]
                    :when ps2]
                ps2)))))
 
@@ -153,7 +161,8 @@
   (let [g (tp/current-goal ps)
         [lhs rhs] (eq-sides (:type g))]
     (when (and lhs rhs)
-      (some #(rw-fuel-ih-for-local ps g lhs rhs (val %)) (:lctx g)))))
+      (let [goal-ctx {:g g :lhs lhs :rhs rhs}]
+        (some #(rw-fuel-ih-for-local ps goal-ctx (val %)) (:lctx g))))))
 
 (defn- rw-fuel-ih-tactic [ps _]
   (loop [ps ps]
@@ -190,8 +199,7 @@
               (when-let [m (find-eqf-fuel (:type g) x)]
                 (let [p1 (e/forall-type (e/instantiate1 (e/forall-body (:type d)) m))]
                   (when-let [pf (prove-nat-bound (:env ps) g p1)]
-                    (try (basic/rewrite ps (e/app* (e/fvar id) m pf) false)
-                         (catch Throwable _ nil)))))))
+                    (non-budget-nil #(basic/rewrite ps (e/app* (e/fvar id) m pf) false)))))))
           (:lctx g))))
 
 (defn- rw-eqf-ih-tactic [ps _]
@@ -209,14 +217,14 @@
 
 (defn- rw-everywhere [ps eq-id]
   (let [eq-fvar (e/fvar eq-id)
-        ps (or (try (basic/rewrite ps eq-fvar false) (catch Throwable _ nil)) ps)
+        ps (or (non-budget-nil #(basic/rewrite ps eq-fvar false)) ps)
         g (tp/current-goal ps)]
     (if-not g
       ps
       (reduce (fn [ps hid]
                 (if (= hid eq-id)
                   ps
-                  (or (try (basic/rewrite ps eq-fvar false hid) (catch Throwable _ nil)) ps)))
+                  (or (non-budget-nil #(basic/rewrite ps eq-fvar false hid)) ps)))
               ps (vec (keys (:lctx g)))))))
 
 (defn- peel-witness [lhs rhs]
@@ -274,11 +282,10 @@
     (some (fn [[fid d]]
             (when (exists-app? (:type d))
               (let [before (set (keys (:lctx g)))]
-                (try
-                  (let [ps2 (basic/rcases-term ps (e/fvar fid) [(symbol (str "_dr_" fid)) (symbol (str "_dh_" fid))])
+                (non-budget-nil
+                 #(let [ps2 (basic/rcases-term ps (e/fvar fid) [(symbol (str "_dr_" fid)) (symbol (str "_dh_" fid))])
                         eq-id (first-new-eq-id (:lctx (tp/current-goal ps2)) before)]
-                    (if eq-id (rw-everywhere ps2 eq-id) ps2))
-                  (catch Throwable _ nil)))))
+                    (if eq-id (rw-everywhere ps2 eq-id) ps2))))))
           (:lctx g))))
 
 (defn- unfold-arg-encs-and-rw [ps3 arg-encs h-nm]
@@ -301,16 +308,15 @@
                 ex-pf (apply e/app* (e/const' (nm thm) []) args)
                 idx (count before)
                 h-nm (symbol (str "_hr" idx))]
-            (try
-              (let [ps2 (basic/rcases-term ps ex-pf [(symbol (str "_r" idx)) h-nm])
+            (non-budget-nil
+             #(let [ps2 (basic/rcases-term ps ex-pf [(symbol (str "_r" idx)) h-nm])
                     eq-id (first-new-eq-id (:lctx (tp/current-goal ps2)) before)]
                 (if-not eq-id
                   ps2
                   (let [ps3 (rw-everywhere ps2 eq-id)]
                     (if (= (:goals ps3) (:goals ps2))
                       (unfold-arg-encs-and-rw ps3 arg-encs h-nm)
-                      ps3))))
-              (catch Throwable _ nil)))))))
+                      ps3))))))))))
 
 (defn- destr-ret-tactic [ps _]
   (loop [ps ps steps 0]
@@ -361,7 +367,7 @@
 
 ;; ── Tactic 4: close `∃ r, lhs = rhs[r]` by witness peeling ──────────────────────────────
 
-(defn- build-exists-proof [ps g type pred body witness]
+(defn- build-exists-proof [ps g {:keys [type pred body witness]}]
   (let [u (e/sort-level (#'basic/whnf-in-goal ps (:lctx g)
                                               (#'basic/infer-in-goal ps (:lctx g) type)))
         [eq-head eq-args] (e/get-app-fn-args body)
@@ -379,8 +385,7 @@
         witness (when lhs (or (peel-witness lhs rhs) (peel-witness rhs lhs)))]
     (if-not witness
       ps
-      (or (try (basic/exact ps (build-exists-proof ps g (:type ex) pred body witness))
-               (catch Throwable _ nil))
+      (or (non-budget-nil #(basic/exact ps (build-exists-proof ps g {:type (:type ex) :pred pred :body body :witness witness})))
           ps))))
 
 ;; ── Tactic 5: close unfolded `CljM.eqF fuel 0 a a` via `<D>.eqF_refl` ───────────────────
@@ -457,8 +462,7 @@
             prop (e/app* (e/const' (nm "LT.lt") [lvl/zero]) (e/const' (nm "Nat") [])
                          (e/const' (nm "instLTNat") []) sz fuel)]
         (when-let [pf (prove-nat-bound (:env ps) g prop)]
-          (try (basic/rewrite ps (e/app* (e/const' (nm eqf-thm) []) expr fuel pf) false)
-               (catch Throwable _ nil)))))))
+          (non-budget-nil #(basic/rewrite ps (e/app* (e/const' (nm eqf-thm) []) expr fuel pf) false)))))))
 
 (defn- close-eqf-refl-tactic [ps _]
   (loop [ps ps steps 0]
