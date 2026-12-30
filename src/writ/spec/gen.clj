@@ -7,15 +7,12 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.rose-tree :as rose]
             [writ.spec.surface :refer [fail!]]
-            [writ.spec.prop :refer [conforms? ctor-info data-decl opt-type? plain refinement]]))
+            [writ.spec.prop :refer [conforms? ctor-info data-decl opt-type? plain refinement]]
+            [writ.type-rep :as type-rep]))
 
 ;; --- generators ---------------------------------------------------------------
 ;; Values come from test.check generators built from the spec's types, so a
 ;; failure shrinks through test.check's rose trees and a seed replays it.
-
-(defn- mentions? [t nm]
-  (boolean (some #{nm} (tree-seq #(or (seq? %) (map? %)) #(if (map? %) (vals %) (seq %))
-                                 (if (or (seq? t) (map? t)) t (list t))))))
 
 (declare type->gen)
 
@@ -47,7 +44,7 @@
   [d args nm tenv]
   (let [ctors (sort-by str (keys (:ctors d)))
         fields (fn [c] (:fields (ctor-info d args c)))
-        base (remove (fn [c] (some #(mentions? % nm) (fields c))) ctors)
+        base (remove (fn [c] (some #(type-rep/mentions? % nm) (fields c))) ctors)
         ctor-gen (fn [c size]
                    (let [k (keyword (name c))
                          fs (fields c)]
@@ -57,24 +54,15 @@
                                  (apply gen/tuple
                                         (map #(gen/resize (quot size 2)
                                                           (type->gen % (cond-> tenv
-                                                                         (and (mentions? % nm) (collection-type? % tenv))
+                                                                         (and (type-rep/mentions? % nm) (collection-type? % tenv))
                                                                          (assoc :writ.spec/nested true))))
                                              fs))))))]
     (gen/sized (fn [size]
                  (let [pick (if (and (<= size 1) (seq base)) base ctors)]
                    (gen/one-of (mapv #(ctor-gen % size) pick)))))))
 
-(def ^:private any-string
-  "Mostly words, but now and then printable ASCII with tabs and newlines,
-  so code that trims, splits or escapes meets what it is there for, and
-  now and then one of a few short strings, so two strings generated apart
-  are sometimes the same, as two small integers often are: an email
-  already taken, a name looked up."
-  (gen/frequency [[3 gen/string-alphanumeric]
-                  [1 (gen/elements ["" "a" "b" "ab"])]
-                  [1 (gen/fmap #(apply str %)
-                               (gen/vector (gen/frequency [[8 gen/char-ascii]
-                                                           [1 (gen/elements [\tab \newline])]])))]]))
+(def ->Drawn type-rep/->Drawn)
+(def map->Drawn type-rep/map->Drawn)
 
 (deftype GenFn [seed results calls]
   clojure.lang.IFn
@@ -109,53 +97,6 @@
   [g]
   (gen/fmap (fn [seed] (GenFn. seed g (atom {}))) (gen/choose 0 1000000)))
 
-(def ^:private finite-double
-  (gen/double* {:NaN? false :infinite? false}))
-
-(defrecord Drawn [a b])
-
-(def ^:private edge-values
-  "The values code most often gets wrong: nothing, the empty ones, zero
-  and the infinities."
-  (gen/elements [nil false true 0 "" [] {} #{} () :k 0.0 ##Inf ##-Inf]))
-
-(def ^:private scalar-values
-  (gen/one-of [gen/small-integer gen/large-integer finite-double any-string gen/keyword
-               gen/keyword-ns gen/symbol gen/char gen/boolean]))
-
-(defn- any-value*
-  [nan?]
-  (let [leaf (gen/frequency (cond-> [[3 edge-values] [4 scalar-values]]
-                              nan? (conj [2 (gen/return ##NaN)])))
-        colls (fn [inner]
-                (gen/one-of [(gen/vector inner 0 3)
-                             (gen/fmap #(apply list %) (gen/vector inner 0 3))
-                             (gen/set inner {:max-elements 3})
-                             (gen/map (gen/one-of [gen/keyword gen/small-integer any-string]) inner {:max-elements 3})
-                             (gen/fmap (fn [[a b]] (->Drawn a b)) (gen/tuple inner inner))]))]
-    (gen/frequency (cond-> [[3 edge-values]
-                            [3 scalar-values]
-                            [2 (gen/scale #(min % 4) (gen/recursive-gen colls leaf))]]
-                     ;; a NaN alone, often: it is unequal to itself, so a map that
-                     ;; holds one is unequal to a copy of itself
-                     nan? (conj [4 (gen/return ##NaN)])))))
-
-(def ^:private any-values (memoize any-value*))
-
-(defn- any-value
-  "Any value at all, for the keys an open record does not name (the
-  kernel reads them as any CljM.V): the edges, nil, the empty collections, the
-  infinities, now and then a NaN when nan? (Clojure's = says a NaN is not
-  itself), and scalars of every kind, small nested vectors, lists, sets,
-  maps and records of them: the values of Any (Any! when nan?).  No fns:
-  a value of Any is data.  The kernel's CljM.V has no fn, so its codec
-  could not take a value that held one (clj-model-values-test), and the
-  prover reads a value of Any as no fn (fn? is false of it).  A fn's
-  equality is its identity, which a value's encoding cannot carry, and a
-  call of one is code no law sees.  Shrinks toward the edges."
-  [nan?]
-  (any-values (boolean nan?)))
-
 (defn- domain-size
   "How many values type t has, when it is a handful: a Bool, a refinement
   of an integer over a finite range, an enumeration.  nil for a type with
@@ -163,8 +104,7 @@
   [t tenv]
   (let [t (plain t)]
     (cond
-      (= 'Bool t) 2
-      (= 'Unit t) 1
+      (type-rep/domain-size t) (type-rep/domain-size t)
       (refinement t tenv) (let [r (refinement t tenv)]
                             (or (some-> (:window r) count)
                                 (when-not (:window r) (domain-size (:base r) tenv))))
@@ -188,7 +128,7 @@
   "Is t a collection whose length its generator chooses from the size?"
   [t tenv]
   (let [t (plain t)]
-    (or (and (seq? t) (contains? '#{List Vec Set Map} (first t)))
+    (or (and (seq? t) (type-rep/collection-head? (first t)))
         (and (kind/index-type? t) (not (data-decl t tenv))))))
 
 (defn- element-gen
@@ -301,25 +241,10 @@
 (defn- named-type-gen
   "The generator of a type named by symbol t: a built-in, or a data type."
   [t tenv]
-  (case t
-    Nat gen/nat
-    Int gen/small-integer
-    Bool gen/boolean
-    Char gen/char-alpha
-    String any-string
-    Keyword gen/keyword
-    Symbol gen/symbol
-    (Float Double) finite-double
-    ;; a ! type's values take in NaN, alone and inside a vector
-    (Float! Double!) (gen/frequency [[8 finite-double] [2 (gen/return ##NaN)] [1 (gen/elements [##Inf ##-Inf])]])
-    Unit (gen/return nil)
-    ;; any data value, at any depth; Any's with no NaN in it.  The kernel's codec of Any is
-    ;; any CljM.V, which takes in every one (writ.lean.clj-model.laws, clj-model-values-test)
-    Any (any-value false)
-    Any! (any-value true)
-    (if-let [[d args] (data-decl t tenv)]
-      (data-gen d args t tenv)
-      (fail! "cannot generate values of type `" t "`: declare it with `data`"))))
+  (or (type-rep/base-gen t)
+      (if-let [[d args] (data-decl t tenv)]
+        (data-gen d args t tenv)
+        (fail! "cannot generate values of type `" t "`: declare it with `data`"))))
 
 (def ^:dynamic *other-keys*
   "Whether a record drawn now and then holds a key it does not name, as
@@ -340,7 +265,7 @@
   a string or an integer.  Shrinks toward `other-key`."
   (gen/frequency [[3 (gen/return other-key)]
                   [2 gen/keyword]
-                  [1 any-string]
+                  [1 type-rep/any-string]
                   [1 gen/small-integer]]))
 
 (def ^:private other-key-draw
@@ -348,7 +273,7 @@
   two of them, each value any value at all (any-value, NaN among them,
   often).  Shrinks toward none, and toward one entry under `other-key`."
   (gen/frequency [[1 (gen/return nil)]
-                  [3 (gen/vector (gen/tuple other-key-name (any-value true)) 1 2)]]))
+                  [3 (gen/vector (gen/tuple other-key-name (type-rep/any-value true)) 1 2)]]))
 
 (def ^:private other-key-draws
   "The draws of a value's records, one per record met (other-keys): none
@@ -369,7 +294,7 @@
   Shrinks toward the first."
   [seed]
   (into [[[other-key 0]] [[other-key ##NaN]]]
-        (gen/generate (gen/vector (gen/vector (gen/tuple other-key-name (any-value true)) 1 2) 3) 30 seed)))
+        (gen/generate (gen/vector (gen/vector (gen/tuple other-key-name (type-rep/any-value true)) 1 2) 3) 30 seed)))
 
 (defn- pool-other-key-draws
   "The draws when `*other-keys*` is a pool: one of its entries in about
@@ -540,9 +465,13 @@
         key-gen (fn [k]
                   (let [kt (get t k)]
                     (if (opt-type? kt)
-                      (gen/frequency [[1 (gen/return :writ.spec/absent)]
-                                      [1 (gen/return nil)]
-                                      [3 (type->gen (second kt) tenv)]])
+                      (gen/frequency
+                        (mapv (fn [[rep w]]
+                                [w (case rep
+                                     :absent (gen/return :writ.spec/absent)
+                                     :nil (gen/return nil)
+                                     :some (type->gen (second kt) tenv))])
+                              (type-rep/record-opt-rep-weights)))
                       (let [g (type->gen kt tenv)
                             fs (get-in tenv [:writ.spec/seeds :writ.spec/fields k])
                             ss (get-in tenv [:writ.spec/seeds :writ.spec/strings k])]
@@ -577,10 +506,14 @@
   (let [g (element-gen et tenv)
         v (capped-vector g tenv nil)
         l (if (:writ.spec/nested tenv) (gen/fmap #(apply list %) v) (gen/list g))]
-    (gen/frequency [[3 l]
-                    [3 v]
-                    [2 (gen/fmap #(map identity %) l)]
-                    [1 (gen/return nil)]])))
+    (gen/frequency
+      (mapv (fn [[rep w]]
+              [w (case rep
+                   :list l
+                   :vector v
+                   :seq (gen/fmap #(map identity %) l)
+                   :nil (gen/return nil))])
+            (type-rep/rep-weights 'List)))))
 
 (defn- map-gen
   "A (Map K V): keys first, when they have few values, so a map over
@@ -598,7 +531,12 @@
   (let [[h & as] t
         el #(type->gen (nth as %) tenv)]
     (case h
-      Opt (gen/frequency [[1 (gen/return nil)] [3 (el 0)]])
+      Opt (gen/frequency
+            (mapv (fn [[rep w]]
+                    [w (case rep
+                         :nil (gen/return nil)
+                         :some (el 0))])
+                  (type-rep/rep-weights 'Opt)))
       Or (gen/one-of (mapv #(type->gen % tenv) as))
       List (list-gen (nth as 0) tenv)
       Vec (capped-vector (element-gen (nth as 0) tenv) tenv nil)

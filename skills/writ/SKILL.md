@@ -1715,7 +1715,9 @@ with a `:reason` (`:unsupported-type`, `:unsupported-form`, `:throws`,
 law by default, `{:kernel {:budget-ms n}}`). It changes no `:status`, so a
 tested law the kernel checks does not meet `{:require :proved}`; the one
 exception is a fn's totality law `f:total`, which then meets `{:require
-:total}`. The model reads private fns and defs, each arity of a
+:total}`. `{:require :kernel}` on a spec or a law asks for the kernel's check
+itself and runs the kernel without `{:kernel true}`; an `exists` law can't
+meet it. The model reads private fns and defs, each arity of a
 multi-arity fn, closed multimethods, defrecords (a record is never `=` to
 a map), defs of constant data, tagged-vector reads (`(nth r 1)`, `(first
 r)`, `[o v]`) and recursive fns called on literals, and refuses a fn
@@ -1815,8 +1817,9 @@ law runs until it is fixed. After that, each law has a `:status`:
   report.
 - `:failed`: see the message.
 
-Each law also has `:evidence`, `:proof` (proved, evaluated, witnessed) or
-`:test`, and the report's `:proof` counts them:
+Each law also has `:evidence`, a set of `:writ-proof` (proved, evaluated,
+witnessed), `:test` and `:kernel` (checked by writ's kernel as written), and
+the report's `:proof` counts them:
 `{:require :tested :proved 6 :general 4 :tested 1 :laws 7}`. `:general`
 is how many of the proved laws are `forall` laws, true for every input;
 the rest hold on particular values (a closed law, an `exists` witness), and

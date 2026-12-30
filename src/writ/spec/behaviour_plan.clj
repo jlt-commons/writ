@@ -7,6 +7,7 @@
   loops and how each is shown to stop; and the static errors.  Nothing
   is run."
   (:require [clojure.string :as str]
+            [writ.evidence :as evidence]
             [writ.spec.behaviour-chain :as chain]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-reading :as breading]
@@ -125,9 +126,9 @@
         outs (sort-by str (keys edges))]
     (cond
       (get items nm) (str (step-law-about (get items nm))
-                          (when (and (:guard-law l) (not= :when-clause (:kind (get items nm))))
+                          (when (and (evidence/guard-law? l) (not= :when-clause (:kind (get items nm))))
                             ", against its interface alone"))
-      (:guard-law l)
+      (evidence/guard-law? l)
       (str "on :" (second (re-find #"^:(.*):ensures$" suffix)) ", ensures "
            (pred-shown (:pred (some #(when (= :ensures (:kind %)) %) (vals items))))
            ", against its interface alone")
@@ -307,7 +308,7 @@
          (when nested?
            (str "\n      its interface, :in and :out, is checked by " (first (bgraph/spec-of step))
                 ", and what this spec says of what it hands on rests on that check: it holds only as that check does"))
-         (when (and reach (seq laws) (or (not nested?) (some (complement :guard-law) laws))) (str "\n      " (reach-shown e depth i step reach)))
+         (when (and reach (seq laws) (or (not nested?) (some (complement evidence/guard-law?) laws))) (str "\n      " (reach-shown e depth i step reach)))
          (apply str (for [l laws]
                       (str "\n        " (format (str "%-" w "s") (str (:name l))) (law-about gname routing st l))))
          (apply str (for [n notes] (str "\n      " n))))))

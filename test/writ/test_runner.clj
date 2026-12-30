@@ -86,7 +86,7 @@
     "writ.behaviour-step-laws-test" 60, "writ.step-callers-test" 60, "writ.starved-test:2/4" 60,
     "writ.trusted-base-test" 90, "writ.starved-test:1/4" 60, "writ.speed-test" 50,
     "writ.draws-test" 50, "writ.prove-kind-test" 50, "writ.graph-test:1/2" 40,
-    "writ.evidence-test" 40, "writ.flow-test" 40, "writ.quint-fixtures-test" 40,
+    "writ.evidence-test" 40, "writ.evidence-model-test" 40, "writ.flow-test" 40, "writ.quint-fixtures-test" 40,
     "writ.assume-test" 40, "writ.behaviour-vars-test" 30, "writ.total-test" 30,
     "writ.arities-test" 30, "writ.step-map-test" 30, "writ.domain-test" 30, "writ.rejects-test" 30,
     "writ.witness-draws-test" 30, "writ.ensures-test" 30, "writ.prove-test:0/3" 30,
@@ -106,7 +106,7 @@
     "writ.spec-of-test" 10, "writ.vet-test" 10, "writ.elicit-test" 10, "writ.gaps-test" 10,
     "writ.symbolic-finite-test" 10, "writ.prove-action-laws-test" 10, "writ.suite-test" 10,
     "writ.prove-ranges-test" 10, "writ.law-budget-test" 10, "writ.prove-finite-sets-test" 10,
-    "writ.book-test" 10, "writ.check-test" 10, "writ.nondet-test" 10, "writ.trace-test" 10,
+    "writ.book-test" 10, "writ.source-test" 10, "writ.type-rep-test" 10, "writ.check-test" 10, "writ.nondet-test" 10, "writ.trace-test" 10,
     "writ.state-search-test" 10, "writ.pattern-test" 10, "writ.migrate-behaviour-test" 10,
     "writ.quint-itf-conformance-test" 10, "writ.lower-test" 10, "writ.test-runner-test" 10, "writ.writ-version-test" 20,
     "writ.lean.kernel-cache-test" 400})

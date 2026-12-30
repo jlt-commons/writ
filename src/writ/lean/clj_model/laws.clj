@@ -131,13 +131,16 @@
             [writ.lean.clj-model.hints :as hints]
             [writ.lean.clj-model.lemmas :as lem]
             [writ.lean.clj-model.proof :as proof]
-            [writ.lean.clj-model.sources :as src]
+            [writ.lean.clj-model.sources :as sources]
             [writ.lean.clj-model.split :as split]
             [writ.lean.clj-model.state :as st]
             [writ.lean.clj-model.translate :as tr]
+            [writ.arity :as arity]
+            [writ.evidence :as evidence]
             [writ.kind :as kind]
             [writ.lower :as lower]
-            [writ.spec.prop :refer [head?]]))
+            [writ.spec.prop :refer [ctor-info data-decl head? plain refinement]]
+            [writ.type-rep :as type-rep]))
 
 (def allowed-axioms
   "The axioms a kernel-checked law may rest on: Lean's standard three."
@@ -148,28 +151,11 @@
 
 ;; ── Sources (writ.lean.clj-model.sources) ──────────────────────────────────────────────
 
-(def find-source src/find-source)
-(def find-constant src/find-constant)
-(def forget-sources! src/forget-sources!)
+(def find-source sources/find-source)
+(def find-constant sources/find-constant)
+(def forget-sources! sources/forget-sources!)
 
 ;; ── Types to cases ──────────────────────────────────────────────────────────────────────
-
-(defn- plain [t]
-  (cond (symbol? t) (symbol (name t))
-        (seq? t) (apply list (map plain t))
-        (map? t) (update-vals t plain)
-        :else t))
-
-(def ^:private scalar
-  "writ type → [kernel type codec]."
-  {'Nat ['Nat {:enc "CljM.encNat" :dec "CljM.decNat" :default 0}]
-   'Int ['Int {:enc "CljM.encInt" :dec "CljM.decInt" :default 0}]
-   'Bool ['Bool {:enc "CljM.encBool" :dec "CljM.decBool" :default false}]
-   'String ['String {:enc "CljM.encString" :dec "CljM.decString" :default ""}]
-   'Keyword ['String b/keyword-codec]
-   'Symbol ['String b/symbol-codec]})
-
-(def ^:private list-elements '#{Nat Int Bool String})
 
 (def ^:private max-cases 32)
 
@@ -184,9 +170,6 @@
                     :hyps (vec (mapcat :hyps cs))
                     :form (f (mapv :form cs))})
           combos)))
-
-(defn- refinement-of [t tenv]
-  (when (symbol? t) (get-in tenv [:writ.spec/refines (symbol (name t))])))
 
 (def ^:dynamic *spec-ns*
   "The namespace the law is translated in (check-law binds it)."
@@ -242,9 +225,9 @@
   "The keys of the optional fields of record type t (through refinements)."
   [t tenv]
   (let [t (loop [t (if (symbol? t) (plain t) t)]
-            (if-let [r (refinement-of t tenv)] (recur (plain (:base r))) t))]
+            (if-let [r (refinement t tenv)] (recur (plain (:base r))) t))]
     (when (map? t)
-      (set (for [[k ft] t :let [ft (plain ft)] :when (and (seq? ft) (= 'Opt (first ft)))] k)))))
+      (set (for [[k ft] t :let [ft (plain ft)] :when (kind/opt-type? ft)] k)))))
 
 (defn- pinned-keys
   "The record keys refinement r's predicate pins, which writ.spec.fit's fitting assocs into
@@ -268,39 +251,15 @@
    (writ.spec.fit's fitting assocs it) may have that field last, out of its key order."
   [r tenv]
   (let [base (plain (:base r))]
-    (when (and (:build r) (not ('#{Nat Int Bool String Keyword Symbol} base)))
+    (when (and (:build r) (not (type-rep/fn-scalar? base)))
       (unsupported! :unsupported-type (str "a refinement built by " (:build r) " (its values are what the fn makes)")))
     (when (some (opt-fields base tenv) (pinned-keys r tenv))
       (unsupported! :unsupported-type "a refinement that sets an optional field of a record (assoc puts it out of key order)"))))
-
-(defn- data-of [t tenv]
-  (let [h (if (seq? t) (first t) t)
-        d (get tenv h)]
-    (when (and d (map? d) (:ctors d) (not (:tvar d)))
-      [d (if (seq? t) (vec (rest t)) [])])))
-
-(defn- mentions? [t nm]
-  (boolean (some #{nm} (tree-seq #(or (seq? %) (map? %) (vector? %)) #(if (map? %) (vals %) (seq %))
-                                 (if (or (seq? t) (map? t) (vector? t)) t (list t))))))
-
-(defn- subst [t m]
-  (cond (symbol? t) (get m t t)
-        (seq? t) (apply list (map #(subst % m) t))
-        :else t))
 
 (declare cases)
 
 (defn- fresh [counter base]
   (symbol (str (str/replace (str base) #"[^A-Za-z0-9]" "_") "_" (swap! counter inc))))
-
-(def ^:private eq-forms
-  "Kernel equality of a scalar's kernel type, for the keys of a map and the elements of a set."
-  (into {} (for [t '[Nat Int Bool String]]
-             [t (list 'fn ['a :- t] (list 'fn ['b :- t] '(== a b)))])))
-
-(defn- scalar-desc [t]
-  (when-let [[kty codec] (get scalar t)]
-    [:scalar kty (:enc codec) (eq-forms kty)]))
 
 (declare value-desc keyed)
 
@@ -324,7 +283,7 @@
   (when-not closed? (opened!))
   (let [ks (record-keys! t)]
     (cond-> [:record (mapv (fn [k] (let [ft (plain (get t k))
-                                         opt? (and (seq? ft) (= 'Opt (first ft)))]
+                                         opt? (kind/opt-type? ft)]
                                      [k (value-desc (if opt? (second ft) ft) tenv self) opt?]))
                            ks)]
       closed? (conj :closed))))
@@ -336,44 +295,30 @@
   (let [[_ k r] t
         closed? (atom false)
         base (loop [r (if (symbol? r) (plain r) r)]
-               (if-let [ref (refinement-of r tenv)]
+               (if-let [ref (refinement r tenv)]
                  (if-let [c (closed-record ref tenv)]
                    (do (reset! closed? true) (:base c))
                    (do (refinement-drawn! ref tenv) (recur (plain (:base ref)))))
                  r))]
-    (when-not (and (map? base) (contains? base k) (not (and (seq? (get base k)) (= 'Opt (plain (first (get base k)))))))
+    (when-not (and (map? base) (contains? base k) (not (kind/opt-type? (get base k))))
       (unsupported! :unsupported-type (str "an index of " (pr-str r) " (an index of a record keyed by a field it always has)")))
     (let [[_ fields :as rd] (record-desc base tenv self @closed?)
           i (first (keep-indexed (fn [i [fk]] (when (= fk k) i)) fields))]
       [:index i rd (keyed (second (nth fields i)) t)])))
 
 (defn- data-desc [t tenv]
-  (let [[d args] (data-of t tenv)
+  (let [[d args] (data-decl t tenv)
         h (if (seq? t) (first t) t)
         ctors (sort-by str (keys (:ctors d)))
-        fields (fn [c] (mapv #(subst % (zipmap (:params d) args)) (:fields (get (:ctors d) c))))
+        fields (fn [c] (:fields (ctor-info d args c)))
         self t]
     [:data (str h) (vec (for [c ctors]
                           [(name c) (mapv (fn [ft] (cond (= ft self) [:self]
-                                                         (mentions? ft h)
+                                                         (type-rep/mentions? ft h)
                                                          (unsupported! :unsupported-type
                                                                        (str "the data type " h " (recursive other than in a field of its own type)"))
                                                          :else (value-desc ft tenv self)))
                                           (fields c))]))]))
-
-;; writ's Any and Any!: any data value, nil, a boolean, a number, a character, a string, a
-;; keyword or a symbol, or a vector, list, seq, set, map or record of them at any depth
-;; (writ.spec.gen, any-value), an Any one with no NaN in it. Their codec is the model's whole
-;; universe, any `CljM.V` (`CljM.encAny` of `CljM.AnyV`, a V in a type of its own), which
-;; takes in every such value, and
-;; values no Clojure value is besides (an ill-formed chain, `vrep`), over which a law must
-;; hold too: a stronger claim. Any's too takes in a NaN, which writ draws only of Any!, so a
-;; law over Any false only at a NaN is not checked: the model's `=` makes no claim of a set
-;; holding a double, so `(= x x)` could not be the hypothesis that x holds none. No fn:
-;; CljM.V has none, and writ draws none of Any.
-(def ^:private any-desc
-  (let [v [:scalar 'CljM.AnyV "CljM.encAny" nil]]
-    {'Any v 'Any! v}))
 
 (defn- keyed
   "Key descriptor d of type t (a set's elements, a map's or an index's keys): a scalar with a
@@ -398,18 +343,6 @@
   (cond (kind/literal-type? t) [t]
         (and (seq? t) (= 'Or (first t)) (next t) (every? kind/literal-type? (rest t))) (vec (distinct (rest t)))))
 
-(defn- coll-desc
-  "value-desc of t, a type whose head is a collection's (Opt, Tuple, List, Vec, Set, Map, Index)."
-  [head t tenv self]
-  (case head
-    Opt [:opt (value-desc (second t) tenv self)]
-    Tuple (into [:tuple] (map #(value-desc % tenv self) (rest t)))
-    List [:list (value-desc (second t) tenv self)]
-    Vec [:vec (value-desc (second t) tenv self)]
-    Set [:set (keyed (value-desc (second t) tenv self) t)]
-    Map [:map (keyed (value-desc (nth t 1) tenv self) t) (value-desc (nth t 2) tenv self)]
-    Index (index-desc t tenv self)))
-
 (defn value-desc
   "The value descriptor (writ.lean.clj-model.boundary/value-codec) of writ type `t`: one
    kernel type whose encodings take in every value of t writ draws, in each representation.
@@ -417,42 +350,29 @@
    choice of literals is an inductive of its literals ([:lits ls]), its encodings exactly them."
   [t tenv & [self]]
   (let [t (if (symbol? t) (plain t) t)
-        head (when (seq? t) (plain (first t)))]
+        head (when (seq? t) (plain (first t)))
+        ref (refinement t tenv)
+        ce (when head (type-rep/compound-entry head))]
     (cond
-      (and (not (refinement-of t tenv)) (literal-choice t)) [:lits (literal-choice t)]
-      (refinement-of t tenv) (if-let [c (closed-record (refinement-of t tenv) tenv)]
-                               (record-desc (:base c) tenv self true)
-                               (do (refinement-drawn! (refinement-of t tenv) tenv)
-                                   (value-desc (:base (refinement-of t tenv)) tenv self)))
-      (and (symbol? t) (scalar-desc t)) (scalar-desc t)
-      (any-desc t) (any-desc t)
-      ('#{Double Float Double! Float!} t) [:scalar 'Float "CljM.encFloat" nil]
-      ('#{Opt Tuple List Vec Set Map Index} head) (coll-desc head t tenv self)
+      (and (not ref) (literal-choice t)) [:lits (literal-choice t)]
+      ref (if-let [c (closed-record ref tenv)]
+            (record-desc (:base c) tenv self true)
+            (do (refinement-drawn! ref tenv)
+                (value-desc (:base ref) tenv self)))
+      (and (symbol? t) (type-rep/scalar-value-desc t)) (type-rep/scalar-value-desc t)
+      (:value-desc ce) ((:value-desc ce) #(value-desc % tenv self) keyed #(index-desc % tenv self) t)
       (map? t) (record-desc t tenv self)
-      (data-of t tenv) (data-desc t tenv)
-      (= '-> head) (unsupported! :out-of-scope "a forall over fns")
+      (data-decl t tenv) (data-desc t tenv)
+      (:value-desc-error ce) (apply unsupported! (:value-desc-error ce))
       :else (unsupported! :unsupported-type (str "the type " (pr-str t))))))
 
 (declare conform-form)
-
-(defn- conform-every
-  "`(every? (fn [e] c) coll)` with c conform-form of type `et` over a fresh e, or nil."
-  [et coll tenv]
-  (let [e (gensym "e")]
-    (when-let [c (conform-form et e tenv)]
-      (list 'clojure.core/every? (list 'fn [e] c) coll))))
-
-(defn- conform-map [t x tenv]
-  (let [ck (conform-every (nth t 1) (list 'clojure.core/keys x) tenv)
-        cv (conform-every (nth t 2) (list 'clojure.core/vals x) tenv)]
-    (when (or ck cv)
-      (list 'clojure.core/and (or ck true) (or cv true)))))
 
 (defn- conform-record [t x tenv]
   (let [cs (keep (fn [[k ft]]
                    (let [ft (plain ft)
                          fx (list 'clojure.core/get x k)]
-                     (if (and (seq? ft) (= 'Opt (first ft)))
+                     (if (kind/opt-type? ft)
                        (when-let [c (conform-form (second ft) fx tenv)]
                          (list 'clojure.core/or (list 'clojure.core/nil? fx) c))
                        (conform-form ft fx tenv))))
@@ -460,18 +380,18 @@
     (when (seq cs) (cons 'clojure.core/and cs))))
 
 (defn- conform-data [t x tenv]
-  (let [[d args] (data-of t tenv)
+  (let [[d args] (data-decl t tenv)
         h (if (seq? t) (first t) t)
-        fields (fn [c] (mapv #(subst % (zipmap (:params d) args)) (:fields (get (:ctors d) c))))
+        fields (fn [c] (:fields (ctor-info d args c)))
         arms (for [c (sort-by str (keys (:ctors d)))
                    :let [cs (keep-indexed (fn [i ft]
-                                            (when-not (mentions? ft h)
+                                            (when-not (type-rep/mentions? ft h)
                                               (conform-form ft (list 'clojure.core/nth x (inc i)) tenv)))
                                           (fields c))]
                    :when (seq cs)]
                [(keyword (name c)) (cons 'clojure.core/and cs)])]
     (when (seq arms)
-      (when (some (fn [c] (some #(mentions? % h) (fields c))) (keys (:ctors d)))
+      (when (some (fn [c] (some #(type-rep/mentions? % h) (fields c))) (keys (:ctors d)))
         (unsupported! :unsupported-type (str "a refinement inside the recursive data type " h)))
       ;; a data value is one of its constructors: the others' fields hold no refinement
       (concat (list 'clojure.core/case (list 'clojure.core/first x)) (apply concat arms) [true]))))
@@ -488,17 +408,13 @@
    predicate, at every depth), or nil when t has none."
   [t x tenv]
   (let [t (if (symbol? t) (plain t) t)
-        head (when (seq? t) (plain (first t)))]
+        head (when (seq? t) (plain (first t)))
+        cf (when head (:conform-form (type-rep/compound-entry head)))]
     (cond
-      (refinement-of t tenv) (conform-refinement (refinement-of t tenv) x tenv)
-      (#{'List 'Vec 'Set} head) (conform-every (second t) x tenv)
-      (= 'Opt head) (when-let [c (conform-form (second t) x tenv)] (list 'clojure.core/or (list 'clojure.core/nil? x) c))
-      (= 'Map head) (conform-map t x tenv)
-      (= 'Index head) (conform-every (nth t 2) (list 'clojure.core/vals x) tenv)
-      (= 'Tuple head) (let [cs (keep-indexed (fn [i et] (conform-form et (list 'clojure.core/nth x i) tenv)) (rest t))]
-                        (when (seq cs) (cons 'clojure.core/and cs)))
+      (refinement t tenv) (conform-refinement (refinement t tenv) x tenv)
+      cf (cf #(conform-form %1 %2 tenv) t x)
       (map? t) (conform-record t x tenv)
-      (data-of t tenv) (conform-data t x tenv)
+      (data-decl t tenv) (conform-data t x tenv)
       :else nil)))
 
 (defn- param-codec
@@ -518,19 +434,19 @@
     {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))
 
 (defn- list-cases [elem counter reps tenv]
-  (let [pe (plain elem)
-        [kty] (get scalar pe)]
-    (if (and kty (list-elements pe))
-      (vec (for [rep reps]
-             (if (= :nil rep)
-               {:binders [] :hyps [] :form nil}
-               (let [p (fresh counter "xs")]
-                 {:binders [[p (list 'List kty) (b/list-rep-codec rep kty)]] :hyps [] :form p}))))
+  (let [pe (plain elem)]
+    (if (type-rep/list-element? pe)
+      (let [kty (type-rep/kernel-type-of pe)]
+        (vec (for [rep reps]
+               (if (= :nil rep)
+                 {:binders [] :hyps [] :form nil}
+                 (let [p (fresh counter "xs")]
+                   {:binders [[p (list 'List kty) (b/list-rep-codec rep kty)]] :hyps [] :form p})))))
       (let [d (value-desc elem tenv)]
         (vec (for [rep reps]
                (if (= :nil rep)
                  {:binders [] :hyps [] :form nil}
-                 (let [[ty codec] (param-codec [({:vector :vec :list :plist :seq :lseq} rep) d])
+                 (let [[ty codec] (param-codec [(type-rep/list-rep-tag rep) d])
                        p (fresh counter "xs")
                        h (conform-form (list 'List elem) p tenv)]
                    {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))))))))
@@ -563,11 +479,12 @@
 
 (defn- fn-cases [t counter]
   (let [ts (mapv plain (rest t))
-        _ (when (or (< (count ts) 2) (not-every? #(and (symbol? %) (scalar %)) ts))
+        _ (when (or (< (count ts) 2) (not-every? #(and (symbol? %) (type-rep/fn-scalar? %)) ts))
             (unsupported! :unsupported-type
                           (str "a fn of " (pr-str t) " (fns of Nat, Int, Bool, String, Keyword or Symbol"
                                " arguments to one of them)")))
-        [kts cs] [(mapv (comp first scalar) ts) (mapv (comp second scalar) ts)]
+        kts (mapv type-rep/kernel-type-of ts)
+        cs (mapv type-rep/codec-of ts)
         codec (b/fn-codec (pop kts) (pop cs) (peek kts) (peek cs))
         p (fresh counter "f")]
     [{:binders [[p (reduce (fn [acc k] (list '=> k acc)) (peek kts) (rseq (pop kts))) codec]]
@@ -613,10 +530,13 @@
   (let [ks (record-keys! t)
         field-cases (fn [counter]
                       (mapv (fn [k] (let [ft (get t k)]
-                                      (if (and (seq? ft) (= 'Opt (plain (first ft))))
-                                        (into [{:binders [] :hyps [] :form ::absent}
-                                               {:binders [] :hyps [] :form nil}]
-                                              (cases (second ft) tenv counter))
+                                      (if (kind/opt-type? ft)
+                                        (vec (mapcat (fn [rep]
+                                                       (case rep
+                                                         :absent [{:binders [] :hyps [] :form ::absent}]
+                                                         :nil [{:binders [] :hyps [] :form nil}]
+                                                         :some (cases (second ft) tenv counter)))
+                                                     (type-rep/record-opt-reps)))
                                         (cases ft tenv counter))))
                             ks))
         ;; counted on a counter of its own; a field the product cannot take leaves the codec's
@@ -630,11 +550,11 @@
                      (fn [vs] (apply array-map (mapcat (fn [k v] (when-not (= ::absent v) [k v])) ks vs))))))))
 
 (defn- data-cases [t tenv counter]
-  (let [[d args] (data-of t tenv)
+  (let [[d args] (data-decl t tenv)
         h (if (seq? t) (first t) t)
         ctors (sort-by str (keys (:ctors d)))
-        fields (fn [c] (mapv #(subst % (zipmap (:params d) args)) (:fields (get (:ctors d) c))))]
-    (if (some (fn [c] (some #(mentions? % h) (fields c))) ctors)
+        fields (fn [c] (:fields (ctor-info d args c)))]
+    (if (some (fn [c] (some #(type-rep/mentions? % h) (fields c))) ctors)
       [(value-case t tenv counter)]
       (vec (mapcat (fn [c] (product (mapv #(cases % tenv counter) (fields c))
                                     (fn [vs] (into [(keyword (name c))] vs))))
@@ -647,7 +567,8 @@
   [t tenv counter]
   (let [as (rest t)]
     (if (every? kind/literal-type? as)
-      (let [[kty codec] (scalar 'Bool)
+      (let [kty (type-rep/kernel-type-of 'Bool)
+            codec (type-rep/codec-of 'Bool)
             ps (vec (repeatedly (dec (count as)) #(fresh counter "c")))]
         [{:binders (mapv (fn [p] [p kty codec]) ps) :hyps []
           :form (reduce (fn [acc [p l]] (list 'if p l acc)) (last as) (reverse (map vector ps (butlast as))))}])
@@ -658,10 +579,10 @@
    aliases, no predicate of their own): Bool, a literal, or a choice of literals; else nil."
   [t tenv]
   (let [t (if (symbol? t) (plain t) t)
-        r (refinement-of t tenv)]
+        r (refinement t tenv)]
     (cond (and r (true? (refinement-pred r)) (not (:build r))) (finite-literals (:base r) tenv)
           r nil
-          (= 'Bool t) [true false]
+          (type-rep/finite-literals t) (type-rep/finite-literals t)
           (kind/literal-type? t) [t]
           (and (seq? t) (= 'Or (first t)) (next t) (every? kind/literal-type? (rest t))) (vec (distinct (rest t)))
           :else nil)))
@@ -672,7 +593,8 @@
    choice and no other value. The model claims no order of a set's elements, so building it
    in one order says nothing of any other."
   [ls counter]
-  (let [[kty codec] (scalar 'Bool)
+  (let [kty (type-rep/kernel-type-of 'Bool)
+        codec (type-rep/codec-of 'Bool)
         ps (vec (repeatedly (count ls) #(fresh counter "c")))
         ss (vec (repeatedly (count ls) #(fresh counter "s")))
         binds (vec (mapcat (fn [p s prev l] [s (list 'if p (list 'clojure.core/conj prev l) prev)])
@@ -711,31 +633,43 @@
       (literal-map-cases ls (nth t 2) tenv counter)
       [(value-case t tenv counter)])))
 
+(defn- base-cases [t {:keys [case-kind kernel-type codec] prefix :fresh} tenv counter]
+  (case case-kind
+    :scalar (let [p (fresh counter prefix)]
+              [{:binders [[p kernel-type codec]] :hyps [] :form p}])
+    :float  (let [p (fresh counter prefix)]
+              [{:binders [[p kernel-type (b/float-codec)]] :hyps [] :form p}])
+    :value  (value-cases t nil tenv counter)))
+
+(defn- compound-cases [t head {:keys [case-kind reps]} tenv counter]
+  (case case-kind
+    :choice    (choice-cases t tenv counter)
+    :fn        (fn-cases t counter)
+    :list-reps (list-cases (second t) counter reps tenv)
+    :value     (value-cases t head tenv counter)
+    :tuple     (product (mapv #(cases % tenv counter) (rest t)) vec)
+    :opt       (vec (mapcat (fn [rep]
+                              (case rep
+                                :nil [{:binders [] :hyps [] :form nil}]
+                                :some (cases (second t) tenv counter)))
+                            reps))))
+
 (defn cases
   "The cases of writ type `t`: [{:binders [[sym kernel-type codec] …] :hyps [form …] :form
    form}]. `tenv` is the spec's type environment (data types, :writ.spec/refines)."
   [t tenv counter]
   (let [t (if (symbol? t) (plain t) t)
-        head (when (seq? t) (first t))]
+        head (when (seq? t) (plain (first t)))
+        be (when (symbol? t) (type-rep/base-entry t))
+        ce (when head (type-rep/compound-entry head))]
     (cond
-      (refinement-of t tenv) (refinement-cases (refinement-of t tenv) tenv counter)
+      (refinement t tenv) (refinement-cases (refinement t tenv) tenv counter)
       ;; a literal is the one value it is
       (kind/literal-type? t) [{:binders [] :hyps [] :form t}]
-      (= 'Or head) (choice-cases t tenv counter)
-      (and (symbol? t) (scalar t))
-      (let [[kty codec] (scalar t) p (fresh counter (str/lower-case (str t)))]
-        [{:binders [[p kty codec]] :hyps [] :form p}])
-      (= '-> head) (fn-cases t counter)
-      (= 'Vec head) (list-cases (second t) counter [:vector] tenv)
-      (= 'List head) (list-cases (second t) counter [:vector :list :seq :nil] tenv)
-      ('#{Double Float Double! Float!} t)
-      (let [p (fresh counter "d")]
-        [{:binders [[p 'Float (b/float-codec)]] :hyps [] :form p}])
-      (or (any-desc t) (and head ('#{Set Map Index} (plain head)))) (value-cases t head tenv counter)
-      (= 'Tuple head) (product (mapv #(cases % tenv counter) (rest t)) vec)
-      (= 'Opt head) (into [{:binders [] :hyps [] :form nil}] (cases (second t) tenv counter))
+      (:case-kind be) (base-cases t be tenv counter)
+      (:case-kind ce) (compound-cases t head ce tenv counter)
       (map? t) (record-cases t tenv counter)
-      (data-of t tenv) (data-cases t tenv counter)
+      (data-decl t tenv) (data-cases t tenv counter)
       :else (unsupported! :unsupported-type (str "the type " (pr-str t))))))
 
 ;; ── The law as a function ───────────────────────────────────────────────────────────────
@@ -812,10 +746,9 @@
   (cond
     (and (seq? f) (= 'quote (first f))) f
     (seq? f) (let [[h & args] f
-                   [_ base n] (when (and (symbol? h) (namespace h)) (re-matches #"(.+)%(\d+)" (name h)))
-                   v? #(var? (try (resolve %) (catch Exception _ nil)))
-                   b (when base (symbol (namespace h) base))]
-               (if (and b (= (count args) (parse-long n)) (not (v? h)) (v? b))
+                   [b n] (when (and (symbol? h) (namespace h)) (arity/split-name h))
+                   v? #(var? (try (resolve %) (catch Exception _ nil)))]
+               (if (and b (= (count args) n) (not (v? h)) (v? b))
                  (apply list b (map arity-calls args))
                  (apply list (map arity-calls f))))
     (vector? f) (mapv arity-calls f)
@@ -1073,7 +1006,7 @@
             hints/*hints* (::hints opts)
             callees/*find-source* find-source
             callees/*find-constant* find-constant
-            callees/*source-override* (some-> (::guards opts) src/requires-override)
+            callees/*source-override* (some-> (::guards opts) sources/requires-override)
             a/*verbose* false]
     (attempt spec-ns law-name prop tenv over?)))
 
@@ -1196,11 +1129,6 @@
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────
 
-(defn- keeps-requires?
-  "Is result r a component's `f:keeps-requires` law?"
-  [r]
-  (boolean (and (:guard-law r) (not (:graph r)) (not (:step-of r)) (not (:termination r)))))
-
 (defn- components-of
   "The components spec `spec-ns` builds on (writ.spec.instrument/entry's
    :writ.spec/components), or nil when it is no spec."
@@ -1230,7 +1158,7 @@
    is not."
   [r guards]
   (cond (nil? (:prop r)) "a law with no proposition"
-        (and (keeps-requires? r) (empty? guards))
+        (and (evidence/keeps-requires? r) (empty? guards))
         (str "a component's :requires kept at each call: writ checks it by wrapping the"
              " component's fns to throw, and no component :requires was given to model that")))
 
@@ -1353,12 +1281,15 @@
   [spec-ns r tenv opts taken guards]
   (cond (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
                                       :detail (out-of-scope-kind r guards)}
-        ;; a model check's certificate law is decided by evaluation
-        (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
+        ;; a model check's certificate law (or a closed law under :require :kernel)
+        ;; is decided by evaluation
+        (not (or (taken (:status r))
+                 (and (= :evaluated (:status r))
+                      (or (evidence/certificate? r) (::attempt-evaluated opts)))))
         (skipped (:status r) taken)
         :else (check-law spec-ns (:law r) (:prop r) tenv
                          (cond-> (assoc opts ::hints (hints/trace-hints (:proof r)))
-                           (keeps-requires? r) (assoc ::guards guards)))))
+                           (evidence/keeps-requires? r) (assoc ::guards guards)))))
 
 (defn certificate-evidence
   "What the kernel evidence says of each certificate of cs (opts' ::certificates) the kernel
@@ -1381,16 +1312,16 @@
   (let [taken (attempt-set opts)
         guards (requires-guards (if (contains? opts :writ.spec/components)
                                   (:writ.spec/components opts)
-                                  (when (some keeps-requires? results) (components-of spec-ns))))
+                                  (when (some evidence/keeps-requires? results) (components-of spec-ns))))
         outcome #(law-outcome spec-ns % tenv opts taken guards)
         outcomes (binding [lem/*context* (lem/context-for spec-ns results (::anns opts))]
                    (let [ls (lem/outcomes outcome results)]
-                     (vec (map-indexed (fn [i r] (if (:lemma r) (get ls i) (outcome r))) results))))
+                     (vec (map-indexed (fn [i r] (if (evidence/lemma? r) (get ls i) (outcome r))) results))))
         ;; the laws checked, and the lemmas, whose theorems the export carries too for a replay
         ;; of the check to have the kernel check again (writ.spec.kernel-cache)
         entry (fn [i o] (let [r (nth results i)]
                           (when (= :checked (:kernel o))
-                            [(boolean (:lemma r)) (cond-> {:law (:law r) :theorems (:theorems o)} (:assumes o) (assoc :assumes (:assumes o)))])))
+                            [(evidence/lemma? r) (cond-> {:law (:law r) :theorems (:theorems o)} (:assumes o) (assoc :assumes (:assumes o)))])))
         {checked false lemmas true :or {checked [] lemmas []}} (update-vals (group-by first (keep-indexed entry outcomes)) #(mapv second %))
         ;; a model check's certificates, over the laws' theorems in this session
         by-law (into {} (map (fn [r o] [(:law r) o]) results outcomes))
@@ -1404,7 +1335,7 @@
     (cond-> {:results (mapv (fn [r o] (cond-> r o (assoc :kernel (kernel-entry o)))) results outcomes)
              :evidence (when (seq checked) (cond-> {:export export :laws (vec checked)}
                                              (seq cert-evidence) (assoc :certificates cert-evidence)))
-             :export export :lemmas lemmas :sources (src/read-namespaces)}
+             :export export :lemmas lemmas :sources (sources/read-namespaces)}
       (seq certs) (assoc :certificates certs))))
 
 (defn- shared-declaration?
@@ -1465,7 +1396,7 @@
    totality laws apart, as writ's proof count has them, under :total (:fns for :laws)."
   [results]
   ;; a lemma counts toward no law (writ.spec/lemma)
-  (let [{tot true rs false} (group-by #(boolean (:totality %)) (remove :lemma results))]
+  (let [{tot true rs false} (group-by evidence/totality? (remove evidence/lemma? results))]
     (cond-> (coverage* rs)
       (some :kernel tot) (assoc :total (let [c (coverage* tot)]
                                          (-> c (dissoc :laws) (assoc :fns (:laws c))))))))

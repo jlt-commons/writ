@@ -16,7 +16,8 @@
             [writ.spec.prop :refer [conforms? data-decl head? plain refinement]]
             [writ.spec.gen :refer [index-records type->gen]]
             [writ.spec.static :refer [core-name? ns-names]]
-            [writ.spec.plan :refer [tenv-of]]))
+            [writ.spec.plan :refer [tenv-of]]
+            [writ.source :as source]))
 
 (def ^:private int-window 2000)
 
@@ -700,6 +701,13 @@
     (into {} (for [[r q] refers :when (project-lib? (symbol (namespace q)))] [r q]))
     (assumed-names names assumed)))
 
+(defn- misplaced?
+  "Is the fn named nm of loaded namespace n defined elsewhere than forms' last top-level
+  definition of it (lines, writ.source/definition-lines), so that is not the code that runs?"
+  [n lines nm]
+  (when-let [v (some-> (find-ns n) (ns-resolve nm))]
+    (and (var? v) (= n (ns-name (:ns (meta v)))) (some? (source/misplaced v lines)))))
+
 (defn- ns-lib-pair
   "{:pair [n forms refers] :deps [lib ...]} for namespace n, deps the
   project namespaces it requires, or nil when n has no source with an ns
@@ -710,6 +718,11 @@
         ;; check reads it; source it cannot split is read as it is, and
         ;; its multi-arity fns stay outside
         ;; and a closed multimethod as the one fn it dispatches with
+        lines (source/definition-lines forms)
+        ;; a fn some other form defined is the code of that form, not of the defn read here
+        forms (remove #(and (seq? %) (contains? '#{defn defn- defmulti defmethod} (first %))
+                            (symbol? (second %)) (misplaced? n lines (second %)))
+                      forms)
         forms (try (arity/split-forms (multi/expand-forms forms) n) (catch Throwable _ forms))
         nsf (first (filter #(head? % "ns") forms))]
     (when nsf

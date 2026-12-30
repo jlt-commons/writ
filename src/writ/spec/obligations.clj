@@ -5,6 +5,7 @@
             [clojure.walk :as walk]
             [clojure.string :as str]
             [writ.book :as book]
+            [writ.evidence :as evidence]
             [writ.hash :as hash]
             [writ.solve :as solve]
             [writ.law :as lw]
@@ -57,7 +58,7 @@
               (not (has-term? f c)) (let [v (ev f)] (when (int? v) v))
               (and (seq? f) (symbol? (first f)))
               (let [[op & xs] f, ts (map t xs), all? (every? some? ts)]
-                (linear-term (name (first f)) ts all?))
+                (linear-term (name op) ts all?))
               :else nil))
           (p [f]
             (cond
@@ -310,8 +311,8 @@
      :hashes (cond-> {:spec (source-hash spec-ns) :target (source-hash (:target e))}
                (:ns (:writ.spec/proof e)) (assoc :proof (source-hash (:ns (:writ.spec/proof e)))))
      :laws (vec (for [{:keys [law status evidence because] :as res} (:laws r)]
-                  (cond-> {:law law :prop (get written law) :status status
-                           :require (or (:require res) level)}
+                  (cond-> {:law law :kind (evidence/law-kind res) :prop (get written law) :status status
+                           :require (evidence/required-level res level)}
                     evidence (assoc :evidence evidence)
                     because (assoc :because because)
                     true (assoc :assumptions-used (vec (:assumptions-used res))))))
@@ -337,18 +338,16 @@
   "The laws of record old that record new has dropped, restated, or holds
   to less, or with less evidence, than old did."
   [old now]
-  (let [rank {:total 2 :proved 2 :tested 1}
-        ev-rank {:proof 2 :test 1}]
-    (for [{:keys [law prop require evidence]} (:laws old)
-          :let [n (get now law)
-                what (cond
-                       (nil? n) :removed
-                       (not= prop (:prop n)) :restated
-                       (< (rank (:require n) 0) (rank require 0)) :require-lowered
-                       (< (ev-rank (:evidence n) 0) (ev-rank evidence 0)) :evidence-dropped)]
-          :when what]
-      (cond-> {:law law :what what}
-        (= :restated what) (assoc :was prop :now (:prop n))))))
+  (for [{:keys [law prop require evidence]} (:laws old)
+        :let [n (get now law)
+              what (cond
+                     (nil? n) :removed
+                     (not= prop (:prop n)) :restated
+                     (evidence/require-lowered? require (:require n)) :require-lowered
+                     (evidence/evidence-weakened? evidence (:evidence n)) :evidence-dropped)]
+        :when what]
+    (cond-> {:law law :what what}
+      (= :restated what) (assoc :was prop :now (:prop n)))))
 
 (defn assumptions-used-weakenings
   "The laws of record old that rest, in the later record, on assumptions

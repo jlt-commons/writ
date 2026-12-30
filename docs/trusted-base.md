@@ -2151,6 +2151,72 @@ fakes is never reused without them. A store (`writ.spec/store`, registered by
 `state`, `fakes`, `writ.spec` (`fake` keeps its fn form, `store`), `surface`
 and `report` (the shell law's kernel line) moved hashes for this.
 
+One source reader, variadic policy, and explicit source registry live in
+`writ.source` (writ-x9d.7, pinned). `writ.book/read-forms`,
+`writ.lean.clj-model.sources/find-source`, and
+`writ.lean.clj-model.boundary/model-source` now read through `writ.source`
+(with `find-source` and `model-source` routing through `writ.source/var-defn`
+so a var without resolvable `:file` metadata, such as a same-name REPL
+redefinition, is refused rather than modelled from its classpath file; one
+defined at another line than its last top-level definition in that file, by a
+`when` or `do` at the top level, after an `in-ns`, or by a file edited since it
+was loaded, is an `:error` naming both lines rather than modelled from code that
+does not run; a multimethod with a method another namespace replaced is refused;
+the prover does not unfold such a fn of a library either
+(`writ.spec.fit/lib-pairs`); a `defmodel` source stands only while the var holds
+the fn it defined; and
+`find-source` passing `{:classpath-only? true}` so non-classpath disk-loaded
+files untracked by `kernel-cache` are refused rather than stale-cached)
+with `*read-eval*` false and `:read-cond :allow`, returning `{::unreadable
+detail}` rather than silently truncating an unreadable file; `writ.book`,
+`writ.lower`, `writ.check`, `writ.lean.clj-model.callees`, `sources`, and
+`boundary` share one variadic policy (`parse-params`, `defn-arities`: fixed
+or well-formed single-arity variadic defns, fixed arities only in multi-arity
+defns via `writ.arity` and in multimethods via `writ.multi`, while `index-forms`
+retains well-formed multi-arity defns that also include a variadic clause such
+as `clojure.set/union` for fixed-arity callee resolution); the kernel route
+reads arities, closed multimethods, and defrecord constructors through #59's
+readers (`writ.arity`, `writ.multi`, `writ.record`); and `callees` and
+`kernel-cache` share `writ.source/registry` for `defmodel` sources. `book`,
+`lower`, `check`, `surface`, `static`, `kernel-cache`, `sources`, `callees`,
+`boundary`, and `laws` moved hashes for this.
+
+One type-representation table lives in `writ.type-rep` (writ-x9d.8, pinned).
+Per-type runtime representations, test.check generators, runtime conformer
+predicates, Clojure conformer/shape forms, and kernel codec / value
+descriptors are consolidated in `writ.type-rep/base-types` and
+`writ.type-rep/compound-types`. `writ.spec.gen`, `writ.spec.prop`,
+`writ.spec.interface`, `writ.lean.clj-model.boundary`, and
+`writ.lean.clj-model.laws` (`cases`, `value-desc`, `conform-form`) derive from
+it, removing the duplicate scalar tables and `laws.clj`'s duplicates of
+`writ.spec.prop` (`plain`, `subst`, `refinement`, `data-decl`). `prop`,
+`gen`, `interface`, `boundary`, and `laws` moved hashes for this.
+
+One evidence, law-kind, requirement, and reason model lives in `writ.evidence`
+(writ-x9d.9, pinned). Each checked law carries a per-law `:evidence` set (a
+subset of `#{:test :writ-proof :kernel}`) and an explicit `:kind` from
+`writ.evidence/law-kinds` instead of ad-hoc flag inference (removing
+`writ.lean.clj-model.laws/keeps-requires?`'s inference over `:guard-law`);
+`:require :kernel` is supported at the spec, law, and `check` levels (running
+the kernel unless `:kernel false` is set, failing cleanly when kernel evidence
+is absent, and pinning `:kernel :required` in proof bundles); and one shared
+reason vocabulary (`writ.evidence/reasons`) spans the prover (`:reason-code`), the
+kernel route, and spec outcomes (`:unproved-reason`). `bundle`, `family`,
+`prove`, `spec`, `termination`, `lean/clj_model/laws`, `spec/action_model`,
+`spec/action_proof`, `spec/behaviour`, `spec/behaviour_induction`,
+`spec/behaviour_plan`, `spec/behaviour_vars`, `spec/check`, `spec/fakes`,
+`spec/fit`, `spec/graph`, `spec/instrument`, `spec/kernel_cache`, `spec/liveness`,
+`spec/liveness_rank`, `spec/model_check`, `spec/obligations`, `spec/plan`,
+`spec/prove`, `spec/report`, `spec/surface`, and `spec/trials` moved hashes for
+this, and `writ.lean.clj-model.reasons` is gone. A law the kernel checked only
+under an assumption (its outcome's `:assumes`) has no `:kernel` evidence, meets
+neither `:require :kernel` nor a totality requirement, and does not make an
+invariant's, model check's or temporal property's obligation proved
+(`writ.evidence/kernel-checked?`, `kernel-status`). A spec built on one that asks
+for `:kernel` itself runs the kernel on that one too, but under `:kernel false`,
+where both fail. A behaviour spec's vars start from the values its target's source
+gives them as `writ.source` reads it, in the target's namespace.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

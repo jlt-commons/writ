@@ -1005,7 +1005,7 @@
         shown (pr-str (if (seq? (:pred it)) (nth (:pred it) 2) (:pred it)))]
     (for [o (if (:outcome it) [(:outcome it)] outs)
           :let [inner (inner-shape step o)]]
-      {:name (symbol (if (:outcome it) (:name it) (str gname ":" step ":" (name o) ":ensures")))
+      {:name (symbol (if (:outcome it) (:name it) (str gname ":" step ":" (name o) ":ensures"))) :kind :behaviour-guard
        :oid (str "behaviour." gname "." step "." (name o) (if out? ".out" ".ensures"))
        :prop (if out?
                (list 'forall ['out inner] (check-of it (:pred it) nil 'out))
@@ -1029,16 +1029,15 @@
   (cond
     (:walk r) {:note "its inputs are walked, and only a composed law can ask for one that fails a clause"}
     (chained? ctx step) {:note "the steps call each other, so the step's result is not what its guard reads"}
-    :else (let [p (:pred it)
-                [ps] (rest p)
-                cs (guard-clauses p)
+    :else (let [e (:e ctx), p (:pred it), [ps] (rest p), cs (guard-clauses p)
                 [_ v] (outcome-test ctx step outs (:outcome it))
                 test-of (fn [c x] (apply-pred (list 'fn ps c) [x v 'vars__pre 'vars__post] (count ps)))
-                i (:clause it)]
-            {:laws [(assoc law :prop (exists (fn [x] (bvars/call-step (:e ctx) step x
+                i (:clause it), g? (not (bvars/var-item? e it))]
+            {:laws [(cond-> (assoc law :prop (exists (fn [x] (bvars/call-step e step x
                                                                     (list* 'and (list 'not (test-of (nth cs i) x))
                                                                            (map #(test-of % x) (concat (take i cs) (drop (inc i) cs)))))))
-                           :step-of (:gname ctx) :guard-law (not (bvars/var-item? (:e ctx) it)))]})))
+                                   :step-of (:gname ctx) :kind (if g? :behaviour-guard :behaviour))
+                      g? (assoc :guard-law true))]})))
 
 (defn- item-laws
   "{:laws [...]} of step law item it of step, over what reaches it, r,
@@ -1064,7 +1063,7 @@
                                    ;; what a nested spec hands on is its interface's, which
                                    ;; no code here makes: a law about the interface
                                    (and (seq (:paths r)) (every? #(and (seq %) (every? :root %)) (:paths r)))
-                                   (assoc :guard-law true :step-of gname))]}
+                                   (assoc :kind :behaviour-guard :guard-law true :step-of gname))]}
       (chained? ctx step) (let [{:keys [f why]} (chained-body ctx step edges it)]
                             (if f {:laws [(law (closure f))]} {:note why}))
       :else {:laws [(law (closure (fn [x] (bvars/call-step e step x (body x)))))]})))
@@ -1461,8 +1460,6 @@
                        ;; laws over runs from :in: the vars start as the source gives them
                        (map #(assoc % :from-init true) (concat (pattern-laws spec-ns ctx depth)
                                                                (benv/env-laws spec-ns e (graph-name e) depth)))))
-         shown (mapv #(assoc % :shown shown))
-         true (mapv #(update % :prop (fn [p] (bgraph/with-mapped-calls e p))))
-         ;; every law ranges over the spec's vars too, set before it runs; a law over runs
-         ;; from :in starts them where the program's runs do
-         true (mapv #(bvars/law-with-vars e %)))))))
+         true (mapv #(-> % (assoc :kind (or (:kind %) :behaviour)) (cond-> shown (assoc :shown shown))
+                         (update :prop (fn [p] (bgraph/with-mapped-calls e p)))
+                         ((partial bvars/law-with-vars e)))))))))

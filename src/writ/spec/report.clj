@@ -3,7 +3,7 @@
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
             [writ.arity :as arity]
-            [writ.lean.clj-model.reasons :as reasons]
+            [writ.evidence :as evidence]
             [writ.spec.plan :refer [sig-str]]
             [writ.trace :as trace]))
 
@@ -137,15 +137,21 @@
 (defn- report-tested-laws
   "The laws that were tested and not proved, after the proof count."
   [proof laws]
-  (when-let [ts (seq (filter #(and (= :test (:evidence %)) (not (:totality %))) laws))]
-    (str (if (contains? #{:proved :total} (:require proof))
+  (when-let [ts (seq (filter #(and (evidence/tested-only? %)
+                                   (not (evidence/kernel-checked? %))
+                                   (not (evidence/totality? %)))
+                             laws))]
+    (str (if (contains? #{:kernel :proved :total} (:require proof))
            (str "; tested, not proved: " (str/join ", " (map :law ts)))
            ;; proof not asked: tested is what the spec wants
            (str "; tested (the spec asks for no proof): " (str/join ", " (map :law ts))))
          (when-let [n (report-least-held ts)]
            (str " (each on at least " n " inputs that met its hypothesis)")))))
 
-(defn- kernel-checked? [r] (= :kernel-checked (get-in r [:kernel :status])))
+(defn- taken?
+  "Did writ's kernel check law result r, under an assumption of its own or not?"
+  [r]
+  (= :kernel-checked (get-in r [:kernel :status])))
 
 (defn- report-totality
   "How many signed fns were proved to return on every input their anns
@@ -153,8 +159,8 @@
   which only ran without throwing."
   [proof laws]
   (when-let [{:keys [proved fns]} (:total proof)]
-    (let [tested (filter #(and (:totality %) (= :test (:evidence %))) laws)
-          {ks true ts false} (group-by (comp boolean kernel-checked?) tested)]
+    (let [tested (filter #(and (evidence/totality? %) (evidence/tested-only? %)) laws)
+          {ks true ts false} (group-by evidence/kernel-checked? tested)]
       (str "\n  " proved " of " fns " signed fns proved total"
            (when (seq ks)
              (str " (" (count ks) " by the kernel, though writ only tested them: "
@@ -173,29 +179,28 @@
            (str " (" (:general proof) " for every input, "
                 (- (:proved proof) (:general proof)) " on particular values)"))
          (case (:require proof)
+           :kernel " (the spec requires kernel-checked proofs)"
            :proved " (the spec requires proof)"
            :total " (the spec requires proof, of totality too)"
            nil)
          (report-tested-laws proof laws)
          (report-totality proof laws))))
 
-(def ^:private kernel-reasons reasons/reasons)
-
 (defn- report-kernel-count
   "How many of laws, of which summary counts n, writ's kernel checked, the
   ones among them writ only tested, and why the others were not."
   [summary laws n what]
-  (let [only-tested (keep #(when (and (kernel-checked? %) (not (contains? #{:proved :evaluated} (:status %)))) (:law %)) laws)]
+  (let [only-tested (keep #(when (and (taken? %) (not (contains? #{:proved :evaluated} (:status %)))) (:law %)) laws)]
     (str "\n  " (:checked summary) " of " n " " what " checked by writ's kernel"
          (when (seq only-tested)
            (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
                 "; their status is still writ's): " (str/join ", " only-tested)))
-         (apply str (for [[a ls] (group-by #(get-in % [:kernel :assumes]) (filter kernel-checked? laws))
+         (apply str (for [[a ls] (group-by #(get-in % [:kernel :assumes]) (filter taken? laws))
                           :when a]
                       (str "\n    checked assuming " a " (" (count ls) "): " (str/join ", " (map :law ls)))))
          (apply str (for [[reason c] (:not-checked summary)
                           :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
-                      (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" c "): "
+                      (str "\n    not checked, " (evidence/reason-text reason) " (" c "): "
                            (str/join ", " ls)))))))
 
 (defn- report-shell-kernel
@@ -213,7 +218,7 @@
   of the signed fns' totality laws apart; then the shell laws taken to it."
   [{:keys [kernel laws] :as report}]
   (str (when kernel
-         (let [{tot true ls false} (group-by #(boolean (:totality %)) laws)
+         (let [{tot true ls false} (group-by evidence/totality? laws)
                total (:total kernel)]
            (str (when (or (pos? (:laws kernel)) (nil? total))
                   (report-kernel-count kernel ls (:laws kernel) "laws"))
@@ -238,16 +243,16 @@
 (defn- report-one-sided
   "Each clause a test saw come out one way only, so it tests one side of it."
   [laws]
-  (apply str (for [{:keys [law one-sided trials evidence totality certificate]} laws
+  (apply str (for [{:keys [law one-sided trials] :as r} laws
                    ;; a totality law's clause is the fn's call, true or not:
                    ;; only that it returns is tested
-                   :when (and (= :test evidence) (not totality)
+                   :when (and (evidence/tested-only? r) (not (evidence/totality? r))
                               ;; an invariant's obligation means its conclusion to hold
                               ;; whenever its hypothesis does
                               (not (str/includes? (str law) "#invariant:"))
                               ;; a model check's certificate: membership of the reachable set
                               ;; is one side by design at the first step
-                              (not certificate))
+                              (not (evidence/certificate? r)))
                    [a side] one-sided]
                (str "\n  law `" law "`: " (pr-str a) " was never " side " in " trials
                     " trials, nor at an input the solver found. A clause that never turns"
@@ -256,8 +261,8 @@
 (defn- report-thin-tests
   "Each tested law whose hypothesis seldom held, so its test says little."
   [laws]
-  (apply str (for [{:keys [law held trials evidence]} laws
-                   :when (and (= :test evidence) held trials (< held thin-tests))]
+  (apply str (for [{:keys [law held trials] :as r} laws
+                   :when (and (evidence/tested-only? r) held trials (< held thin-tests))]
                (str "\n  law `" law "` is thinly tested: its hypothesis held in " held " of "
                     trials " trials. Build inputs that meet it: a refinement, or values"
                     " picked from the ones the law is about"))))
@@ -606,8 +611,8 @@
 (defn- report-unproved-termination
   "Each termination law not proved, and how to prove it."
   [{:keys [laws]}]
-  (apply str (for [{l :law why :unproved st :status stuck :stuck term :termination} laws
-                   :when (and term (= :unproved st))
+  (apply str (for [{l :law why :unproved st :status stuck :stuck :as r} laws
+                   :when (and (evidence/termination? r) (= :unproved st))
                    :let [f (first (str/split (str l) #":"))]]
                (str "\n\nlaw `" l "` (termination) is not proved, and termination must be"
                     "\n  proved; testing cannot stand in for it"
@@ -618,39 +623,61 @@
                     "\n  (hint " l " {:use [the-lemma]})   ; this call only"
                     "\n  or choose a :decreases measure in the linear fragment the solver proves directly."))))
 
+(defn- report-unproved-kernel-law
+  "Law r, required to have `:kernel` evidence and not kernel-checked."
+  [{l :law need :require k :kernel :as r}]
+  (let [tot? (evidence/totality? r)
+        who (if (and need (not tot?)) "law" "spec")
+        has (if (evidence/writ-proved? r) "proved by writ" "tested")
+        why (cond
+              (nil? k) "the kernel did not run (pass :kernel true or drop :kernel false)"
+              (evidence/kernel-assumes r) (str "checked only assuming " (evidence/kernel-assumes r))
+              :else (str (evidence/reason-text (:reason k))
+                         (when (:detail k) (str " (" (:detail k) ")"))))]
+    (str "\n\nlaw `" l "` is " has ", not checked by writ's kernel, and the " who " requires kernel evidence"
+         "\n  the kernel: " why
+         (if tot?
+           "\n  Check with the kernel enabled, or ask for :require :total or :require :proved."
+           (str "\n  Check with the kernel enabled, or if it cannot be kernel-checked yet, lower its requirement:"
+                "\n  (law " l " {:require :proved} ...)")))))
+
 (defn- report-unproved-law
-  "Law l, tested but required to be proved, and how to prove it or say why not."
-  [{l :law why :unproved need :require stuck :stuck g :graph totality :totality}]
-  ;; a graph's law is let off proof in the graph, by its state and step
-  (let [[_ state step] (when g (str/split (str l) #":"))
-        step (some-> step (str/replace #"[.#].*$" ""))]
-    (str "\n\nlaw `" l "` is tested, not proved, and the "
-         ;; a totality law's need is the spec's :require :total, set on it
-         (if (and need (not totality)) "law" "spec") " requires proof"
-         "\n  the prover: " (or why "no proof found")
-         (format-stuck stuck)
-         (if totality
-           ;; writ makes a fn's totality law: there is no law of the spec's
-           ;; to say why on, and one of its name would be a second
-           (str "\n  Prove it: state the lemma it needs as a law of its own, or check the"
-                "\n  spec with {:kernel true}: writ's kernel may prove it.  If it cannot be"
-                "\n  proved yet, ask for :require :proved, under which a fn's totality"
-                "\n  need only be tested:"
-                "\n  (spec ... {:require :proved})")
-           (str "\n  Prove it: state it in terms the prover models, or state the lemma"
-                "\n  it needs as a law of its own.  If it cannot be proved yet, say why"
-                (if (and g state step)
-                  (str " in the graph, and every report will show it:"
-                       "\n  (graph " g " {... :tested {[:" state " " step "] \"...\"}})")
-                  (str "\n  on the law, and every report will show it:"
-                       "\n  (law " l " {:require :tested :because \"...\"} ...)")))))))
+  "Law l, unmet for its required evidence, and how to satisfy it or say why not."
+  [{l :law why :unproved need :require stuck :stuck g :graph :as r} spec-level]
+  (if (= :kernel (or need spec-level))
+    (report-unproved-kernel-law r)
+    ;; a graph's law is let off proof in the graph, by its state and step
+    (let [totality (evidence/totality? r)
+          [_ state step] (when g (str/split (str l) #":"))
+          step (some-> step (str/replace #"[.#].*$" ""))]
+      (str "\n\nlaw `" l "` is tested, not proved, and the "
+           ;; a totality law's need is the spec's :require :total, set on it
+           (if (and need (not totality)) "law" "spec") " requires proof"
+           "\n  the prover: " (or why "no proof found")
+           (format-stuck stuck)
+           (if totality
+             ;; writ makes a fn's totality law: there is no law of the spec's
+             ;; to say why on, and one of its name would be a second
+             (str "\n  Prove it: state the lemma it needs as a law of its own, or check the"
+                  "\n  spec with {:kernel true}: writ's kernel may prove it.  If it cannot be"
+                  "\n  proved yet, ask for :require :proved, under which a fn's totality"
+                  "\n  need only be tested:"
+                  "\n  (spec ... {:require :proved})")
+             (str "\n  Prove it: state it in terms the prover models, or state the lemma"
+                  "\n  it needs as a law of its own.  If it cannot be proved yet, say why"
+                  (if (and g state step)
+                    (str " in the graph, and every report will show it:"
+                         "\n  (graph " g " {... :tested {[:" state " " step "] \"...\"}})")
+                    (str "\n  on the law, and every report will show it:"
+                         "\n  (law " l " {:require :tested :because \"...\"} ...)"))))))))
 
 (defn- report-unproved-laws
-  "Each law other than termination that is tested but required to be proved."
-  [{:keys [laws]}]
-  (apply str (for [{st :status term :termination :as r} laws
-                   :when (and (= :unproved st) (not term))]
-               (report-unproved-law r))))
+  "Each law other than termination whose required evidence was not met."
+  [{:keys [laws proof]}]
+  (let [spec-level (:require proof)]
+    (apply str (for [{st :status :as r} laws
+                     :when (and (= :unproved st) (not (evidence/termination? r)))]
+                 (report-unproved-law r spec-level)))))
 
 (defn- report-suggestions
   "The hint or lemma suggested for each lemma and law, or why there is none."

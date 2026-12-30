@@ -164,7 +164,7 @@
 
 (defn law [{:keys [fn kind ordinal params args] :as obligation} sig]
   (if (= :loop-decreases kind)
-    obligation
+    (assoc obligation :kind :termination :obligation-kind :loop-decreases)
   (let [actuals (mapv form args)
         call (apply list fn (map form args))
         hyps (hypotheses obligation)
@@ -178,7 +178,7 @@
         name (symbol (str fn ":" (name kind) ":" ordinal
                           (when (= :nat kind) (str ":" (:nat-index obligation)))))]
     {:name name
-     :fn fn :kind kind :ordinal ordinal
+     :fn fn :kind :termination :obligation-kind kind :ordinal ordinal
      :prop (foralls params (:params sig) body)
      :explain (str "recursive call " (pr-str call)
                    (when (= :decreases kind)

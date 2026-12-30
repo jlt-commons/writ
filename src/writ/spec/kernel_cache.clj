@@ -26,7 +26,9 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [writ.evidence :as evidence]
             [writ.hash :as hash]
+            [writ.source :as source]
             [writ.spec.prove :refer [spit-whole! writ-roots]]))
 
 (def ^:private format-version 1)
@@ -78,15 +80,13 @@
    :tenv (canonical tenv)
    :kopts (canonical kopts)
    :limits ((requiring-resolve 'writ.lean.config/limits) kopts)
-   :defmodels (canonical @@(requiring-resolve 'writ.lean.clj-model.callees/model-source-registry))})
+   :defmodels (canonical (source/registered))})
 
 (defn cache-key [in] (hash/sha256 (hash/pr-full (key-data in))))
 
 ;; ── The sources ─────────────────────────────────────────────────────────────────────────
 
-(defn- source-url [ns-sym]
-  (let [base (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
-    (some io/resource [(str base ".clj") (str base ".cljc")])))
+(defn- source-url [ns-sym] (source/source-url ns-sym))
 
 (defn- writs?
   "Is url a file of a root writ is loaded from, which writ-version covers?"
@@ -114,29 +114,25 @@
   "The namespaces the source text of a namespace requires or uses, in its ns form and its
   top-level require and use calls; nil when it does not read."
   [text]
-  (try
-    (binding [*read-eval* false]
-      (let [r (java.io.PushbackReader. (java.io.StringReader. text))
-            eof (Object.)]
-        (loop [out #{}]
-          (let [f (read {:eof eof :read-cond :allow} r)]
-            (if (identical? f eof)
-              out
-              (recur (into out
-                           (when (seq? f)
-                             (case (first f)
-                               ns (for [c (drop 2 f)
-                                        :when (and (seq? c) (#{:require :use} (first c)))
-                                        s (rest c) :when (not (keyword? s)) l (libs s)]
-                                    l)
-                               (require use) (for [s (rest f) :when (not (keyword? s)) l (libs s)] l)
-                               nil)))))))))
-    (catch Throwable _ nil)))
+  (let [fs (source/try-read-forms (java.io.StringReader. text) {:load-ns? false})]
+    (when-not (source/unreadable? fs)
+      (reduce (fn [out f]
+                (into out
+                      (when (seq? f)
+                        (case (first f)
+                          ns (for [c (drop 2 f)
+                                   :when (and (seq? c) (#{:require :use} (first c)))
+                                   s (rest c) :when (not (keyword? s)) l (libs s)]
+                               l)
+                          (require use) (for [s (rest f) :when (not (keyword? s)) l (libs s)] l)
+                          nil))))
+              #{} fs))))
 
 (defn sources
   "{ns sha256} of namespaces nss and the ones they require, transitively: the sha256 of each
   one's source file, nil for one with none (clojure.core: the Jolt version is in the key);
-  writ's own files are left to writ-version."
+  writ's own files are left to writ-version. One that does not read is ::unreadable, which
+  sources-now never answers: what it requires is unknown, so its entry is not replayed."
   [nss]
   (loop [todo (vec (distinct nss)) out {}]
     (if-let [n (first todo)]
@@ -145,8 +141,10 @@
         (let [url (source-url n)]
           (if (or (nil? url) (writs? url))
             (recur (subvec todo 1) (assoc out n (when url :writ)))
-            (let [text (slurp url)]
-              (recur (into (subvec todo 1) (requires text)) (assoc out n (hash/sha256 text)))))))
+            (let [text (slurp url)
+                  reqs (requires text)]
+              (recur (into (subvec todo 1) reqs)
+                     (assoc out n (if reqs (hash/sha256 text) ::unreadable)))))))
       (into (sorted-map) out))))
 
 (defn sources-now
@@ -233,7 +231,7 @@
   and the certificates certs (kopts' writ.lean.clj-model.laws/certificates) under key k
   with sources now; or nil. Everything but the kernel's check of the export."
   [{:keys [kernel evidence lemmas] :as entry} export results certs k now]
-  (let [{ls true rs false} (group-by #(boolean (:lemma (first %))) (map vector results kernel))]
+  (let [{ls true rs false} (group-by #(evidence/lemma? (first %)) (map vector results kernel))]
     (cond
       (not (map? entry)) "it is not an entry"
       (not= format-version (:format entry)) "it is of another format"

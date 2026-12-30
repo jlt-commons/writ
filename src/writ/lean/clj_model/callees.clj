@@ -30,26 +30,31 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.env :as env]
-            [writ.lean.name :as name]))
+            [writ.lean.name :as name]
+            [writ.source :as source]))
 
 ;; ── defmodel ────────────────────────────────────────────────────────────────────────────
 
-(defonce ^{:doc "\"ns/name\" → {:form (fn name …) :ns ns-sym}: the sources of defmodel functions."}
-  model-source-registry (atom {}))
+(def ^{:doc "\"ns/name\" → {:form (fn name …) :ns ns-sym}: the sources of defmodel functions."}
+  model-source-registry source/registry)
 
 (defn register-source!
-  "Record the source of the defmodel var `ns-sym/fname`: `fn-form` read in `ns-sym`."
-  [ns-sym fname fn-form]
-  (swap! model-source-registry assoc (str ns-sym "/" fname) {:form fn-form :ns ns-sym}))
+  "Record the source of the defmodel var `ns-sym/fname`: `fn-form` read in `ns-sym`, which
+   stands while the var holds `value`, the fn it defines, when that is given."
+  ([ns-sym fname fn-form] (source/register! ns-sym fname fn-form))
+  ([ns-sym fname fn-form value] (source/register! ns-sym fname fn-form value)))
 
 (defmacro defmodel
   "`defn` that also records the function's source for the model (Ansatz's a/defmodel): calls
    of it from a modelled function are modelled from this source. `^{:fuel form}` on the name
    sets the fuel of a recursive function, a form over its parameters (it stays off the var)."
   [fname & decl]
-  (let [fn-form (tr/defn->fn (list* 'defn fname decl))]
-    `(do (register-source! '~(ns-name *ns*) '~fname '~fn-form)
-         (defn ~(vary-meta fname dissoc :fuel) ~@decl))))
+  (let [defn-form (list* 'defn fname decl)
+        _ (source/defn-arities defn-form)
+        fn-form (tr/defn->fn defn-form)]
+    `(let [v# (defn ~(vary-meta fname dissoc :fuel) ~@decl)]
+       (register-source! '~(ns-name *ns*) '~fname '~fn-form @v#)
+       v#)))
 
 (def ^:dynamic *find-constant*
   "nil, or a fn of a var giving {:value v} when it is a def of constant data (its source
@@ -94,7 +99,7 @@
   [v]
   (or (when-let [o (:source *source-override*)] (o v))
       (when-let [find *find-source*] (find v))
-      (get @model-source-registry (qname v))
+      (source/registered-source v)
       (::source (meta v))))
 
 (defn- mangle [s] (str/replace (str s) #"[^A-Za-z0-9_]" "_"))

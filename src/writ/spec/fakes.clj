@@ -210,7 +210,7 @@
           {:keys [results]} (with-bindings {(requiring-resolve 'writ.lean.clj-model.state/*fakes*) fakes}
                               (check sns
                                      (vec (for [{:keys [name binders body]} laws]
-                                            {:law name :status :tested :prop (list 'forall binders body)}))
+                                            {:law name :kind :law :status :tested :prop (list 'forall binders body)}))
                                      tenv (if (map? k) k {})))]
       (into {} (map (juxt :law :kernel)) results))
     {}))

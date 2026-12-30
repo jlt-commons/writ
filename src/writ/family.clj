@@ -40,7 +40,7 @@
     (and (seq? t) (= 'Set (first t))) #{}
     :else nil))
 
-(defn- law [nm prop] {:name (symbol nm) :prop prop})
+(defn- law [nm prop] {:name (symbol nm) :kind :law :prop prop})
 
 (def ^:private same
   "How a law compares the values two calls build: writ.spec/same, = with a NaN the same as a

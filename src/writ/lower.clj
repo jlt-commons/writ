@@ -12,7 +12,8 @@
     {:op :recur  :args [...]}
     {:op :fn     :name sym|nil :params [sym ...] :body t}
     {:op :case   :scrut t :clauses [{:test lit :body t}] :default t}
-    {:op :invoke :fn t :args [t ...]}")
+    {:op :invoke :fn t :args [t ...]}"
+  (:require [writ.source :as source]))
 
 (declare lower)
 
@@ -294,32 +295,22 @@
                       "Writ: a multi-arity `fn` is not supported; writ checks a single arity"
                       "Writ: a parameter declaration requires a vector of parameters")
                     {:writ/error true})))
-  (let [ri (first (keep-indexed (fn [i p] (when (= '& p) i)) params))]
-      (when (and (some? ri)
-                 (or (= ri (dec (count params)))
-                     (not (symbol? (get params (inc ri))))
-                     (= '& (get params (inc ri)))
-                     (> (count params) (+ ri 2))))
-        (throw (ex-info "Writ: a rest parameter must be followed by exactly one rest name"
-                        {:writ/error true})))
-      (mapv (fn [p]
-              (cond
-                (nil? p) p
-                (valid-binding-symbol? p) p
-                (symbol? p) (bad-binding! p "a parameter")
-                :else (throw (ex-info "Writ: only simple parameter symbols are supported"
-                                      {:writ/error true :param p}))))
-            (remove #{'&} params))))
+  (source/parse-params params {:simple-rest? true})
+  (mapv (fn [p]
+          (cond
+            (nil? p) p
+            (valid-binding-symbol? p) p
+            (symbol? p) (bad-binding! p "a parameter")
+            :else (throw (ex-info "Writ: only simple parameter symbols are supported"
+                                  {:writ/error true :param p}))))
+        (remove #{'&} params)))
 
 (defn- arity-of-params
   "{:min :max} for a raw parameter vector; a nil max means variadic.
   Attached to every fn node so call sites can check arity without
   re-deriving it."
   [params]
-  (let [ri (first (keep-indexed (fn [i p] (when (= '& p) i)) params))]
-    (if (some? ri)
-      {:min ri :max nil}
-      {:min (count params) :max (count params)})))
+  (source/param-arity params))
 
 (defn- lower-do [forms]
   (cond

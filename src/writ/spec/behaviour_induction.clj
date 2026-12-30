@@ -51,6 +51,7 @@
   Induction.lean, by way of writ.lean.reachable."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
+            [writ.evidence :as evidence]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-env :as benv]
             [writ.spec.env-run :as env-run]
@@ -474,6 +475,7 @@
         base (law-base ctx inv)]
     {:init (when (seq (J (ffirst (:behaviour-graph e))))
              {:name (symbol (str base ":init"))
+            :kind :invariant
             :oid (str "behaviour.invariant." (:gname ctx) "." (:name inv) ".init")
             :prop (init-prop ctx J)
             :explain (str "the first step's inputs, with the vars as the target's source gives them, must meet invariant `"
@@ -489,6 +491,7 @@
               {:tr tr :unstated why}
               {:tr tr
                :law (cond-> {:name (symbol (str base ":" (:id tr)))
+                     :kind :invariant
                      :oid (str "behaviour.invariant." (:gname ctx) "." (:name inv) "." (:id tr))
                      :prop (obligation-prop ctx J tr)
                      :explain (str "from a state at `" (:from tr) "` that meets invariant `" (:name inv) "`"
@@ -501,11 +504,11 @@
                      :vacuous-ok true}
                      ;; a nested spec's transition is about its interface, the code it
                      ;; runs being that spec's: it holds as that spec's check does
-                     (= :nested (:kind tr)) (assoc :guard-law true :relies #{(:from tr)})
+                     (= :nested (:kind tr)) (assoc :kind :behaviour-guard :guard-law true :relies #{(:from tr)})
                      ;; an event with no code keeps the value: a fact of the spec's
                      ;; predicates alone, as a ranking's keep law of it is, so it need
                      ;; not call the target
-                     (and (= :env (:kind tr)) (nil? (:by tr))) (assoc :guard-law true :step-of (:gname ctx) :spec-fact true))})))}))
+                     (and (= :env (:kind tr)) (nil? (:by tr))) (assoc :kind :spec-fact :guard-law true :step-of (:gname ctx) :spec-fact true))})))}))
 
 ;; --- the runs: a real violation -------------------------------------------------------------
 
@@ -591,6 +594,7 @@
         call (list* `holds-on-runs? (str spec-ns) (str (:name inv)) 'in depth (sort-by str (filter #(try (ns-resolve (the-ns (:target e)) %) (catch Throwable _ nil))
                                                                                  (bgraph/step-fns e))))]
     {:name (symbol (law-base ctx inv))
+     :kind :invariant
      :oid (str "behaviour.invariant." (:gname ctx) "." (:name inv))
      :walked true
      :prop (list 'forall (into ['in (entry-type e)] free)
@@ -678,7 +682,7 @@
 
 (defn- status-of [r] (:status r))
 
-(defn- kernel-checked? [r] (= :kernel-checked (get-in r [:kernel :status])))
+(defn- kernel-checked? [r] (evidence/kernel-checked? r))
 
 (defn kernel-options
   "The :kernel options of a check's opts (true, or a map: {:max-heartbeats n :timeout-ms n})
@@ -747,7 +751,7 @@
   proved, though writ only tested it."
   [{:keys [e gname routing] :as ctx} results]
   (let [laws (vec (for [r results :when (routing-law? gname (:law r))]
-                    {:law (:law r) :status (status-of r) :kernel (get-in r [:kernel :status])}))
+                    {:law (:law r) :status (status-of r) :kernel (evidence/kernel-status r)}))
         driver (or (:entry e) (when (contains? #{:driver :graph} (:kind routing)) (:fn routing)))
         outside (bvars/outside-updates e driver)
         event? (event-basis/applies? e routing)
@@ -830,7 +834,7 @@
     (cond-> {:invariant (:name inv) :verdict verdict :by (:by inv)
              :obligations (vec (for [[l r] (map vector laws rs)]
                                  {:law (:name l) :status (status-of r) :cti? (boolean (cx? r))
-                                  :kernel (get-in r [:kernel :status])}))
+                                  :kernel (evidence/kernel-status r)}))
              :unstated unstated
              :routing (select-keys basis [:laws :capped :about])}
       kernel (assoc :kernel kernel))))

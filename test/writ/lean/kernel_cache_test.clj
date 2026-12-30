@@ -65,6 +65,19 @@
       (is (= :writ (get m 'writ.spec)))
       (is (= m (kc/sources-now m))))))
 
+(deftest a-source-that-does-not-read-is-never-current
+  ;; what it requires is unknown, so a change there could not be seen
+  (let [dir (temp-dir)
+        file (fn [n text] (let [f (io/file dir n)] (spit f text) (.toURL (.toURI f))))
+        good (file "good.clj" "(ns good)")
+        bad (file "bad.clj" "(ns bad (:require [good]))\n(def x")]
+    (with-redefs [kc/source-url {'good good 'bad bad}]
+      (let [m (kc/sources ['good])]
+        (is (= m (kc/sources-now m))))
+      (let [m (kc/sources ['bad])]
+        (is (contains? m 'bad))
+        (is (not= m (kc/sources-now m)))))))
+
 ;; ── Replay ──────────────────────────────────────────────────────────────────────────────
 
 (def ^:private opts {:seed 42 :adequacy false :kernel {:max-heartbeats 200000}})

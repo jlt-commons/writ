@@ -609,13 +609,13 @@
 (deftest graph-step-and-termination-laws-are-ordinary-laws
   (kl/ensure-session!)
   (let [p (list 'forall '[a Nat, b Nat] (list '= (list (f 'add) 'a 'b) (list (f 'add) 'b 'a)))
-        rs [{:law 'g:s:add :status :proved :graph 'g :total true :prop p}
-            {:law 'g:s:add:cases :status :proved :graph 'g :guard-law true :prop '(forall [a Nat] (not (and (< a 1) (> a 2))))}
-            {:law 'add:decreases:1 :status :proved :termination true :guard-law true
+        rs [{:law 'g:s:add :kind :graph-edge :status :proved :graph 'g :total true :prop p}
+            {:law 'g:s:add:cases :kind :graph-guard :status :proved :graph 'g :guard-law true :prop '(forall [a Nat] (not (and (< a 1) (> a 2))))}
+            {:law 'add:decreases:1 :kind :termination :status :proved :termination true :guard-law true
              :prop '(forall [n Nat] (=> (pos? n) (and (<= 0 (dec n)) (< (dec n) n))))}
-            {:law 'held-at :status :proved :hypothesis-witness '[3] :prop p}
-            {:law 'g:s:add->t :status :proved :step-of 'g :prop '(exists [a Nat] (= a 3))}
-            {:law 'f:keeps-requires :status :proved :guard-law true :total true
+            {:law 'held-at :kind :law :status :proved :hypothesis-witness '[3] :prop p}
+            {:law 'g:s:add->t :kind :graph-step :status :proved :step-of 'g :prop '(exists [a Nat] (= a 3))}
+            {:law 'f:keeps-requires :kind :keeps-requires :status :proved :guard-law true :total true
              :prop (list 'forall '[a Nat] (list 'vector? [(list (f 'add) 'a 'a)]))}]
         by (into {} (map (juxt :law :kernel)) (:results (kl/check-laws K rs {} budget)))]
     (testing "a graph obligation, a guard's cases, a termination obligation and a law with a
@@ -913,9 +913,9 @@
           by (into {} (map (juxt :law identity)) (:laws r))]
       (is (:ok r) (:message r))
       (doseq [l '[double-all:total label:total]]
-        (is (= [:tested :test :proved :kernel-checked]
+        (is (= [:tested #{:test :kernel} :proved :kernel-checked]
                ((juxt :status :evidence :require (comp :status :kernel)) (by l)))
-            "writ's status and evidence stay writ's; the kernel's is its :kernel entry"))
+            "writ's status stays writ's while :evidence records both :test and :kernel"))
       (is (= {:proved 6 :kernel 2 :tested 0 :fns 6} (get-in r [:proof :total])))
       (is (str/includes? (:message r) "6 of 6 signed fns proved total (2 by the kernel, though writ only tested them: double-all, label)")
           (:message r))))
@@ -948,6 +948,35 @@
              (:error (bundle/verify (reid (update-in b [:kernel :required] conj 'add-commutes:nope)) {:kernel-file kf}))))
       (is (= :invalid-bundle
              (:error (bundle/verify (reid (assoc-in b [:kernel :required] [])) {:kernel-file kf})))))))
+
+;; ── :require :kernel ──────────────────────────────────────────────────────────────────
+
+(def ^:private kernel-req-bundle-path
+  (str (System/getProperty "java.io.tmpdir") "/writ-require-kernel-" (System/nanoTime) ".bundle"))
+
+(deftest a-spec-can-require-kernel-evidence
+  (testing "with :require :kernel, kernel-checked laws pass even when writ only tested them"
+    (let [r (spec/check 'writ.spec-demo.kernel-laws-spec
+                        {:adequacy false :require :kernel :kernel budget :bundle kernel-req-bundle-path})
+          by (into {} (map (juxt :law identity)) (:laws r))]
+      (is (:ok r) (:message r))
+      (is (= :kernel (:require (:proof r))))
+      (is (= #{:test :writ-proof :kernel} (:evidence (by 'add-commutes))))
+      (is (= #{:test :kernel} (:evidence (by 'a-label-is-a-string))))
+      (is (= #{:test :kernel} (:evidence (by 'double-all:total))))
+      (let [b (edn/read-string (slurp kernel-req-bundle-path))
+            v (bundle/verify kernel-req-bundle-path)]
+        (is (:ok v) (pr-str (select-keys v [:error :detail])))
+        (is (= (set (map :law (:laws r))) (set (get-in b [:kernel :required])))))))
+  (testing "with :require :kernel and a law not checked by the kernel, check fails cleanly"
+    (let [r (spec/check 'writ.spec-demo.kernel-laws-spec
+                        {:adequacy false :require :kernel :kernel (merge budget {:attempt :proved})})
+          l (first (filter #(= 'a-label-is-a-string (:law %)) (:laws r)))]
+      (is (not (:ok r)))
+      (is (= :unproved (:status l)))
+      (is (= :not-proved (:unproved-reason l)))
+      (is (= #{:test} (:evidence l)))
+      (is (str/includes? (:message r) "requires kernel evidence")))))
 
 ;; ── A forall over fns ───────────────────────────────────────────────────────────────────
 
@@ -1001,7 +1030,7 @@
     (let [cs (:writ.spec/components ((requiring-resolve 'writ.spec.instrument/entry) 'writ.spec-demo.wallet-spec nil))
           prop '(forall [p Int, amt Nat] (vector? [(writ.spec-demo.wallet/pay p amt)]))
           {:keys [results]} (kl/check-laws 'writ.spec-demo.wallet-spec
-                                           [{:law 'pay:keeps-requires :status :tested :guard-law true :total true :prop prop}]
+                                           [{:law 'pay:keeps-requires :kind :keeps-requires :status :tested :guard-law true :total true :prop prop}]
                                            {} (merge budget {:writ.spec/components cs}))]
       (is (= [:not-checked :script-failed] ((juxt :status :reason) (:kernel (first results))))
           (pr-str (:kernel (first results)))))))

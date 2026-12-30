@@ -8,7 +8,8 @@
             [writ.kind :as kind]
             [writ.law :as lw]
             [writ.norm :as norm]
-            [writ.spec.surface :refer [fail! parse-binders simple-sym?]]))
+            [writ.spec.surface :refer [fail! parse-binders simple-sym?]]
+            [writ.type-rep :as type-rep]))
 
 ;; --- propositions ----------------------------------------------------------
 
@@ -197,9 +198,10 @@
 
 (defn opt-type? [t] (and (seq? t) (= 'Opt (first t))))
 
-(defn- subst [t m]
+(defn subst [t m]
   (cond (symbol? t) (get m t t)
         (seq? t) (apply list (map #(subst % m) t))
+        (map? t) (update-vals t #(subst % m))
         :else t))
 
 (defn ctor-info
@@ -211,9 +213,10 @@
       {:fields (mapv #(subst % m) (:fields info))})))
 
 (defn data-decl [t tenv]
-  (let [h (if (seq? t) (first t) t)]
-    (when-let [d (get tenv h)]
-      (when-not (:tvar d) [d (if (seq? t) (vec (rest t)) [])]))))
+  (let [h (if (seq? t) (first t) t)
+        d (get tenv h)]
+    (when (and (map? d) (:ctors d) (not (:tvar d)))
+      [d (if (seq? t) (vec (rest t)) [])])))
 
 (declare conforms?)
 
@@ -281,21 +284,10 @@
   "The check of a type named by symbol t: a built-in, a data type, or
   anything else passing."
   [t tenv]
-  (case t
-    ;; the integers, unbounded: a bignum is one too, as in the prover and the kernel
-    Nat #(and (integer? %) (not (neg? %)))
-    Int integer?
-    Bool boolean?
-    String string?
-    Char char?
-    Keyword keyword?
-    Symbol symbol?
-    (Float Double Float! Double!) number?
-    Unit nil?
-    (Any Any!) (constantly true)
-    (if-let [[d args] (data-decl t tenv)]
-      (fn [v] (conforms-data? d args v tenv))
-      (constantly true))))
+  (or (type-rep/base-conformer t)
+      (if-let [[d args] (data-decl t tenv)]
+        (fn [v] (conforms-data? d args v tenv))
+        (constantly true))))
 
 (defn- index-conformer
   "The check of an index type t: a map of records of its record type,
@@ -311,21 +303,9 @@
   "The check of a type applied to arguments, (h a ...); c compiles a
   type's check."
   [t tenv c]
-  (let [[h & as] t
-        a? (delay (c (first as)))]
-    (case h
-      Opt (fn [v] (or (nil? v) (@a? v)))
-      ;; a value of any one of the types
-      Or (let [cs (delay (mapv c as))] (fn [v] (boolean (some #(% v) @cs))))
-      List (fn [v] (and (or (nil? v) (sequential? v)) (every? @a? v)))
-      Vec (fn [v] (and (vector? v) (every? @a? v)))
-      Set (fn [v] (and (set? v) (every? @a? v)))
-      Map (let [b? (delay (c (second as)))]
-            (fn [v] (and (map? v) (every? (fn [[k x]] (and (@a? k) (@b? x))) v))))
-      (Tuple &) (let [cs (delay (mapv c as))]
-                  (fn [v] (and (vector? v) (= (count as) (count v))
-                               (every? true? (map #(%1 %2) @cs v)))))
-      -> ifn?
+  (let [[h & as] t]
+    (if-let [mk (type-rep/compound-conformer h)]
+      (mk c as)
       (if-let [[d args] (data-decl t tenv)]
         (fn [v] (conforms-data? d args v tenv))
         (constantly true)))))
