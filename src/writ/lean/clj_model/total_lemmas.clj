@@ -413,18 +413,6 @@
              true)
          '[(cases c1) (simp [Option.getD CljM.truthy] at h1)
            (rename_i v) (simp [Option.getD] at h1) (simp [Option.bind h1]) (exact h2)])
-    (thm 'CljM.ans_and_truthy_ctx
-         '[c1 :- (Option CljM.V), c2 :- (Option CljM.V),
-           h1 :- (= Bool (CljM.truthy (Option.getD c1 CljM.V.vnil)) true),
-           h2 :- (=> (= Bool (CljM.truthy (Option.getD c1 CljM.V.vnil)) true)
-                     (= Bool (CljM.truthy (Option.getD c2 CljM.V.vnil)) true))]
-         '(= Bool (CljM.truthy (Option.getD
-                                 (Option.bind c1 (fn [t :- CljM.V]
-                                                   (AT-Bool.rec (fn [_ :- Bool] (Option CljM.V))
-                                                                (Option.some t) c2 (CljM.truthy t))))
-                                 CljM.V.vnil))
-             true)
-         '[(exact (CljM.ans_and_truthy c1 c2 h1 (h2 h1)))])
     ;; `(and c1 c2)` inside a bind (e.g. a law's precondition shape-test): when `c1` is
     ;; unconditionally truthy, drop `c1` without splitting or polluting the local context
     (thm 'CljM.ans_bind_and_true

@@ -510,12 +510,10 @@
   "Close gid from every? false of (range n) and every? true of it, of another test (rank's
    all-white of the next state against white-above of this one): the index where the second
    holds and the first does not (`CljM.all_false_true_range0`), the two facts about every?
-   cleared, then the cases of that element (`case-out`). nil when it does not close. newest?:
-   only a pair the newest hypothesis (a branch's condition) is one of."
-  [ps gid & [newest?]]
+   cleared, then the cases of that element (`case-out`). nil when it does not close."
+  [ps gid]
   (let [lctx (:lctx (goal ps gid))
-        alls (keep (fn [[id d]] (when (= :local (:tag d)) (when-let [x (range0-all (:type d))] [id x]))) lctx)
-        nid (when newest? (key (last (sort-by key (filter (fn [[_ d]] (= :local (:tag d))) lctx)))))]
+        alls (keep (fn [[id d]] (when (= :local (:tag d)) (when-let [x (range0-all (:type d))] [id x]))) lctx)]
     (some (fn [[[h1 [n p _]] [h2 [_ q _]]]]
             (attempt
              #(let [pf (e/app* (const "CljM.all_false_true_range0") p q n (e/fvar h1) (e/fvar h2))
@@ -529,8 +527,8 @@
                 (if (empty? (:goals ps))
                   ps
                   (spent 'refute-by-pair (fn [] (cases-of ps)))))))
-          (for [[h1 [n _ b] :as f] alls, [h2 [n2 _ b2] :as t] alls
-                :when (and (not b) b2 (= n n2) (or (not newest?) (= nid h1) (= nid h2)))]
+          (for [[_ [n _ b] :as f] alls, [_ [n2 _ b2] :as t] alls
+                :when (and (not b) b2 (= n n2))]
             [f t]))))
 
 (defn- refute-at
@@ -626,6 +624,15 @@
    refute it."
   [ps gid]
   (when-not (or *no-split* *speculative*)
+    ;; conditions that contradict each other once one is put into another (a Bool parameter
+    ;; decided, and a comparison of what it encodes): the goal's context holds the parameters
+    ;; and the path's conditions only, so this simp_all is small. The every? facts over a
+    ;; range are left out: simp_all cannot instantiate them, a pair of them that contradict is
+    ;; `bool-pair`, and rewriting the rest with them, and them with the rest, cost
+    ;; rank:initiate-probe 3.4M heartbeats for no closed goal
+    ;; the head's cases first: they run only where the facts on a list's head clash, and there
+    ;; they close what simp_all did not (fair:initiate-probe: 78 branches, each after a
+    ;; simp_all that failed, writ-c7d.156)
     (or (refute-by-head ps gid)
         (attempt #(first (run-cleared ps gid range0-all '(simp_all [clj_model]) true)))
         (refute-by-index ps gid)
@@ -1408,7 +1415,7 @@
     (when-not gid (fail! "no goals"))
     (install!)
     (let [ps (binding [*fuel* (atom max-steps) *no-split* false *simp-cache* (atom {}) *failed* (atom #{})
-                       *fuel-locals* [] tcache/*proved* (atom {}) deep/*tc* (atom nil) fin/*proofs* (atom {})]
+                       *fuel-locals* [] tcache/*proved* (atom {}) fin/*proofs* (atom {})]
                (prove ps gid))]
       (assoc ps :goals (vec more)))))
 

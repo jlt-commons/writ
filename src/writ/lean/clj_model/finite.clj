@@ -103,6 +103,20 @@
       (when (and (= bool-ty α) (#{"Bool.true" "Bool.false"} (head-name b)) (empty? (e/get-app-args b)))
         [t b]))))
 
+(def ^:dynamic *proofs*
+  "An atom of closed statement -> its proof by cases (or nil, none), in one run of a tactic
+   (the env fixed), or nil: the same claim on the same facts meets the walk again on each
+   branch of a split above it."
+  nil)
+
+(defn run-tc
+  "The kernel checker of the run `*proofs*` is bound for, whose reductions it keeps; a new one
+   outside a run. For terms with no local of a value: it has no context."
+  [env]
+  (if-let [c *proofs*]
+    (or (::tc @c) (let [tc (ktc/mk-tc env)] (swap! c assoc ::tc tc) tc))
+    (ktc/mk-tc env)))
+
 (defn- value
   "The constructor closed term x reduces to, by the kernel's reduction (the meta layer's took
    some thirty times the heartbeats on the model's ops), or nil."
@@ -115,7 +129,7 @@
    kernel's reduction, as a name; nil when x is not closed or reduces to no constructor."
   [env x]
   (when-not (or (e/has-fvar-flag x) (e/has-mvar? x))
-    (value (ktc/mk-tc env) x)))
+    (value (run-tc env) x)))
 
 (defn- leaf-proof
   "A proof of closed T, `H1 → … → Hn → t = b`, each Hi `ti = bi`: Eq.refl when t reduces to b,
@@ -203,12 +217,6 @@
   [env lctx x]
   (boolean (some->> (atoms env lctx x) (facts-for env lctx) first seq)))
 
-(def ^:dynamic *proofs*
-  "An atom of closed statement -> its proof by cases (or nil, none), in one run of a tactic
-   (the env fixed), or nil: the same claim on the same facts meets the walk again on each
-   branch of a split above it."
-  nil)
-
 (defn- closed-proof
   "cases-proof of T, kept in `*proofs*` (keyed up to alpha-equivalence) with the one kernel
    checker of the run, whose reductions of the closed cases it keeps too."
@@ -218,11 +226,10 @@
           hit (find @c k)]
       (if hit
         (val hit)
-        (let [tc (or (::tc @c) (let [tc (ktc/mk-tc env)] (swap! c assoc ::tc tc) tc))
-              pf (cases-proof tc T ctorss)]
+        (let [pf (cases-proof (run-tc env) T ctorss)]
           (swap! c assoc k pf)
           pf)))
-    (cases-proof (ktc/mk-tc env) T ctorss)))
+    (cases-proof (run-tc env) T ctorss)))
 
 (defn decide-proof
   "A proof that Bool x is b (Bool.true or Bool.false), x over a few atoms of finite type of

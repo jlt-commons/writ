@@ -31,10 +31,6 @@
             [writ.lean.reduce :as r]
             [writ.lean.tactic.proof :as tp]))
 
-(def ^:dynamic *tc*
-  "An atom of the kernel checker whose reductions one `clj_model_total` run shares, or nil."
-  nil)
-
 (def ^:private whnf-hb 12000)
 
 (defn- get-tc [env lctx]
@@ -43,9 +39,7 @@
       (doseq [[id d] lctx :when (some? (:value d))]
         (vswap! (:lctx tc) assoc id d))
       tc)
-    (if-let [c *tc*]
-      (or @c (reset! c (ktc/mk-tc env)))
-      (ktc/mk-tc env))))
+    (fin/run-tc env)))
 
 (defn- kwhnf
   "Kernel WHNF of `t` with heartbeat cap `cap` (~30x faster than meta-layer `r/whnf`, and
@@ -589,8 +583,8 @@
       :else false)))
 
 (defn simple-hyp?
-  "Is hypothesis type `ty` already a simplified finite-atom Boolean expression (or a raw
-   `ans_and_truthy_ctx` answer hypothesis), where running `simp [clj_model] at hc` is wasted?"
+  "Is hypothesis type `ty` already a simplified finite-atom Boolean expression (or the
+   truthiness of a raw answer), where running `simp [clj_model] at hc` is wasted?"
   [ty]
   (when (= "Eq" (head-name ty))
     (let [[α l r] (args ty)]
