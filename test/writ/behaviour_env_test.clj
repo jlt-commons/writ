@@ -15,10 +15,12 @@
             [writ.spec.behaviour-run :as brun]
             [writ.spec.check-scope :as scope]
             [writ.spec.env-run :as env-run]
+            [writ.spec.laws :as laws]
             [writ.spec.recorded :as recorded]
             [writ.spec.state-search :as ss]
             [writ.spec.surface :refer [registry]]
             [writ.trace :as trace]
+            [writ.spec-demo.beacon-spec]
             [writ.spec-demo.courier-spec]
             [writ.spec-demo.ticker-forever-spec]
             [writ.spec-demo.lock-spec]
@@ -359,3 +361,69 @@
     (is (= #{:a} (scope/within (env-run/eval-in ns-sym form))))
     (binding [*ns* (the-ns ns-sym)] (eval '(def sets {:b 2})))
     (is (= #{:b} (scope/within (env-run/eval-in ns-sym form))))))
+
+(def ^:private sampled
+  "The runs a law's trials sampled (sampled-run), in order."
+  (atom []))
+
+(defn sampled-run
+  "Sample tictactoe's runs, and keep them; true."
+  [_]
+  (let [nm 'writ.spec-demo.tictactoe-spec
+        empty-board {:board (into {} (for [r [1 2 3], c [1 2 3]] [[r c] :empty])) :next :x}]
+    (swap! sampled into (map :trace (brun/walks (brun/machine-of nm (get @registry nm) #{}) empty-board 6)))
+    true))
+
+(defn- sampled-by
+  "[runs result] of a law whose trials each sample tictactoe's runs, tried with seed."
+  [seed]
+  (reset! sampled [])
+  (let [r (laws/test-law {:ev (laws/evaluator 'writ.behaviour-env-test) :tenv {}}
+                         {:name 'l :prop '(forall [b Bool] (writ.behaviour-env-test/sampled-run b))}
+                         {:trials 3 :seed seed :max-size 5})]
+    [@sampled r]))
+
+(deftest the-runs-a-law-samples-are-its-seed's
+  (let [[runs r] (sampled-by 7)]
+    (is (= :tested (:status r)) (pr-str r))
+    (is (= (* 3 brun/env-samples) (count runs)))
+    (is (< 1 (count (distinct (partition brun/env-samples runs))))
+        "one input, sampled again, runs other choices")
+    (is (= runs (first (sampled-by 7))) "whatever ran before it")
+    (is (not= runs (first (sampled-by 8))) "another seed, other runs")))
+
+(deftest the-seed-a-law-reports-replays-its-runs
+  (let [[runs r] (sampled-by nil)]
+    (is (integer? (:seed r)))
+    (is (= runs (first (sampled-by (:seed r)))))))
+
+(deftest a-check-reads-a-named-predicate-as-it-is-now
+  ;; `(always ok?)`, ok? redefined between two checks of one process
+  (let [ns-sym 'writ.behaviour-env-test.named
+        define #(binding [*ns* (create-ns ns-sym)]
+                  (eval '(clojure.core/refer-clojure))
+                  (eval %))
+        ok? #(scope/within ((brun/pred-fn ns-sym 'ok?) 1))]
+    (define '(def ok? (fn [x] (= 1 x))))
+    (is (true? (ok?)))
+    (define '(def ok? (fn [x] (= 2 x))))
+    (is (false? (ok?)))))
+
+(deftest a-check-searches-the-graph-as-it-is-now
+  ;; the spec's `on` read again between two checks of one process, its event now always enabled
+  (let [nm 'writ.spec-demo.ticker-spec
+        was (get @registry nm)
+        deadlock #(scope/within (:deadlock (brun/env-search (str nm) {:n 0} 21 nil {})))]
+    (is (= 'wait (deadlock)))
+    (try
+      (binding [*ns* (the-ns nm)]
+        (eval '(on wait {:tick {:when (fn [_] true) :by (fn [x] (update x :n (fn [n] (mod (inc n) 5))))}})))
+      (is (nil? (deadlock)))
+      (finally (swap! registry assoc nm was)))))
+
+(deftest a-wrong-event-fn-is-judged-by-its-own-runs
+  ;; the search kept from the real fn's runs once answered for the stand-ins too
+  (let [r (spec/check 'writ.spec-demo.beacon-spec {:cache false :seed 1})
+        survivors (mapcat :survivors (:gaps r))]
+    (is (= :tested (some #(when (str/ends-with? (str (:law %)) "#deadlock") (:status %)) (:laws r))))
+    (is (not-any? #(str/includes? (str %) "the spec rejects") survivors) (pr-str survivors))))

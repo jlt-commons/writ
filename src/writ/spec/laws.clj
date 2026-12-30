@@ -662,9 +662,13 @@
 
 (defn test-law
   "Law's trials, its searches of a behaviour graph's states sharing one budget
-  (writ.spec.state-search/with-budget, of ctx's :search, the check's option)."
+  (writ.spec.state-search/with-budget, of ctx's :search, the check's option), and the runs
+  it samples drawn from its seed (with-samples).  With no :seed one is made here, as
+  test.check would, so the seed the result reports replays its samples too."
   [ctx law opts]
-  (ss/with-budget (:search ctx) #(test-law* ctx law opts)))
+  (let [seed (or (:seed opts) (System/currentTimeMillis))]
+    (ss/with-budget (:search ctx)
+      (fn [] (ss/with-samples seed #(test-law* ctx law (assoc opts :seed seed)))))))
 
 (defn- test-law*
   [ctx {:keys [name prop witness termination]} opts]

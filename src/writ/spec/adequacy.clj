@@ -8,6 +8,8 @@
             [writ.pattern :as p]
             [writ.check :as ck]
             [clojure.test.check.generators :as gen]
+            [writ.spec.check-scope :as scope]
+            [writ.spec.state-search :as ss]
             [writ.spec.surface :refer [defn-parts source-url]]
             [writ.spec.prop :refer [conforms? plain quant?]]
             [writ.spec.gen :refer [draw par-map type->gen]]
@@ -461,13 +463,18 @@
 
 (defn- standin-verdict
   "Do the laws that judge stand-in imp all hold with s* in v's place:
-  sampled, and run at the arguments imp names, if any?"
+  sampled, and run at the arguments imp names, if any?  In a scope of its
+  own, as a check of other code: a search kept from the real fn's runs, or
+  another stand-in's, says nothing of this one's."
   [{:keys [ctx props trials seed]} v qnm imp s*]
   (let [judges (standin-judges props imp)]
     (binding [*stand-ins* {v s*}]
-      (and (every? #(holds-sampled? ctx % trials seed) judges)
-           (not (and (:args imp)
-                     (some #(rejects-at? ctx % qnm (:args imp) 10 seed) judges)))))))
+      (scope/within
+        (ss/with-samples seed
+          (fn []
+            (and (every? #(holds-sampled? ctx % trials seed) judges)
+                 (not (and (:args imp)
+                           (some #(rejects-at? ctx % qnm (:args imp) 10 seed) judges))))))))))
 
 (defn- standin-survives?
   "Does stand-in imp of fn entry f survive the laws, so that it shows a

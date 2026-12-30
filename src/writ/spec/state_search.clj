@@ -65,6 +65,27 @@
         ms (long (or (:timeout-ms opts) timeout-ms))]
     {:left (volatile! n) :max n :ms ms :deadline (+ (System/nanoTime) (* 1000000 ms)) :n (volatile! 0)}))
 
+;; what runs sampled outside a law's trials and a check count by
+(def ^:private process-samples {:seed 0 :drawn (atom 0)})
+
+(def ^:dynamic *samples*
+  "What the runs sampled now draw their seeds from (sample-seed): {:seed :drawn}, :drawn an
+  atom of how many were sampled so far.  A law's trials have their own (with-samples)."
+  process-samples)
+
+(defn with-samples
+  "f called with the runs it samples drawn from seed, counted from none: the same runs
+  whatever was sampled before, by another law or another spec."
+  [seed f]
+  (binding [*samples* {:seed (or seed 0) :drawn (atom 0)}] (f)))
+
+(defn sample-seed
+  "A seed for a sampled run from x: *samples*' seed, x, and how many runs were sampled
+  before it, so the same input sampled again runs other choices."
+  [x]
+  (let [{:keys [seed drawn]} *samples*]
+    (bit-and (hash [seed x (swap! drawn inc)]) 0x7fffffff)))
+
 (defn with-budget
   "f called with one budget, of opts (a law's :search options, or nil for the defaults), for
   every search it makes, and one more of the same size for every sampled run (spending)."
