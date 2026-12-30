@@ -7,8 +7,7 @@
   fn over a value's alternatives, the uninterpreted fns a map of unknown
   size and a vector of unknown length are built of, and the value of a
   variable of each type."
-  (:require [writ.prove.term :as t :refer [head]]
-            [writ.kind :as kind]
+  (:require [writ.kind :as kind]
             [writ.solve :as solve]
             [writ.work :as work]))
 
@@ -169,13 +168,22 @@
         (contains? v :opaque) :opaque
         :else (give-up! "a value of no known shape")))
 
+(defn set-flags
+  "Observable collection flags of a `:set` representation: whether it is a
+  Clojure set, whether its elements are deduplicated, whether its elements
+  have a known order, and its collection kind."
+  [s]
+  [(boolean (:clj-set s)) (boolean (:distinct s)) (boolean (:ordered s)) (:kind s)])
+
 (defn- merge-key
-  "What must agree for two values to merge into one: their shape, and a
-  constant's kind, so that the kinds of an Any stay apart."
+  "What must agree for two values to merge into one: their shape, a
+  constant's kind so the kinds of an Any stay apart, a map's open tail,
+  and a set's observable collection flags."
   [v]
   (cond (contains? v :const) [:const (:ctype v)]
         ;; a record's value and a map that holds no other keys stay apart
         (:map v) [:map (mapv second (:map v)) (:rest v)]
+        (:set v) [:set (set-flags (:set v))]
         :else (shape v)))
 
 (def ^:dynamic *same*
@@ -290,13 +298,16 @@
 (defn- merge-sets
   "Two sets merged under c."
   [c sa sb]
-  {:set {:mem (fn [x] [:or [:and c ((:mem sa) x)] [:and [:not c] ((:mem sb) x)]])
-         :elems (when (and (:elems sa) (:elems sb))
-                  (vec (concat (for [[g v] (:elems sa)] [(conj-f c g) v])
-                               (for [[g v] (:elems sb)] [(conj-f [:not c] g) v]))))
-         :distinct (and (:distinct sa) (:distinct sb))
-         :clj-set (and (:clj-set sa) (:clj-set sb))
-         :elem (or (:elem sa) (:elem sb))}})
+  (let [elems (when (and (:elems sa) (:elems sb))
+                (vec (concat (for [[g v] (:elems sa)] [(conj-f c g) v])
+                             (for [[g v] (:elems sb)] [(conj-f [:not c] g) v]))))]
+    {:set (cond-> {:mem (fn [x] [:or [:and c ((:mem sa) x)] [:and [:not c] ((:mem sb) x)]])
+                   :elems elems
+                   :distinct (and (:distinct sa) (:distinct sb))
+                   :clj-set (and (:clj-set sa) (:clj-set sb))
+                   :elem (or (:elem sa) (:elem sb))}
+            (and (:ordered sa) (:ordered sb) elems) (assoc :ordered true)
+            (and (:kind sa) (= (:kind sa) (:kind sb))) (assoc :kind (:kind sa)))}))
 
 (defn- merge-shaped
   "Merge two values of one shape under c, by that shape."
@@ -322,7 +333,8 @@
     (:amap a) (merge-amaps st c a b)
     (:seqv a) (let [sa (:seqv a) sb (:seqv b)]
                 {:seqv (cond-> (assoc sa :sfx (mapv #(merge-values st c %1 %2) (:sfx sa) (:sfx sb)))
-                         (not= (:kind sa) (:kind sb)) (dissoc :kind))})
+                         (not= (:kind sa) (:kind sb)) (dissoc :kind)
+                         (not (and (:distinct sa) (:distinct sb))) (dissoc :distinct))})
     (contains? a :const) (merge-consts st c a b)
     :else (merge-shaped st c a b)))
 
@@ -375,6 +387,24 @@
   [st c f]
   (swap! st update :path conj c)
   (try (f) (finally (swap! st update :path pop))))
+
+(defn read-pol!
+  "Read the current evaluation polarity (:pos, :neg, or :both), recording that
+  evaluation consulted polarity so `run-once` only splits memo entries by polarity
+  when a body actually depends on it."
+  [st]
+  (swap! st update :pol-reads (fnil inc 0))
+  (:pol @st :both))
+
+(defn with-pol
+  "(f) with polarity p (:pos, :neg or :both) in st."
+  [st p f]
+  (let [old (:pol @st)]
+    (swap! st assoc :pol p)
+    (try (f) (finally (swap! st assoc :pol old)))))
+
+(defn flip-pol [p]
+  (case p :pos :neg :neg :pos :both))
 
 (defn- relevant-defs
   "The definitions and facts formulas fs depend on: those of the variables
@@ -452,12 +482,56 @@
            (do (record-throw! st true) :bottom)
            (throw e)))))
 
+(defn expand-atoms
+  "Expand formulas in `init` into `atoms` by flattening :and (including through
+  :def-of). Optional `on-node` fn `[def-of out p]` returns extra formulas to
+  enqueue for nodes that are not plain :and."
+  ([def-of atoms init] (expand-atoms def-of atoms init nil))
+  ([def-of atoms init on-node]
+   (loop [todo (vec init) out atoms]
+     (if-let [p (peek todo)]
+       (let [todo (pop todo)]
+         (cond
+           (or (true? p) (contains? out p)) (recur todo out)
+           (and (vector? p) (= :and (first p))) (recur (into todo (rest p)) (conj out p))
+           (and (symbol? p) (let [d (get def-of p)] (and (vector? d) (= :and (first d)))))
+           (recur (into todo (rest (get def-of p))) (conj out p))
+           :else (let [extra (when on-node (on-node def-of out p))]
+                   (recur (if (seq extra) (into todo extra) todo) (conj out p)))))
+       out))))
+
+(defn- path-atoms
+  "Positive and negative atoms implied syntactically by path (flattening :and,
+  including through :def-of). Cached per identical path vector on st."
+  [st path]
+  (if (empty? path)
+    #{}
+    (let [s @st]
+      (if (identical? path (:path-atoms-path s))
+        (:path-atoms s)
+        (let [out (expand-atoms (:def-of s) #{} path)]
+          (swap! st assoc :path-atoms-path path :path-atoms out)
+          out)))))
+
+(defn path-contradicts?
+  "Is guard g syntactically contradicted by path atoms?"
+  [atoms g]
+  (cond
+    (false? g) true
+    (empty? atoms) false
+    (and (vector? g) (= :and (first g))) (boolean (some #(path-contradicts? atoms %) (rest g)))
+    (and (vector? g) (= :not (first g))) (contains? atoms (second g))
+    :else (contains? atoms [:not g])))
+
 (defn lift
   "Apply f to each alternative of v, merging the results; an alternative
   on which Clojure throws is never taken, and the throw is noted."
   [st f v]
   (if (:union v)
-    (union-of st (vec (for [[g x] (:union v)] [g (on-path st g #(pruned st (fn [] (guarded st f x))))])))
+    (let [atoms (path-atoms st (:path @st))]
+      (union-of st (vec (for [[g x] (:union v)
+                              :when (not (path-contradicts? atoms g))]
+                          [g (on-path st g #(pruned st (fn [] (guarded st f x))))]))))
     (if (= :bottom v) :bottom (guarded st f v))))
 
 (defn lift2 [st f a b]
@@ -468,7 +542,14 @@
   [v]
   (cond
     (= :bottom v) true
-    (:union v) (into [:or] (for [[g x] (:union v)] (conj-f g (truth x))))
+    (:union v) (let [ds (for [[g x] (:union v)
+                              :let [t (conj-f g (truth x))]
+                              :when (not (false? t))]
+                          t)]
+                 (cond (some true? ds) true
+                       (empty? ds) false
+                       (= 1 (count ds)) (first ds)
+                       :else (into [:or] ds)))
     (contains? v :bool) (:bool v)
     (:nil v) false
     :else true))
@@ -703,7 +784,7 @@
 
 (defn- amap-of
   "A map of unknown size of type ty, (Map K V) or (Index :k R), over base b."
-  [st b ty]
+  [_ b ty]
   (let [ty (plain-type ty)]
     (if (kind/index-type? ty)
       (let [{k :key r :of} (kind/index-parts ty)
@@ -746,7 +827,7 @@
 (defn- merge-amaps
   "Two maps over one base, merged under c: the stores they share, then
   each one's own under its side of c."
-  [st c a b]
+  [_ c a b]
   (let [sa (:stores (:amap a)) sb (:stores (:amap b))
         n (count (take-while true? (map = sa sb)))
         guard (fn [g ss] (map (fn [[h k p v]] [(conj-f g h) k p v]) ss))]
@@ -764,7 +845,7 @@
 ;; filter and the like quantify over the slice's indices as a map's over
 ;; its keys.
 
-(defn- seq-len
+(defn seq-len
   "The length of sequence base b, never negative."
   [st b]
   (let [k [(:id b) (:args b) :len]]
@@ -852,9 +933,12 @@
       (merge-values st (define! st :bool [:> len 0]) (seq-elem st s (fold [:- [:+ off len] 1])) {:nil true}))))
 
 (defn seq-append
-  "s with the known elements xs after it."
+  "s with the known elements xs after it. Appending elements may introduce
+  duplicates, so any :distinct mark on the sequence is cleared."
   [s xs]
-  (update-in s [:seqv :sfx] into xs))
+  (if (seq xs)
+    (update s :seqv #(-> % (update :sfx into xs) (dissoc :distinct)))
+    s))
 
 ;; --- walking every entry of a map of unknown size ------------------------------
 
@@ -881,7 +965,7 @@
   {:view {:src src :proj proj :steps []}})
 
 (defn view-step [v step]
-  (update-in v [:view :steps] conj step))
+  (-> v (update-in [:view :steps] conj step) (update :view dissoc :kind)))
 
 (defn as-view
   "x as a view: a map of unknown size as its entries, a vector of unknown
@@ -936,48 +1020,6 @@
         w (var-value st facts kt (:tenv @st) 'witness)]
     (swap! st update :defs conj-all @facts)
     w))
-
-(defn- canon
-  "Term t with each fn's parameters renamed by position and depth, so two
-  copies of one fn literal, #(pos? %) read twice, are one term."
-  [t]
-  ((fn walk [t depth]
-     (cond
-       (and (vector? t) (= :fn (head t)))
-       (let [[_ ps body] t
-             qs (mapv #(symbol (str "%" depth "_" %)) (range (count ps)))]
-         [:fn qs (walk (t/subst body (zipmap ps qs)) (inc depth))])
-       (and (vector? t) (not= :lit (head t))) (mapv #(walk % depth) t)
-       :else t))
-   t 0))
-
-(defn fn-sig
-  "[id captured-terms] of fn value f: which fn it is -- a core or spec fn
-  by name, a literal by its code, a set or a keyword used as a fn, a
-  negation or composition of such -- and the integer terms of the values
-  it closes over; nil when that is unknown."
-  [f]
-  (cond
-    (:named f) [(:named f) []]
-    (:term f) (let [ts (map flat (vals (:env f)))]
-                (when (every? some? ts) [[(canon (:term f)) (keys (:env f))] (vec (apply concat ts))]))
-    (:derived f) (let [[op & parts] (:derived f)
-                       ps (map fn-sig parts)]
-                   (when (every? some? ps) [(into [op] (map first ps)) (vec (mapcat second ps))]))
-    (and (:set f) (:elems (:set f)) (every? (comp true? first) (:elems (:set f))))
-    (let [ts (map (comp flat second) (:elems (:set f)))]
-      (when (every? some? ts) [[:set (count ts)] (vec (apply concat ts))]))
-    (and (contains? f :const) (= :keyword (:ctype f)) (integer? (:const f))) [[:keyword (:const f)] []]
-    :else nil))
-
-(defn view-sig
-  "[id captured-terms]: what a view's filters and maps are, as fn-sig says
-  of each, or nil when one is unknown."
-  [v]
-  (let [parts (for [[kind f] (:steps (:view v))]
-                (when-let [[id ts] (fn-sig f)] [[kind id] ts]))]
-    (when (every? some? parts)
-      [(mapv first parts) (vec (mapcat second parts))])))
 
 (defn one [c] [:ite c 1 0])
 

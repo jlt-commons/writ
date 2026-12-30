@@ -1105,6 +1105,55 @@ The manifest covers these parts of an end-to-end code claim:
   does and `(apply + [nil])` is `(+ nil)`; it is re-associated only over
   integers. `(drop n (seq v))` is read as `(drop n v)` only for an integer
   `n`, as a vector's `drop` tests `n` before it is walked.
+  Symbolic evaluation reads `sort`, `sort-by`, `distinct`, ordered filtered
+  seqs, `(apply <= / < / >= / > xs)`, aggregates over filters closing over
+  maps, and record folds over sequences of unknown length (writ-6h6):
+  `(distinct xs)` is exact on known-length sequences (up to 16 elements), a
+  no-op on already-distinct collections, and a `:distinct` view step on
+  vectors and views of unknown length whose count is bounded in `[0, n]`,
+  at least 1 when non-empty, and equal to `n` iff elements are pairwise
+  distinct (failing side at fresh witness keys, holding side instantiated at
+  ground index pairs). Ordered filtered seqs support `vec`, `first`, `rest`,
+  `last`, `vector?` and `seq?`, while unordered sets never expose an element
+  order unless sorted. `fn-sig` / `sig-parts` read closed-over maps, vectors,
+  sets and unions so aggregates over filters closing over maps stay
+  consistent across equal closures. `(sort xs)` and `(sort-by k xs)` over
+  views of unknown length produce a fresh `:seqv` of the same count, ordered
+  by `<=` (or `<` for `sort` on already-distinct integer views), with
+  forward and backward membership connecting its elements to the source
+  view; `(apply <= / < / >= / > xs)` throws on empty and quantifies over
+  adjacent/ordered pairs. A record fold `(reduce f init xs)` over a `:seqv`
+  discovers preserved fields by fixed-point iteration and relates folds over
+  the same sequence and initial record by bisimulation induction checked in
+  the formula itself. Quantifier and distinctness axiom emission tracks
+  polarity (omitting dead antecedent axioms only), `lift` drops alternatives
+  syntactically contradicted by the current path, and `splits` splits
+  `(every? (fn [p] (and a b)) xs)` and non-recursive defn calls whose bodies
+  split (recording unfolded names for `verify`). Soundness invariants keep
+  these tight: `seq-append` clears `:distinct` (and `merge-same` intersects
+  it), `infer-view-type` and `view-key-type` widen or refuse `:seqv` suffixes
+  and `:amap` `:stores` of incompatible types before sorting and distinctness
+  witness generation, `sig-parts` and every `sig-set` variant (including
+  `:interval`) retain observable collection flags (`set-flags`: `:clj-set`,
+  `:distinct`, `:ordered`, `:kind`), `merge-key` partitions `:set` values by
+  `set-flags` (and `merge-sets` preserves matching `:ordered` and `:kind`) so
+  conditional merges never erase set/seq/vector identity, `fn-sig` encodes
+  callable set elements structurally via `sig-parts` instead of flattening
+  shapes,
+  `view-agg` keys aggregates by view `:proj` (`:keys`, `:vals`, `:entries`),
+  `core-set` / `clj-set` strip `:ordered` and `:kind` while `core-seq?`,
+  `core-contains?`, `apply-fn`, and `equal-seqs` distinguish actual Clojure sets
+  (`:clj-set`) from guarded vectors (`:kind :vector`, where `contains?` checks
+  integer index bounds `0 <= k < count`) and unordered distinct seqs so
+  `(seq #{x})` is `seq?` and never compares unequal to `[x]` by shape alone,
+  `set-conj` and `set-disj` build fresh `:set` maps (dropping stale `:interval`,
+  `:pred`, `:obj`, `:closed-elems`, and `:closed` metadata) whenever membership
+  changes, record-fold induction checks exact record shape, presence guards, field/store types (requiring guarded
+  `:index` equalities to be syntactically entailed by active guards), and
+  `seq-nth` elements (covering `:off` and `:sfx`), and `run-once` keys memos
+  by `:total` mode so hypothesis-cached bodies never skip totality obligations.
+  `symbolic.clj`, `coll.clj`, `evaluate.clj`, `fns.clj`, and `value.clj` are
+  repinned for these.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected
