@@ -591,40 +591,118 @@
    was left with `(not-any? true? active)` against `(active 0)`."
   '[List.any List.all Function.comp])
 
+(defn- expr-depth
+  "Memoized AST depth of Lean expression `x` (DAG-safe via IdentityHashMap)."
+  [x]
+  (let [memo (java.util.IdentityHashMap.)]
+    (letfn [(go [y]
+              (if-let [d (.get memo y)]
+                d
+                (let [d (case (e/tag y)
+                          :app (inc (max (go (e/app-fn y)) (go (e/app-arg y))))
+                          :lam (inc (max (go (e/lam-type y)) (go (e/lam-body y))))
+                          :forall (inc (max (go (e/forall-type y)) (go (e/forall-body y))))
+                          :let (inc (max (go (e/let-type y)) (max (go (e/let-value y)) (go (e/let-body y)))))
+                          :mdata (inc (go (e/mdata-expr y)))
+                          :proj (inc (go (e/proj-struct y)))
+                          0)]
+                  (.put memo y d)
+                  d)))]
+      (go x))))
+
+(defn max-model-depth
+  "Maximum AST depth among the definitions in `unfold` currently in `@state/lean-env`."
+  [unfold]
+  (let [env @state/lean-env]
+    (reduce (fn [acc sym]
+              (if-let [ci (env/lookup env (nm (str sym)))]
+                (if (env/def? ci) (max acc (expr-depth (:value ci))) acc)
+                acc))
+            0 unfold)))
+
+(def lazy-total-depth
+  "Model AST depth above which `clj_model_total` is tried lazily before monolithic `simp`.
+   Set to 200 so medium models (like msgset at depth 104–109, well below simp's maxRecDepth 512)
+   keep their faster `simp` -> `clj_model_total` path while deeper models try lazy walking first."
+  200)
+
+(def deep-model-depth
+  "Model AST depth above which monolithic `simp` risks exceeding `maxRecDepth = 512`, so
+   `clj_model_total` is preferred first over monolithic `simp` and `split`."
+  250)
+
+(defn open-record-pairs?
+  "Does any parameter in `pairs` carry an open record's rest (`CljM.V`)?"
+  [pairs]
+  (boolean (some #(some #{'CljM.V} (tree-seq coll? seq (second %))) pairs)))
+
+(defn dispatch-policy
+  "Centralized proof-strategy dispatch policy for a model with `pairs`, `unfold`, and `rec?`.
+   Returns `{:depth :rec? :open-record? :try-total-first? :skip-monolithic-simp?
+   :prefer-script-over-split?}`:
+   - recursive models (`rec?`) keep their recursive-script path (non-recursive depth checks off);
+   - non-recursive models with depth > `lazy-total-depth` try `clj_model_total` before `simp`;
+   - non-recursive models with depth > `deep-model-depth` avoid monolithic `simp` and,
+     when not carrying an open-record rest, prefer the script (`clj_model_total`) first while
+     allowing bounded `split` fallback."
+  [pairs unfold rec?]
+  (let [depth (if rec? 0 (max-model-depth unfold))
+        open-rec? (open-record-pairs? pairs)
+        deep? (and (not rec?) (> depth deep-model-depth))]
+    {:depth depth
+     :rec? (boolean rec?)
+     :open-record? open-rec?
+     :try-total-first? (and (not rec?) (> depth lazy-total-depth))
+     :skip-monolithic-simp? deep?
+     :prefer-script-over-split? (and deep? (not open-rec?))}))
+
 (defn compute-script
   "Case-split `pairs`' `case-split-types` parameters, simp with `unfold` and `clj_model`, lift
    what is left over a list to its elements (`lift-tactics`), then repeatedly split the `if`s
    and simp each branch with its conditions (simp_all, which also turns them into the
-   comparisons omega reads; a branch can expose a further `if`), omega. `rec?`: see
-   `parameter-split`."
+   comparisons omega reads; a branch can expose a further `if`), omega. Dispatch over model
+   depth and recursion is governed by `dispatch-policy`: deep non-recursive models try
+   `clj_model_total` lazily first while retaining `Option`/`Prod`/`Value`/`CljM.W*` parameter
+   splits when goals remain, avoiding monolithic `simp` past `deep-model-depth`.
+   `rec?`: see `parameter-split`."
   ([pairs unfold] (compute-script pairs unfold false))
   ([pairs unfold rec?]
-   (let [s (symbol simp-set)]
-     (vec (concat (keep (fn [[p t]] (parameter-split p t rec?)) pairs)
-                  [(list 'all_goals (list 'simp (conj (vec unfold) s)))]
-                  lift-tactics
-                  ;; follow the model's term, deciding its conditions and splitting only where
-                  ;; it cannot (writ.lean.clj-model.total); what it leaves, the splits below
-                  (when-not rec? ['(all_goals (try (clj_model_total)))])
-                  [
-                   ;; a recursive model's entry can apply a modelled function only once a branch
-                   ;; is split (`(Option.bind (dite …) g)`), so its branches unfold them too
-                   ;; a lookup in a map parameter leaves a search's answer (writ.lean.clj-model.maps),
-                   ;; split once no `if` is left
-                   (list 'repeat '(any_goals (first (split_ifs) (clj_model_split_find)))
-                         (list 'all_goals (list 'try (list 'simp_all (if rec? (conj (vec unfold) s) [s])))))
-                   ;; an every? or some over a list whose test did not compute under its binder
-                   ;; (an element looked up by its index), argued index by index
-                   '(all_goals (try (clj_model_pointwise)))]
-                  ;; what the lists lemmas leave about one end of an unsplit list (`(first xs)`
-                  ;; reads `List.head? (List.map e xs)`) closes once it is split, with an every?
-                  ;; or some over it (`List.all`/`List.any`) read at its first element
-                  (when-not rec?
-                    (mapcat (fn [[p _]]
-                              [(list 'all_goals (list 'try (list 'cases p)))
-                               (list 'all_goals (list 'try (list 'simp_all (into [s] list-split-simp))))])
-                            (filter (fn [[_ t]] (= 'List (if (seq? t) (first t) t))) pairs)))
-                  ['(all_goals (try (omega)))])))))
+   (let [s (symbol simp-set)
+         {:keys [try-total-first? skip-monolithic-simp?]} (dispatch-policy pairs unfold rec?)
+         param-splits (vec (keep (fn [[p t]] (parameter-split p t rec?)) pairs))
+         guarded-splits (mapv #(list 'all_goals %) param-splits)]
+     (if skip-monolithic-simp?
+       (if (seq guarded-splits)
+         (vec (concat ['(all_goals (try (clj_model_total)))]
+                      guarded-splits
+                      ['(all_goals (clj_model_total))]))
+         ['(clj_model_total)])
+       (vec (concat (when try-total-first? ['(all_goals (try (clj_model_total)))])
+                    (if try-total-first? guarded-splits param-splits)
+                    [(list 'all_goals (list 'simp (conj (vec unfold) s)))]
+                    lift-tactics
+                    ;; follow the model's term, deciding its conditions and splitting only where
+                    ;; it cannot (writ.lean.clj-model.total); what it leaves, the splits below
+                    (when-not rec? ['(all_goals (try (clj_model_total)))])
+                    [
+                     ;; a recursive model's entry can apply a modelled function only once a branch
+                     ;; is split (`(Option.bind (dite …) g)`), so its branches unfold them too
+                     ;; a lookup in a map parameter leaves a search's answer (writ.lean.clj-model.maps),
+                     ;; split once no `if` is left
+                     (list 'repeat '(any_goals (first (split_ifs) (clj_model_split_find)))
+                           (list 'all_goals (list 'try (list 'simp_all (if rec? (conj (vec unfold) s) [s])))))
+                     ;; an every? or some over a list whose test did not compute under its binder
+                     ;; (an element looked up by its index), argued index by index
+                     '(all_goals (try (clj_model_pointwise)))]
+                    ;; what the lists lemmas leave about one end of an unsplit list (`(first xs)`
+                    ;; reads `List.head? (List.map e xs)`) closes once it is split, with an every?
+                    ;; or some over it (`List.all`/`List.any`) read at its first element
+                    (when-not rec?
+                      (mapcat (fn [[p _]]
+                                [(list 'all_goals (list 'try (list 'cases p)))
+                                 (list 'all_goals (list 'try (list 'simp_all (into [s] list-split-simp))))])
+                              (filter (fn [[_ t]] (= 'List (if (seq? t) (first t) t))) pairs)))
+                    ['(all_goals (try (omega)))]))))))
 
 (defn model-unfold
   "The definitions a proof about `f` unfolds: its model `f.clj` and the modelled functions it

@@ -2131,7 +2131,11 @@ kernel theorem proved by induction, the invariant being the law's own
 continuation. The summary is only a hint: whatever script it picks, the kernel
 checks the proof against the same conformance statement, so a wrong hint costs
 time and no verdict. `hints` is outside the trusted base; `laws`' hash moved
-again for the call.
+again for the call. `laws/split-or-script!` also consults
+`writ.lean.clj-model.proof/dispatch-policy` so deep non-recursive closed models
+prefer the script (`clj_model_total`) before a bounded `split` fallback; both
+routes produce proof terms checked by the kernel against the same conformance
+statement (`laws`' hash moved for this dispatch change).
 
 A shell law over fakes (writ-3pl.3) is taken to the kernel by
 `writ.spec.fakes`, through the same `check-laws`. It binds

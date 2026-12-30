@@ -23,7 +23,12 @@
     run given to writ.run, checked against the .qnt's every draw), and the same run with the
     TLA+ original's evidence updates is accountable.  At n4_f2 no nil quorum can form (2
     correct processes, and faulty ones send no nil prevote); a search with the evidence
-    kept is out of reach (writ-c7d.151).
+    kept is out of reach.
+
+  Past these bounds, writ.quint-tendermint-induction-test has Lean's kernel check Agreement
+  and Validity at n4_f1 and Accountability at n4_f2, rounds unbounded and evidence kept, of a
+  model of the protocol written by hand in Lean.  Those theorems are about that model, not
+  about the Clojure model tested here.
 
   Then the census behind the search's cuts (quint-tendermint-spec's notes): the projection
   off the evidence, the full faulty Init and the evidence draws change no state the

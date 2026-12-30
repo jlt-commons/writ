@@ -28,6 +28,14 @@
                                 hc :- (= Bool c false), ha :- (= Bool (P a) true)]
          (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] α) a b c))
          '[(rw [hc]) (exact ha)])
+    (thm 'CljM.ans_cond_true_hyp '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                                   hc :- (= Bool c true), hb :- (=> (= Bool c true) (= Bool (P b) true))]
+         (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] α) a b c))
+         '[(rw [hc]) (exact (hb hc))])
+    (thm 'CljM.ans_cond_false_hyp '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                                    hc :- (= Bool c false), ha :- (=> (= Bool c false) (= Bool (P a) true))]
+         (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] α) a b c))
+         '[(rw [hc]) (exact (ha hc))])
     ;; an `if` on a Prop
     (thm 'CljM.ans_ite '[α :- Type, P :- (=> α Bool), p :- Prop, inst :- (Decidable p), a :- α, b :- α,
                          ha :- (=> p (= Bool (P a) true)), hb :- (=> (Not p) (= Bool (P b) true))]
@@ -97,6 +105,12 @@
     (thm 'CljM.and_true_of '[x :- Bool, y :- Bool, hx :- (= Bool x true), hy :- (= Bool y true)]
          '(= Bool (Bool.and x y) true)
          '[(rw [hx hy]) (rfl)])
+    (thm 'CljM.and_false_left '[x :- Bool, y :- Bool, hx :- (= Bool x false)]
+         '(= Bool (Bool.and x y) false)
+         '[(rw [hx]) (rfl)])
+    (thm 'CljM.and_false_right '[x :- Bool, y :- Bool, hy :- (= Bool y false)]
+         '(= Bool (Bool.and x y) false)
+         '[(rw [hy]) (cases x) (all_goals (rfl))])
     (thm 'CljM.or_true_left '[x :- Bool, y :- Bool, hx :- (= Bool x true)] '(= Bool (Bool.or x y) true)
          '[(rw [hx]) (rfl)])
     (thm 'CljM.or_true_right '[x :- Bool, y :- Bool, hy :- (= Bool y true)] '(= Bool (Bool.or x y) true)
@@ -154,6 +168,45 @@
          '(= Bool (q (Int.ofNat k)) true)
          '[(rw [CljM.all_idx] at h) (have h2 := (h k)) (rw [CljM.oall_range0] at h2) (cases hb (Nat.ble n k))
            (all_goals (simp_all)) (omega)])
+    ;; every? over (range n) implied by another (true -> true, or false -> false by contrapositive):
+    ;; relates List.all over (range n) of (List.set v i x) to v away from i without splitting v's elements
+    (thm 'CljM.all_range0_imp
+         '[p :- (=> Int Bool), q :- (=> Int Bool), n :- Nat,
+           hq :- (= Bool (List.all (CljM.rangeL 0 1 n) q) true),
+           h :- (forall [k Nat] (=> (< k n) (=> (= Bool (q (Int.ofNat k)) true) (= Bool (p (Int.ofNat k)) true))))]
+         '(= Bool (List.all (CljM.rangeL 0 1 n) p) true)
+         '[(apply CljM.all_range0_of) (intro k hk)
+           (exact (h k hk (CljM.all_range0_at q n k hk hq)))])
+    (thm 'CljM.all_range0_false_of
+         '[p :- (=> Int Bool), q :- (=> Int Bool), n :- Nat,
+           hq :- (= Bool (List.all (CljM.rangeL 0 1 n) q) false),
+           h :- (forall [k Nat] (=> (< k n) (=> (= Bool (p (Int.ofNat k)) true) (= Bool (q (Int.ofNat k)) true))))]
+         '(= Bool (List.all (CljM.rangeL 0 1 n) p) false)
+         '[(cases hp (List.all (CljM.rangeL 0 1 n) p))
+           (rfl)
+           (have hw := (CljM.all_false_true_range0 q p n hq hp))
+           (obtain [k hk hpk hqk] := hw)
+           (have hqt := (h k hk hpk))
+           (rw [hqt] at hqk)
+           (cases hqk)])
+    ;; collapsing a `Bool.rec` or rewriting a subterm inside a Bool hypothesis `P t = true`,
+    ;; and splitting a goal on a Bool condition
+    (thm 'CljM.hyp_cond_true '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                               hc :- (= Bool c true), h :- (= Bool (P (AT-Bool.rec (fn [_ :- Bool] α) a b c)) true)]
+         (P-of 'P 'b)
+         '[(rw [hc] at h) (exact h)])
+    (thm 'CljM.hyp_cond_false '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                                hc :- (= Bool c false), h :- (= Bool (P (AT-Bool.rec (fn [_ :- Bool] α) a b c)) true)]
+         (P-of 'P 'a)
+         '[(rw [hc] at h) (exact h)])
+    (thm 'CljM.hyp_congr '[α :- Type, P :- (=> α Bool), t :- α, u :- α,
+                           e :- (= α t u), h :- (= Bool (P t) true)]
+         (P-of 'P 'u)
+         '[(rw [e] at h) (exact h)])
+    (thm 'CljM.by_cases_bool '[Q :- Prop, c :- Bool,
+                               hf :- (=> (= Bool c false) Q), ht :- (=> (= Bool c true) Q)]
+         'Q
+         '[(cases c) (exact (hf rfl)) (exact (ht rfl))])
     (thm 'CljM.head_idx '[α :- Type, l :- (List α)] '(= (Option α) (List.head? l) (CljM.idx l 0))
          '[(cases l) (all_goals (rfl))])
     ;; `=` whose fuel is a state's size (writ-c7d.155): the fuel stepped by a numeral it is
@@ -323,4 +376,190 @@
                                 (Option.bind (Option.bind (CljM.mapC f it) (fn [rs :- CljM.V] (Option.some (CljM.V.vbool (CljM.allTruthy rs))))) g)
                                 (Option.bind (CljM.everyC f it) g) c))
          '[(cases c) (exact k) (revert k) (cases hm (CljM.mapC f it)) (intro k) (simp [Option.bind] at k) (rw [hP] at k) (simp at k)
-           (rename_i rs) (intro k) (rw [(CljM.everyC_of_mapC f it rs hm)]) (exact k)])]))
+           (rename_i rs) (intro k) (rw [(CljM.everyC_of_mapC f it rs hm)]) (exact k)])
+    ;; `(if test true (throw ...))` in a law's body, under the result decoder `k`: holds when
+    ;; `test` answers with a truthy value (`CljM.truthy (Option.getD test vnil) = true`)
+    (thm 'CljM.ans_check_truthy
+         '[β :- Type, P :- (=> (Option β) Bool), test :- (Option CljM.V),
+           v :- CljM.V, k :- (=> CljM.V (Option β)),
+           hk :- (= Bool (P (k v)) true),
+           ht :- (= Bool (CljM.truthy (Option.getD test CljM.V.vnil)) true)]
+         (P-of 'P '(Option.bind (Option.bind test (fn [r :- CljM.V]
+                                                    (AT-Bool.rec (fn [_ :- Bool] (Option CljM.V))
+                                                                 (AT-Option.none CljM.V) (Option.some v) (CljM.truthy r))))
+                                k))
+         '[(cases test) (simp [Option.getD CljM.truthy] at ht)
+           (rename_i r) (simp [Option.getD] at ht) (simp [Option.bind ht]) (exact hk)])
+    (thm 'CljM.ans_guard_truthy
+         '[P :- (=> (Option CljM.V) Bool), test :- (Option CljM.V), v :- CljM.V,
+           hv :- (= Bool (P (Option.some v)) true),
+           ht :- (= Bool (CljM.truthy (Option.getD test CljM.V.vnil)) true)]
+         (P-of 'P '(Option.bind test (fn [r :- CljM.V]
+                                       (AT-Bool.rec (fn [_ :- Bool] (Option CljM.V))
+                                                    (AT-Option.none CljM.V) (Option.some v) (CljM.truthy r)))))
+         '[(cases test) (simp [Option.getD CljM.truthy] at ht)
+           (rename_i r) (simp [Option.getD] at ht) (simp [Option.bind ht]) (exact hv)])
+    ;; `(and c1 c2)` in truthy-answer position: split into `c1` and `c2` independently so a
+    ;; chain of N conjuncts (e.g. a wide closed-record shape test) is walked in O(N) depth
+    (thm 'CljM.ans_and_truthy
+         '[c1 :- (Option CljM.V), c2 :- (Option CljM.V),
+           h1 :- (= Bool (CljM.truthy (Option.getD c1 CljM.V.vnil)) true),
+           h2 :- (= Bool (CljM.truthy (Option.getD c2 CljM.V.vnil)) true)]
+         '(= Bool (CljM.truthy (Option.getD
+                                 (Option.bind c1 (fn [t :- CljM.V]
+                                                   (AT-Bool.rec (fn [_ :- Bool] (Option CljM.V))
+                                                                (Option.some t) c2 (CljM.truthy t))))
+                                 CljM.V.vnil))
+             true)
+         '[(cases c1) (simp [Option.getD CljM.truthy] at h1)
+           (rename_i v) (simp [Option.getD] at h1) (simp [Option.bind h1]) (exact h2)])
+    ;; `(and c1 c2)` inside a bind (e.g. a law's precondition shape-test): when `c1` is
+    ;; unconditionally truthy, drop `c1` without splitting or polluting the local context
+    (thm 'CljM.ans_bind_and_true
+         '[β :- Type, P :- (=> (Option β) Bool), c1 :- (Option CljM.V), c2 :- (Option CljM.V),
+           k :- (=> CljM.V (Option β)),
+           h1 :- (= Bool (CljM.truthy (Option.getD c1 CljM.V.vnil)) true),
+           h2 :- (= Bool (P (Option.bind c2 k)) true)]
+         (P-of 'P '(Option.bind (Option.bind c1 (fn [t :- CljM.V]
+                                                   (AT-Bool.rec (fn [_ :- Bool] (Option CljM.V))
+                                                                (Option.some t) c2 (CljM.truthy t))))
+                                k))
+         '[(cases c1) (simp [Option.getD CljM.truthy] at h1)
+           (rename_i v) (simp [Option.getD] at h1) (simp [Option.bind h1]) (exact h2)])
+    ;; every? over a chain `it` via mapC: element-by-element without splitting on CljM.ord
+    (thm 'CljM.truthy_vbool '[b :- Bool] '(= Bool (CljM.truthy (CljM.V.vbool b)) b) '[(rfl)])
+    (thm 'CljM.truthy_vnil '[] '(= Bool (CljM.truthy CljM.V.vnil) false) '[(rfl)])
+    '(writ.lean.core/defn CljM.mapTruthy [f :- (=> CljM.V (Option CljM.V)), it :- CljM.V] Bool
+       (CljM.truthy (Option.getD (Option.bind (CljM.mapC f it)
+                                              (fn [rs :- CljM.V] (Option.some (CljM.V.vbool (CljM.allTruthy rs)))))
+                                 CljM.V.vnil)))
+    (thm 'CljM.every_eq_true
+         '[f :- (=> CljM.V (Option CljM.V)), v :- CljM.V, it :- CljM.V,
+           he :- (= (Option CljM.V) (CljM.elems v) (Option.some it)),
+           h :- (= Bool (CljM.mapTruthy f it) true)]
+         '(= (Option CljM.V) (CljM.every f v) (Option.some (CljM.V.vbool true)))
+         '[(simp [CljM.every he])
+           (revert h) (cases hm (CljM.mapC f it))
+           (intro h) (simp [CljM.mapTruthy hm Option.bind Option.getD CljM.truthy_vnil] at h)
+           (rename_i rs) (intro h)
+           (simp [CljM.mapTruthy hm Option.bind Option.getD CljM.truthy_vbool] at h)
+           (cases ho (CljM.ord v))
+           (simp [hm h])
+           (rw [(CljM.everyC_of_mapC f it rs hm)]) (simp [h])])
+    (thm 'CljM.ans_every_truthy
+         '[f :- (=> CljM.V (Option CljM.V)), v :- CljM.V, it :- CljM.V,
+           he :- (= (Option CljM.V) (CljM.elems v) (Option.some it)),
+           h :- (= Bool (CljM.mapTruthy f it) true)]
+         '(= Bool (CljM.truthy (Option.getD (CljM.every f v) CljM.V.vnil)) true)
+         '[(rw [(CljM.every_eq_true f v it he h)]) (rfl)])
+    (thm 'CljM.mapTruthy_vnil
+         '[f :- (=> CljM.V (Option CljM.V))]
+         '(= Bool (CljM.mapTruthy f CljM.V.vnil) true)
+         '[(rfl)])
+    (thm 'CljM.mapTruthy_vcons
+         '[f :- (=> CljM.V (Option CljM.V)), h :- CljM.V, t :- CljM.V,
+           hh :- (= Bool (CljM.truthy (Option.getD (f h) CljM.V.vnil)) true),
+           ht :- (= Bool (CljM.mapTruthy f t) true)]
+         '(= Bool (CljM.mapTruthy f (CljM.V.vcons h t)) true)
+         '[(revert hh) (cases hf (f h))
+           (intro hh) (simp [Option.getD CljM.truthy_vnil] at hh)
+           (rename_i y) (intro hh) (revert ht) (cases hm (CljM.mapC f t))
+           (intro ht) (simp [CljM.mapTruthy hm Option.bind Option.getD CljM.truthy_vnil] at ht)
+           (rename_i rs) (intro ht)
+           (simp [Option.getD] at hh)
+           (simp [CljM.mapTruthy hm Option.bind Option.getD CljM.truthy_vbool] at ht)
+           (simp [CljM.mapTruthy CljM.mapC hf hm Option.bind Option.getD CljM.allTruthy CljM.truthy_vbool hh ht])])
+    (thm 'CljM.mapTruthy_appendC
+         '[f :- (=> CljM.V (Option CljM.V)), a :- CljM.V, b :- CljM.V,
+           ha :- (= Bool (CljM.mapTruthy f a) true),
+           hb :- (= Bool (CljM.mapTruthy f b) true)]
+         '(= Bool (CljM.mapTruthy f (CljM.appendC a b)) true)
+         '[(revert ha) (induction a)
+           (all_goals (simp [CljM.appendC]))
+           (all_goals (try (intro _)))
+           (all_goals (try (exact hb)))
+           (rename_i h t ih1 ih2 ha)
+           (revert ha) (cases hf (f h))
+           (intro ha) (simp [CljM.mapTruthy CljM.mapC hf Option.bind Option.getD CljM.truthy_vnil] at ha)
+           (rename_i y) (cases hm (CljM.mapC f t))
+           (intro ha) (simp [CljM.mapTruthy CljM.mapC hf hm Option.bind Option.getD CljM.truthy_vnil] at ha)
+           (rename_i rs) (intro ha)
+           (simp [CljM.mapTruthy CljM.mapC hf hm Option.bind Option.getD CljM.truthy_vbool CljM.allTruthy] at ha)
+           (refine' (CljM.mapTruthy_vcons f h (CljM.appendC t b) _ _))
+           (simp [hf Option.getD (And.left ha)])
+           (apply ih2)
+           (simp [CljM.mapTruthy hm Option.bind Option.getD CljM.truthy_vbool (And.right ha)])])
+    (thm 'CljM.mapTruthy_bool_rec
+         '[f :- (=> CljM.V (Option CljM.V)), a :- CljM.V, b :- CljM.V, c :- Bool,
+           ha :- (= Bool (CljM.mapTruthy f a) true),
+           hb :- (= Bool (CljM.mapTruthy f b) true)]
+         '(= Bool (CljM.mapTruthy f (AT-Bool.rec (fn [_ :- Bool] CljM.V) a b c)) true)
+         '[(cases c) (exact ha) (exact hb)])
+    (thm 'CljM.mapTruthy_encListC
+         '[α :- Type, e :- (=> α CljM.V), f :- (=> CljM.V (Option CljM.V)), xs :- (List α),
+           h :- (forall [x :- α] (= Bool (CljM.truthy (Option.getD (f (e x)) CljM.V.vnil)) true))]
+         '(= Bool (CljM.mapTruthy f (CljM.encListC e xs)) true)
+         '[(induction xs) (rfl) (rename_i x t ih)
+           (exact (CljM.mapTruthy_vcons f (e x) (CljM.encListC e t) (h x) ih))])
+    (thm 'CljM.mapTruthy_lchain_map
+         '[α :- Type, e :- (=> α CljM.V), f :- (=> CljM.V (Option CljM.V)), xs :- (List α),
+           h :- (forall [x :- α] (= Bool (CljM.truthy (Option.getD (f (e x)) CljM.V.vnil)) true))]
+         '(= Bool (CljM.mapTruthy f (CljM.lchain (List.map e xs))) true)
+         '[(induction xs) (rfl) (rename_i x t ih)
+           (exact (CljM.mapTruthy_vcons f (e x) (CljM.lchain (List.map e t)) (h x) ih))])
+    ;; `conj` onto a set whose element membership always answers: stays a `vset` without
+    ;; splitting the surrounding state
+    (thm 'CljM.isSome_memC_vnil
+         '[x :- CljM.V]
+         '(= Bool (Option.isSome (CljM.memC x CljM.V.vnil)) true)
+         '[(rfl)])
+    (thm 'CljM.isSome_memC_vcons
+         '[x :- CljM.V, h :- CljM.V, t :- CljM.V,
+           hh :- (= Bool (Option.isSome (CljM.keq x h)) true),
+           ht :- (= Bool (Option.isSome (CljM.memC x t)) true)]
+         '(= Bool (Option.isSome (CljM.memC x (CljM.V.vcons h t))) true)
+         '[(simp [CljM.memC]) (cases hk (CljM.keq x h))
+           (simp [hk] at hh) (rename_i q) (cases q) (simp [Option.bind ht]) (rfl)])
+    (thm 'CljM.isSome_memC_encListC
+         '[α :- Type, e :- (=> α CljM.V), x :- CljM.V, xs :- (List α),
+           h :- (forall [y :- α] (= Bool (Option.isSome (CljM.keq x (e y))) true))]
+         '(= Bool (Option.isSome (CljM.memC x (CljM.encListC e xs))) true)
+         '[(induction xs) (rfl) (rename_i y t ih)
+           (have hy := (h y))
+           (simp [CljM.encListC CljM.memC])
+           (cases hk (CljM.keq x (e y)))
+           (simp [hk] at hy)
+           (rename_i q) (cases q) (simp [Option.bind ih]) (rfl)])
+    (thm 'CljM.isSome_memC_appendC
+         '[x :- CljM.V, a :- CljM.V, b :- CljM.V,
+           ha :- (= Bool (Option.isSome (CljM.memC x a)) true),
+           hb :- (= Bool (Option.isSome (CljM.memC x b)) true)]
+         '(= Bool (Option.isSome (CljM.memC x (CljM.appendC a b))) true)
+         '[(revert ha) (induction a)
+           (all_goals (simp [CljM.appendC]))
+           (all_goals (try (intro _)))
+           (all_goals (try (exact hb)))
+           (rename_i h t ih1 ih2 ha)
+           (revert ha) (cases hk (CljM.keq x h))
+           (intro ha) (simp [CljM.memC hk Option.bind] at ha)
+           (rename_i q) (cases q)
+           (intro ha) (simp [CljM.memC hk Option.bind] at ha)
+           (simp [CljM.memC hk Option.bind (ih2 ha)])
+           (intro _) (simp [CljM.memC hk Option.bind])])
+    (thm 'CljM.isSome_memC_bool_rec
+         '[x :- CljM.V, a :- CljM.V, b :- CljM.V, c :- Bool,
+           ha :- (= Bool (Option.isSome (CljM.memC x a)) true),
+           hb :- (= Bool (Option.isSome (CljM.memC x b)) true)]
+         '(= Bool (Option.isSome (CljM.memC x (AT-Bool.rec (fn [_ :- Bool] CljM.V) a b c))) true)
+         '[(cases c) (exact ha) (exact hb)])
+    (thm 'CljM.conj1_vset_some
+         '[it :- CljM.V, x :- CljM.V,
+           h :- (= Bool (Option.isSome (CljM.memC x it)) true)]
+         '(= (Option CljM.V) (CljM.conj1 (CljM.V.vset it) x)
+             (Option.some (CljM.V.vset (AT-Bool.rec (fn [_ :- Bool] CljM.V)
+                                                    (CljM.appendC it (CljM.V.vcons x CljM.V.vnil))
+                                                    it
+                                                    (Option.getD (CljM.memC x it) false)))))
+         '[(simp [CljM.conj1]) (cases hm (CljM.memC x it))
+           (simp [hm] at h)
+           (rename_i q) (cases q) (all_goals (simp [Option.bind Option.getD]))])]))
