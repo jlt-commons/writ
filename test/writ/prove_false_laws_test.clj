@@ -202,3 +202,22 @@
 
 (deftest a-counterexample-of-a-type-with-no-values-here-is-none
   (is (not (proved? '[ds (Vec Double)] '(not (subvec ds 1))))))
+
+(deftest nth-of-nil-is-nil-at-any-index
+  (refused
+    '[[[v (Vec Int)] (= 7 (nth (seq v) -1)) {v []}]
+      [[o (Opt (Vec Int))] (= 7 (nth o -1)) {o nil}]
+      [[s (Set Int)] (= 7 (nth (seq s) -1)) {s #{}}]
+      [[m (Map Int Int)] (= 7 (nth (keys m) -1)) {m {}}]])
+  (all-proved
+    '[[[v (Vec Int)] (= 7 (nth v -1 7))]
+      [[o (Opt (Vec Int))] (=> (nil? o) (nil? (nth o -1)))]]))
+
+(deftest nth-with-a-default-at-a-negative-index
+  (refused
+    '[[[v (Vec Int) i Int] (=> (< i 0) (= 1 (nth (cons 1 v) i 7))) {v [] i -1}]
+      [[v (Vec Int) i Int] (=> (<= i 0) (= 1 (nth (into [1] v) i 7))) {v [] i -1}]])
+  (all-proved
+    '[[[v (Vec Int) i Int] (=> (= i 0) (= 1 (nth (cons 1 v) i 7)))]])
+  (is (thrown? Throwable (nth (cons 1 [2]) -1)))
+  (is (not (proved? '[v (Vec Int) i Int] '(=> (<= i 0) (= 1 (nth (cons 1 v) i))) :total true))))

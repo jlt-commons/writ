@@ -1186,6 +1186,9 @@ The manifest covers these parts of an end-to-end code claim:
   fn mapped or filtered over a view is run at any element (`step-view`), as
   a count reads none; an argument that threw makes its call throw; and
   `(contains? #{} x)` still evaluates `x`.
+- **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
+  took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
+  known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.
 - **Induction hypotheses:** a proof says a law holds or throws, but
   `writ.prove.scheme/ih-for` takes the law at a smaller value as true. So the
   cases of an induction with hypotheses are proved under `:total`, where a
