@@ -30,7 +30,7 @@
   "How many processes a slow namespace is split over."
   '{writ.starved-test 4, writ.prove-test 3, writ.proof-test 2, writ.spec-test 2, writ.graph-test 2
     writ.lean.clj-model-laws-test 4, writ.lean.clj-model-rec-test 2
-    writ.behaviour-env-test 2, writ.behaviour-invariant-test 2, writ.ewd840-every-n-test 3})
+    writ.behaviour-env-test 2, writ.behaviour-invariant-test 2, writ.ewd840-every-n-test 4})
 
 (def ^:private seconds
   "Each task's time on a CI runner, four tasks at a time, in seconds on the slowest CPU GitHub
@@ -41,10 +41,10 @@
   task's wall time over its runner's CPU factor). Only used to balance WRIT_TEST_PART's
   parts; the runner prints measured against estimated time so stale ones show."
   {"writ.behaviour-invariant-test:1/2" 1700, "writ.lean.clj-model-rules-test" 200,
-    "writ.lean.clj-model-desugar-test" 120, "writ.ewd840-every-n-test:1/3" 370, "writ.invariant-kernel-test" 1590,
+    "writ.lean.clj-model-desugar-test" 120, "writ.ewd840-every-n-test:1/4" 1400, "writ.invariant-kernel-test" 1590,
     "writ.open-records-test" 1550, "writ.liveness-test" 1430, "writ.synthesis-test" 1390,
     "writ.behaviour-env-test:1/2" 1330, "writ.lean.clj-model-laws-test:0/4" 960,
-    "writ.lean.clj-model-rec-test:0/2" 1000, "writ.action-vars-test" 1230,
+    "writ.lean.clj-model-rec-test:0/2" 360, "writ.action-vars-test" 1230,
     "writ.lean.clj-model-laws-test:3/4" 1150, "writ.event-vars-test" 1150,
     "writ.lean.clj-model-seq-conj-test" 1080, "writ.quint-temporal-test" 1050,
     "writ.vacuous-obligation-test" 1030,
@@ -55,11 +55,11 @@
     "writ.lean.clj-model-lemmas-test" 300, "writ.lean.clj-model-hints-test" 250,
     "writ.behaviour-env-test:0/2" 720, "writ.bundle-laws-test" 760, "writ.action-props-test" 960,
     "writ.order-test" 820, "writ.quint-lock-kernel-test" 860, "writ.action-live-test" 630,
-    "writ.ewd840-every-n-test:2/3" 2050, "writ.lean.clj-model-values-test" 620,
+    "writ.ewd840-every-n-test:2/4" 1250, "writ.ewd840-every-n-test:3/4" 1150, "writ.lean.clj-model-values-test" 620,
     "writ.families-test" 600, "writ.lean.clj-model-init-forms-test" 590,
     "writ.lean.clj-model-records-test" 560, "writ.quint-action-props-test" 520,
     "writ.behaviour-routing-test" 520, "writ.lean.clj-model-maps-test" 510, "writ.quint-lightclient-test" 320,
-    "writ.quint-tendermint-test" 330, "writ.string-records-test" 60, "writ.quint-tendermint-validity-kernel-test" 450, "writ.lean.clj-model-string-records-test" 460, "writ.quint-tendermint-msgset-test" 800, "writ.quint-votes-test" 730,
+    "writ.quint-tendermint-test" 440, "writ.quint-tendermint-induction-test" 120, "writ.string-records-test" 300, "writ.quint-tendermint-validity-kernel-test" 2250, "writ.lean.clj-model-string-records-test" 460, "writ.quint-tendermint-msgset-test" 1900, "writ.quint-votes-test" 1030,
     "writ.event-basis-test" 500, "writ.private-vars-test" 480, "writ.lean.clj-model-lists-test" 420,
     "writ.lean.clj-model-arities-test" 460, "writ.prove-closed-records-test" 460,
     "writ.behaviour-concurrency-test" 430, "writ.lean.clj-model-proof-test" 420,
@@ -68,10 +68,10 @@
     "writ.behaviour-temporal-test" 420, "writ.lean.action-live-test" 390,
     "writ.behaviour-loops-test" 390, "writ.lean.clj-model-seq-strings-test" 420,
     "writ.behaviour-interface-test" 420, "writ.lean.ensure-session-test" 370, "writ.lean.check-memory-test" 360,
-    "writ.lean.clj-model-contract-test" 350, "writ.lean.clj-model-total-test" 740, "writ.lean.clj-model-state-test" 350,
+    "writ.lean.clj-model-contract-test" 350, "writ.lean.clj-model-total-test" 1250, "writ.lean.clj-model-state-test" 350,
     "writ.lean.clj-model-test" 350, "writ.lean.action-test" 330,
     "writ.lean.clj-model-finite-test" 380, "writ.quint-ics20-test" 330,
-    "writ.ewd840-every-n-test:0/3" 540, "writ.lean.clj-model-split-test" 360,
+    "writ.ewd840-every-n-test:0/4" 1400, "writ.lean.clj-model-split-test" 360,
     "writ.lean.clj-model-sources-test" 370, "writ.ground-check-test" 250,
     "writ.quint-contracts-test" 240, "writ.run-test" 210, "writ.termination-test" 210,
     "writ.behaviour-data-chain-test" 220, "writ.behaviour-orders-test" 240, "writ.spec-test:0/2" 170, "writ.quint-ics23-test" 140,
@@ -81,7 +81,7 @@
     "writ.vars-guards-walks-test" 120, "writ.symbolic-test" 120, "writ.proof-test:0/2" 120,
     "writ.prove-test:2/3" 120, "writ.lean.clj-core-conformance-test" 110, "writ.proof-test:1/2" 100,
     "writ.lean.clj-model-colls-test" 100, "writ.bundle-test" 90, "writ.bundle-trust-test" 90,
-    "writ.bench-test" 90, "writ.bundle-generated-test" 80, "writ.lean.clj-model-rec-test:1/2" 80,
+    "writ.bench-test" 90, "writ.bundle-generated-test" 80, "writ.lean.clj-model-rec-test:1/2" 390,
     "writ.graph-test:0/2" 80, "writ.starved-test:0/4" 70, "writ.prove-test:1/3" 70,
     "writ.behaviour-step-laws-test" 60, "writ.step-callers-test" 60, "writ.starved-test:2/4" 60,
     "writ.trusted-base-test" 90, "writ.starved-test:1/4" 60, "writ.speed-test" 50,
@@ -101,7 +101,7 @@
     "writ.quint-effects-conformance-test" 10, "writ.steps-test" 10, "writ.exact-state-keys-test" 10,
     "writ.recorded-test" 10, "writ.recorded-values-test" 10, "writ.behaviour-plan-test" 10,
     "writ.prove-nan-test" 10, "writ.model-search-test" 10, "writ.model-search-store-test" 40, "writ.arms-test" 10,
-    "writ.fakes-test" 10, "writ.fakes-store-test" 160, "writ.literal-test" 10, "writ.brand-test" 10, "writ.fit-counts-test" 10,
+    "writ.fakes-test" 10, "writ.fakes-store-test" 520, "writ.literal-test" 10, "writ.brand-test" 10, "writ.fit-counts-test" 10,
     "writ.type-graph-steps-test" 10, "writ.instrument-wrap-test" 10, "writ.split-test" 10,
     "writ.spec-of-test" 10, "writ.vet-test" 10, "writ.elicit-test" 10, "writ.gaps-test" 10,
     "writ.symbolic-finite-test" 10, "writ.prove-action-laws-test" 10, "writ.suite-test" 10,

@@ -840,15 +840,34 @@
   [t]
   (boolean (::split/open-rest (ex-data t))))
 
+(def ^:private deep-split-fallback-steps
+  "Bounded branch limit for `split/check-split-conforms!` fallback after the deep-model script fails."
+  64)
+
 (defn- split-or-script!
-  "Prove law model `n` by reduction, split where a decision is stuck (writ.lean.clj-model.split),
-   and by the script what that cannot; not when the reduction is stuck on an open record's
-   other entries, which the script knows no more of (it would spend the budget, or the
-   memory, before it gave up)."
+  "Prove law model `n` by reduction and splits (writ.lean.clj-model.split) or by the script,
+   choosing order via `proof/dispatch-policy`:
+   - deep non-recursive closed models prefer the script (`clj_model_total`) first, retaining a
+     bounded `split` fallback when the script fails cleanly (not on budget);
+   - all other models try `split` first and fall back to the script unless stuck on an open
+     record's other entries (which the script knows no more of)."
   [n]
-  (try (split/check-split-conforms! n)
-       (catch Throwable t
-         (if (open-rest? t) (throw t) (script-after! n t)))))
+  (let [{:keys [pairs]} (b/info n)
+        {:keys [prefer-script-over-split?]}
+        (proof/dispatch-policy pairs (proof/model-unfold n) (proof/recursive-model? n))]
+    (if prefer-script-over-split?
+      (try (b/prove-conforms! n [])
+           (catch Throwable t
+             (if (config/budget-error? t)
+               (throw t)
+               (try (split/check-split-conforms! n {:steps deep-split-fallback-steps})
+                    (catch Throwable t2
+                      (if (or (config/budget-error? t2) (open-rest? t2))
+                        (throw t2)
+                        (throw t)))))))
+      (try (split/check-split-conforms! n)
+           (catch Throwable t
+             (if (open-rest? t) (throw t) (script-after! n t)))))))
 
 (defn- retry-case!
   "Law model `n`, its script having failed with t, tried again: in throw mode, or over a fn

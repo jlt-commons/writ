@@ -649,9 +649,10 @@
    groups first)."
   [f]
   (let [{:keys [params statement pairs codecs ret-codec model-name mode]} (info f)
-        cname (str f)]
-    (proof/prepare! model-name codecs ret-codec)
-    (if (proof/recursive-model? cname)
+        cname (str f)
+        rec? (proof/recursive-model? cname)]
+    (proof/prepare! model-name codecs ret-codec {:recursive? rec?})
+    (if rec?
       ((requiring-resolve 'writ.lean.clj-model.recursion/recursive-script)
        params statement
        (proof/compute-script (mapv (fn [[p t]] [p t]) pairs) (proof/model-unfold cname) true)
