@@ -34,7 +34,7 @@
                                      (and (vector? t) (not= :lit (first t))) (some rd (rest t))
                                      :else false))]
     (when (and (= :fn (first (:term fv))) (= 2 (count ps))
-               (vector? body) (= [:call 'assoc] (subvec body 0 2)) (= 5 (count body))
+               (vector? body) (= 5 (count body)) (= [:call 'assoc] (subvec body 0 2))
                (= acc (nth body 2)) (key-of? (nth body 3))
                (not (reads-acc-elsewhere? (nth body 4))))
       (fn [init]

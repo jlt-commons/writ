@@ -221,3 +221,7 @@
     '[[[v (Vec Int) i Int] (=> (= i 0) (= 1 (nth (cons 1 v) i 7)))]])
   (is (thrown? Throwable (nth (cons 1 [2]) -1)))
   (is (not (proved? '[v (Vec Int) i Int] '(=> (<= i 0) (= 1 (nth (cons 1 v) i))) :total true))))
+
+(deftest a-fold-of-a-map-whose-step-is-nil-is-read
+  (refused
+    '[[[m (Map Int Int)] (some? (reduce (fn [q p] nil) 1 m)) {m {0 0}}]]))
