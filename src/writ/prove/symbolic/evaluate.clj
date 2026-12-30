@@ -3,15 +3,18 @@
   defn of the target or the spec applied to values, and the clojure.core
   fns that call back into evaluation."
   (:require [writ.prove.term :as t :refer [head]]
-            [writ.prove.symbolic.value :refer [alts as-view concrete conj-f define! expand-atoms flat
-                                               flip-pol fold fresh! facts! give-up! guarded guarded-elems max-gen
-                                               note-walk! int-of lift lift2 lit-value merge-values off-path on-path path-mark
-                                               opaque-rest opaque-seq? path-contradicts? plain-type plus? pruned
-                                               record-throw! seq-append seq-count seq-len
-                                               seq-nth seq-of seq-rest shape step! template throws!
-                                               truth unmark marks read-pol! view-of with-pol witness-key *same*]]
-            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn from-concrete negated ordered
-                                              run-steps same-equal view-agg with-same]]
+            [writ.prove.symbolic.state :refer [give-up! step! fresh! define! conj-f throws! record-throw!
+                                               path-mark facts! off-path on-path read-pol! with-pol flip-pol
+                                               pruned guarded expand-atoms path-contradicts? flat fold]]
+            [writ.prove.symbolic.value :refer [lit-value alts shape *same* marks unmark merge-values lift lift2
+                                               truth int-of guarded-elems note-walk! seq-of opaque-seq? concrete
+                                               opaque-rest]]
+            [writ.prove.symbolic.unbounded :refer [plain-type template max-gen seq-len seq-count seq-nth seq-rest
+                                                   seq-append view-of as-view plus?]]
+            [writ.prove.symbolic.vars :refer [witness-key]]
+            [writ.prove.symbolic.coll :refer [same-equal with-same ordered amap-lookup run-steps from-concrete
+                                              apply-fn]]
+            [writ.prove.symbolic.views :refer [negated view-agg]]
             [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole]]))
 
 (declare core* app-body ev uninterpreted-value)

@@ -1157,8 +1157,13 @@ The manifest covers these parts of an end-to-end code claim:
   `:index` equalities to be syntactically entailed by active guards), and
   `seq-nth` elements (covering `:off` and `:sfx`), and `run-once` keys memos
   by `:total` mode so hypothesis-cached bodies never skip totality obligations.
-  `symbolic.clj`, `coll.clj`, `evaluate.clj`, `fns.clj`, and `value.clj` are
-  repinned for these.
+  The evaluation is `symbolic.clj` and, under `symbolic/`, `state.clj` (fresh
+  names, paths and throws), `value.clj` (values, merging and lifting),
+  `unbounded.clj` (maps and vectors of unknown size), `vars.clj` (a
+  variable's value by its type), `coll.clj` (equality, lookups, applying a
+  fn), `signature.clj` (which fn a fn value is), `views.clj` (quantifiers,
+  aggregates, `distinct` and `sort`), `fns.clj` and `evaluate.clj`. All are
+  pinned.
   `writ.prove-false-laws-test` keeps false laws the symbolic prover used to
   prove, most of them because it read a call as a throw, which a partial
   proof takes as done, where Jolt returns a value. What it assumes now:

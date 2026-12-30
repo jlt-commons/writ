@@ -78,10 +78,13 @@
   the solver's certificate for it."
   (:require [writ.prove.term :as t :refer [head]]
             [writ.solve :as solve]
-            [writ.prove.symbolic.value :as value :refer [code! conj-f const? max-gen
-                                                         plain-type rebuild state template
-                                                         var-value view-base with-pol]]
-            [writ.prove.symbolic.coll :refer [apply-fn fn-sig view-at view-sig]]
+            [writ.prove.symbolic.state :refer [state code! conj-f with-pol]]
+            [writ.prove.symbolic.value :as value :refer [const? rebuild]]
+            [writ.prove.symbolic.unbounded :refer [plain-type template max-gen view-base]]
+            [writ.prove.symbolic.vars :refer [var-value]]
+            [writ.prove.symbolic.coll :refer [apply-fn]]
+            [writ.prove.symbolic.signature :refer [fn-sig view-sig]]
+            [writ.prove.symbolic.views :refer [view-at]]
             [writ.prove.symbolic.evaluate :as evaluate]))
 
 (declare pin decode prove*)

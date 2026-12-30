@@ -2,22 +2,23 @@
   "The clojure.core fns symbolic evaluation runs on values: a handler each,
   by name, in handlers.  Those here run no term of their own; the ones
   that call back into evaluation are in writ.prove.symbolic.evaluate."
-  (:require [writ.prove.symbolic.value :refer [own-entry? obj alts amap-store as-map as-view compare-int conj-f
-                                               define! fold forced? fresh! facts! give-up! guarded-elems lazily
-                                               int-of interval kind-is? lift lift2
-                                               literal-ite? map-value? merge-values named!
-                                               num-test one-if opaque-count opaque-first opaque-rest opaque-seq
-                                               opaque? opaque-seq? open! plus? record-throw! set-elems walk!
-                                               scale-ite seq-append seq-count seq-elem seq-first seq-last seq-nth
-                                               seq-of seq-rest sequential-value? through-defs
-                                               throws! truth union-of unknown!
-                                               view-of range-view note-compare! self-equal? *same*
-                                               flip-pol with-pol path-mark on-path pruned within!
-                                               loose-type of-shape? elem-tmpls tmpls-of each-alt]]
-            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn as-= clj-set step-view core-get equal exists! finite-set with-same
-                                              for-all! image map-assoc map-without member-of
-                                              mlookup ordered run-steps same-key some-in!
-                                              sorted-view view-agg view-count]]))
+  (:require [writ.prove.symbolic.state :refer [give-up! fresh! define! interval conj-f throws! record-throw!
+                                               path-mark facts! on-path with-pol flip-pol pruned lazily fold]]
+            [writ.prove.symbolic.value :refer [alts *same* own-entry? self-equal? elem-tmpls tmpls-of union-of
+                                               merge-values lift lift2 truth int-of guarded-elems one-if forced?
+                                               named! open! obj set-elems walk! as-map amap-store seq-of opaque?
+                                               opaque-seq? num-test compare-int literal-ite? through-defs
+                                               scale-ite unknown! kind-is? sequential-value? map-value?
+                                               opaque-count opaque-rest opaque-seq]]
+            [writ.prove.symbolic.unbounded :refer [loose-type of-shape? seq-elem seq-count within! seq-nth seq-first
+                                                   seq-rest seq-last seq-append view-of as-view range-view
+                                                   note-compare! plus?]]
+            [writ.prove.symbolic.vars :refer [each-alt opaque-first]]
+            [writ.prove.symbolic.coll :refer [with-same as-= member-of finite-set clj-set ordered equal same-key
+                                              map-without map-assoc amap-lookup mlookup run-steps core-get
+                                              apply-fn image]]
+            [writ.prove.symbolic.views :refer [step-view for-all! exists! some-in! view-agg view-count
+                                               sorted-view]]))
 
 (defn- nil-formula
   "The formula for 'v is nil'."
