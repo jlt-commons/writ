@@ -345,7 +345,7 @@ The manifest covers these parts of an end-to-end code claim:
   (`state-search/spending`, `*walk-budget*`); runs that spend it throw a
   cut-off, so the law is inconclusive, never passed. Each run's seed comes
   from the law's seed, the input and how many runs the law sampled before it
-  (`state-search/with-samples`, bound by `laws/test-law`, by a check, and by
+  (`check-scope/with-samples`, bound by `laws/test-law`, by a check, and by
   `adequacy` for each stand-in), so a verdict does not depend on what else the
   process checked, and the seed a law reports replays its runs.
   `behaviour-run`'s compiled predicates and its searches (`pred-fn`,

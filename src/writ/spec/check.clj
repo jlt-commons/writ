@@ -17,7 +17,6 @@
             [writ.spec.check-scope :as scope]
             [writ.spec.env-graph :as env]
             [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify test-law]]
-            [writ.spec.state-search :as ss]
             [writ.spec.static :refer [erase-data record-ctors refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
@@ -249,7 +248,7 @@
   ([spec-ns opts]
    ;; the check's searches are kept in a scope of its own, dropped when it returns
    (scope/within
-    (ss/with-samples (:seed opts) #(check-in-scope spec-ns opts)))))
+    (scope/with-samples (:seed opts) #(check-in-scope spec-ns opts)))))
 
 (defn- check-in-scope
   [spec-ns opts]

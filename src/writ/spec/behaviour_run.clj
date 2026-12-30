@@ -302,7 +302,7 @@
          (vec (take max-runs (mapcat (fn [_]
                                        (doseq [[r v] vs0 :when (or (not (vars/agent-var? r)) (vars/held? r))]
                                          (vars/set-var! r v))
-                                       (doall (go entry x (assoc w0 :rng (nd/rng (ss/sample-seed x))) false)))
+                                       (doall (go entry x (assoc w0 :rng (nd/rng (scope/sample-seed x))) false)))
                                      (range env-samples))))
          (vec (take max-runs (go entry x w0 false)))))))
 

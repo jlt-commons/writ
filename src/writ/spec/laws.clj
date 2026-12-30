@@ -7,6 +7,7 @@
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [writ.spec.check-scope :as scope]
             [writ.spec.prop :refer [head? plain quant? refinement]]
             [writ.spec.gen :as wgen :refer [type->gen]]
             [writ.spec.state-search :as ss]
@@ -668,7 +669,7 @@
   [ctx law opts]
   (let [seed (or (:seed opts) (System/currentTimeMillis))]
     (ss/with-budget (:search ctx)
-      (fn [] (ss/with-samples seed #(test-law* ctx law (assoc opts :seed seed)))))))
+      (fn [] (scope/with-samples seed #(test-law* ctx law (assoc opts :seed seed)))))))
 
 (defn- test-law*
   [ctx {:keys [name prop witness termination]} opts]

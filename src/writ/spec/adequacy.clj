@@ -9,7 +9,6 @@
             [writ.check :as ck]
             [clojure.test.check.generators :as gen]
             [writ.spec.check-scope :as scope]
-            [writ.spec.state-search :as ss]
             [writ.spec.surface :refer [defn-parts source-url]]
             [writ.spec.prop :refer [conforms? plain quant?]]
             [writ.spec.gen :refer [draw par-map type->gen]]
@@ -470,7 +469,7 @@
   (let [judges (standin-judges props imp)]
     (binding [*stand-ins* {v s*}]
       (scope/within
-        (ss/with-samples seed
+        (scope/with-samples seed
           (fn []
             (and (every? #(holds-sampled? ctx % trials seed) judges)
                  (not (and (:args imp)
