@@ -3,7 +3,7 @@
   by name, in handlers.  Those here run no term of their own; the ones
   that call back into evaluation are in writ.prove.symbolic.evaluate."
   (:require [writ.prove.symbolic.value :refer [own-entry? obj alts amap-store as-map as-view compare-int conj-f
-                                               define! fold forced? fresh! facts! give-up! guarded-elems
+                                               define! fold forced? fresh! facts! give-up! guarded-elems lazily
                                                int-of interval kind-is? lift lift2
                                                literal-ite? map-value? merge-values named!
                                                num-test one-if opaque-count opaque-first opaque-rest opaque-seq
@@ -11,10 +11,10 @@
                                                scale-ite seq-append seq-count seq-elem seq-first seq-last seq-nth
                                                seq-of seq-rest sequential-value? through-defs
                                                throws! truth union-of unknown!
-                                               view-of view-step range-view note-compare! self-equal? *same*
+                                               view-of range-view note-compare! self-equal? *same*
                                                flip-pol with-pol path-mark on-path pruned within!
                                                loose-type of-shape? elem-tmpls tmpls-of each-alt]]
-            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn as-= clj-set core-get equal exists! finite-set with-same
+            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn as-= clj-set step-view core-get equal exists! finite-set with-same
                                               for-all! image map-assoc map-without member-of
                                               mlookup ordered run-steps same-key some-in!
                                               sorted-view view-agg view-count]]))
@@ -371,7 +371,7 @@
   [st a xs]
   (cond
     (:nil xs) {:vec [] :kind :seq}
-    (as-view xs) (view-step (as-view xs) [:filter a])
+    (as-view xs) (step-view st (as-view xs) [:filter a])
     :else
     (let [keep? (fn [e] (truth (apply-fn st a [e])))
           sx (cond (:set xs) (:set xs)
@@ -388,7 +388,7 @@
              :elem (:elem sx)}})))
 
 (defn- core-filter [st _ [a b]]
-  (lift st (fn [xs] (filtered st a xs)) b))
+  (lift st (fn [xs] (lazily #(filtered st a xs))) b))
 
 (defn- core-complement [st _ [a]]
   {:fn (fn [vs] {:bool [:not (truth (apply-fn st a vs))]}) :derived [:not a]})
@@ -414,10 +414,10 @@
   (lift st (fn [xs]
              (cond
                (:nil xs) {:vec [] :kind :seq}
-               (as-view xs) (view-step (as-view xs) [:keep a])
+               (as-view xs) (step-view st (as-view xs) [:keep a])
                (guarded-elems xs)
                (ordered st (for [[g e] (guarded-elems xs)
-                                 :let [v (apply-fn st a [e])]]
+                                 :let [v (lazily #(apply-fn st a [e]))]]
                              [(conj-f g [:not (nil-formula v)]) v]))
                :else (give-up! "keep over a collection of unknown size or order")))
         b))
@@ -426,14 +426,16 @@
   "map and mapcat."
   [st f [a b]]
   (lift st (fn [xs]
-             (cond
-               (and (= 'map f) (as-view xs))
-               (view-step (as-view xs) [:map a])
-               (:vec xs) (if (= 'map f)
-                           {:vec (mapv #(apply-fn st a [%]) (:vec xs)) :kind :seq}
-                           {:vec (vec (mapcat #(seq-of (apply-fn st a [%])) (:vec xs))) :kind :seq})
-               (:set xs) (image st f a (:set xs))
-               :else {:vec (seq-of xs) :kind :seq}))
+             (lazily
+               #(cond
+                  (and (= 'map f) (as-view xs))
+                  (step-view st (as-view xs) [:map a])
+                  (:vec xs) {:vec (if (= 'map f)
+                                    (mapv (fn [x] (apply-fn st a [x])) (:vec xs))
+                                    (vec (mapcat (fn [x] (seq-of (apply-fn st a [x]))) (:vec xs))))
+                             :kind :seq}
+                  (:set xs) (image st f a (:set xs))
+                  :else {:vec (seq-of xs) :kind :seq})))
         b))
 
 (defn- core-map-indexed
@@ -444,12 +446,12 @@
   (lift st (fn [xs]
              (cond
                (:nil xs) {:vec [] :kind :seq}
-               (:vec xs) {:vec (vec (map-indexed (fn [i e] (apply-fn st a [{:int i} e])) (:vec xs)))
+               (:vec xs) {:vec (vec (map-indexed (fn [i e] (lazily #(apply-fn st a [{:int i} e]))) (:vec xs)))
                           :kind :seq}
-               (and (:seqv xs) (as-view xs)) (view-step (as-view xs) [:map-indexed a])
+               (and (:seqv xs) (as-view xs)) (step-view st (as-view xs) [:map-indexed a])
                (and (:view xs) (:seqv (:src (:view xs)))
                     (every? #(contains? #{:map :map-indexed} (first %)) (:steps (:view xs))))
-               (view-step xs [:map-indexed a])
+               (step-view st xs [:map-indexed a])
                :else (give-up! "map-indexed over a collection of unknown order")))
         b))
 
@@ -641,7 +643,12 @@
   (if (empty? args)
     {:nil true}
     (reduce (fn [m n] (lift2 st (fn [mm nn] (merged st mm nn)) m n))
-            args)))
+            ;; merge gives back a first argument that is no map as conj would
+            ;; read it, and nil for false
+            (map (fn [a] (lift st (fn [x] (if (or (:map x) (:amap x) (:mmap x) (:nil x)) x
+                                              (give-up! "a merge of a value that is not a map")))
+                               a))
+                 args))))
 
 ;; one value over and over: only as zipmap's values
 (defn- core-repeat [_ _ [a :as args]]
@@ -713,8 +720,15 @@
       (let [c (define! st :bool some-there)]
         (union-of st [[c ks] [[:not c] {:nil true}]])))))
 
+(defn- view-or-nil
+  "The keys or vals (proj) of x, a map of unknown size: nil where it holds
+  no entry, as (keys {}) is."
+  [st x proj]
+  (let [held (exists! st (as-view x) {:fn (fn [_] {:bool true})})]
+    (union-of st [[held (view-of x proj)] [[:not held] {:nil true}]])))
+
 (defn- core-keys [st _ [a]]
-  (lift st (fn [x] (if (:amap x) (view-of x :keys) (let [m (as-map x)]
+  (lift st (fn [x] (if (:amap x) (view-or-nil st x :keys) (let [m (as-map x)]
                                                       (if (and (:rest m) (contains? m :none))
                                                         (record-keys st m)
                                                         (do (open! m "the keys")
@@ -722,7 +736,7 @@
         a))
 
 (defn- core-vals [st _ [a]]
-  (lift st (fn [x] (if (:amap x) (view-of x :vals) (let [m (as-map x)]
+  (lift st (fn [x] (if (:amap x) (view-or-nil st x :vals) (let [m (as-map x)]
                                                       (walk! st m "the vals")
                                                       (or-nil-when-empty st (finite-set st (map (fn [[p _ v]] [p v]) (:map m)) false)))))
         a))
@@ -750,7 +764,7 @@
                (distinct-guarded st (guarded-elems xs))
                (and (:set xs) (:distinct (:set xs)))
                {:set (assoc (dissoc (:set xs) :clj-set :obj :kind) :distinct true)}
-               (as-view xs) (view-step (as-view xs) [:distinct])
+               (as-view xs) (step-view st (as-view xs) [:distinct])
                :else (give-up! "distinct of more than one symbolic element")))
         a))
 
@@ -1005,7 +1019,7 @@
   (lift2 st (fn [x ys] {:vec (into [x] (seq-of ys)) :kind :seq}) a b))
 
 (defn- core-concat [st _ args]
-  {:vec (vec (mapcat (fn [x] (let [v (lift st identity x)] (seq-of v))) args)) :kind :seq})
+  (lazily #(hash-map :vec (vec (mapcat (fn [x] (let [v (lift st identity x)] (seq-of v))) args)) :kind :seq)))
 
 (defn- in-range-or
   "v where formula in holds; past the end, the default c when there is one

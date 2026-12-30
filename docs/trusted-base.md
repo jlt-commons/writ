@@ -1176,6 +1176,16 @@ The manifest covers these parts of an end-to-end code claim:
   out while the path ruled an alternative out is stated under that path
   (`facts!`), and what is memoised for later paths is worked out on none
   (`off-path`).
+  `map`, `filter`, `keep` and `concat` throw only once their seq is walked,
+  so where walking it would throw their value is given up on (`lazily`), and
+  so is an image under a fn that throws, whose set may be empty. `keys` and
+  `vals` of a map of unknown size are nil where it has no entry; a sum is one
+  only from an integer, over elements that are all integers; and a map given
+  a key its type does not have, as `(assoc m -1 x)` of a `(Map Nat Int)` is,
+  has its entry there quantified over too (`stray-elems`). Under `:total` a
+  fn mapped or filtered over a view is run at any element (`step-view`), as
+  a count reads none; an argument that threw makes its call throw; and
+  `(contains? #{} x)` still evaluates `x`.
 - **Induction hypotheses:** a proof says a law holds or throws, but
   `writ.prove.scheme/ih-for` takes the law at a smaller value as true. So the
   cases of an induction with hypotheses are proved under `:total`, where a

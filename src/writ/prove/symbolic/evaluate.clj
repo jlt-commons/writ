@@ -617,7 +617,10 @@
   [st a b xs]
   (cond (:nil xs) b
         (and (plus? a) (as-view xs) (not (:vec xs)))
-        {:int [:+ (int-of b) (view-agg st (as-view xs) :sum)]}
+        ;; over nothing it is b, whatever that is
+        (if-not (and (map? b) (contains? b :int))
+          (give-up! "a sum that starts from a value that is not an integer")
+          {:int [:+ (int-of b) (view-agg st (as-view xs) :sum)]})
         (:vec xs) (reduce (fn [acc x] (apply-fn st a [acc x])) b (:vec xs))
         ;; a step that sets the entry's own key from what
         ;; acc holds there: a map of unknown size folded
@@ -751,10 +754,13 @@
   "A clojure.core fn applied to values."
   [st f args]
   (if-let [h (get core-fns f)]
-    (cond-> (h st f args)
-      ;; a lookup gives the entry itself; any other fn may make a value
-      ;; anew, equal to an entry but not that object (value/own-entry)
-      (not (contains? '#{get get-in identity} f)) unmark)
+    (if (some #(= :bottom %) args)
+      ;; an argument that threw, noted where it did
+      :bottom
+      (cond-> (h st f args)
+        ;; a lookup gives the entry itself; any other fn may make a value
+        ;; anew, equal to an entry but not that object (value/own-entry)
+        (not (contains? '#{get get-in identity} f)) unmark))
     (give-up! (str "`" f "`"))))
 
 (defn- folded

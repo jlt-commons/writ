@@ -544,6 +544,17 @@
            (do (record-throw! st true) :bottom)
            (throw e)))))
 
+(defn lazily
+  "(f), the lazy seq a call of map, filter and the like gives: such a call
+  throws only once the seq is walked, so where walking it would throw what
+  it gives is not known here."
+  [f]
+  (try (f)
+       (catch clojure.lang.ExceptionInfo e
+         (if (:writ.prove.symbolic/throws (ex-data e))
+           (give-up! "a lazy seq that throws when it is walked")
+           (throw e)))))
+
 (defn expand-atoms
   "Expand formulas in `init` into `atoms` by flattening :and (including through
   :def-of). Optional `on-node` fn `[def-of out p]` returns extra formulas to
@@ -1173,6 +1184,7 @@
   [kind c e]
   (cond (= :count kind) (one c)
         (false? c) 0
+        (= :bottom e) (give-up! "a sum of elements that throw")
         (contains? e :int) [:ite c (:int e) 0]
         :else (give-up! "a sum of values not known to be integers")))
 
@@ -1419,7 +1431,8 @@
   "The elements of a seqable value, as a vector of values; nil has none,
   and a number, keyword or boolean is not seqable, so Clojure throws."
   [v]
-  (cond (:vec v) (:vec v)
+  (cond (= :bottom v) (throws!)
+        (:vec v) (:vec v)
         (:nil v) []
         (:set v) (give-up! "the order of a set's elements")
         (contains? v :opaque) (give-up! "the elements of a value of type Any")

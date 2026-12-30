@@ -592,7 +592,10 @@
                                                 :symbol (symbol tag)
                                                 :char (char (+ 0x4E00 (mod k 0x5000)))
                                                 (keyword tag)))))
-              values (into {} (for [[v sv] env] [v (decode sv (:model r) decoded-code st)]))]
+              ;; an element of a type the evaluation has no value for has none here
+              values (try (into {} (for [[v sv] env] [v (decode sv (:model r) decoded-code st)]))
+                          (catch clojure.lang.ExceptionInfo e
+                            (if (::outside (ex-data e)) nil (throw e))))]
           (when-not (some #{::none} (vals values))
             values))))))
 

@@ -13,11 +13,11 @@
                                                path-mark facts! elem-tmpls each-alt like?
                                                rebuild seq-count seq-elem seq-nth seq-of seq-slice-has
                                                set-flags shape substitute template truth uf! union-of
-                                               unknown! unknown-value view-base
+                                               unknown! unknown-value view-base view-step
                                                read-pol! with-pol witness-key index-base *same* ident self-equal?
                                                own-entry unmark]]))
 
-(declare sets-equal* equal map-equal amap-equal seq-equal view-equal run-steps apply-fn map-without* mlookup view-sig)
+(declare stray-elems sets-equal* equal map-equal amap-equal seq-equal view-equal run-steps apply-fn map-without* mlookup view-sig)
 
 (defn- eq-unknown!
   "A boolean the solver may choose for the equality of a and b.  It is
@@ -680,11 +680,60 @@
                         (:sfx (:seqv src))))
       [])))
 
+(defn- anywhere
+  "[[c e] ...]: the elements view v may have, as they are at a key of no
+  kind in particular, at the keys it was given and after its slice.  What
+  v's own steps throw on is not noted again.  The key seeds the quantified
+  facts only when seeds? says so."
+  [st v seeds?]
+  (let [{:keys [gen throws]} @st
+        [_ kt] (view-base v)]
+    (try (when-not seeds? (swap! st assoc :gen (inc max-gen)))
+         (vec (concat [(view-at st v (witness-key st kt))] (stray-elems st v) (view-extra st v)))
+         (finally (swap! st assoc :throws throws :gen (or gen 0))))))
+
+(defn step-view
+  "View v with one more step, [:map f] and the like.  Its elements are not
+  made until they are read, and a count reads none: where a throw must be
+  ruled out (:total), f is run here at any element."
+  [st v [_ f :as step]]
+  (when (and f (:total @st))
+    (with-pol st :both
+      #(doseq [[c e] (anywhere st v true)]
+         (on-path st c (fn [] (guarded st (fn [x] (apply-fn st f (if (= :map-indexed (first step))
+                                                                   [{:int (fresh! st :int)} x]
+                                                                   [x])))
+                                       e))))))
+  (view-step v step))
+
+(defn- of-key-type?
+  "Is key value k one a fresh key of type kt may stand for, whatever k is?"
+  [kt k]
+  (let [kt (plain-type kt)]
+    (cond (= 'Int kt) (contains? k :int)
+          (= 'Nat kt) (and (integer? (:int k)) (<= 0 (:int k)))
+          (contains? '#{Keyword String Char Symbol} kt)
+          (= (:ctype k) ('{Keyword :keyword String :string Char :char Symbol :symbol} kt))
+          :else false)))
+
+(defn- stray-elems
+  "[[c e] ...]: the elements view v of a map has at the keys it was given
+  that may not be of its base's key type, as (assoc m -1 x) of a (Map Nat
+  Int) has: a fresh key of that type never stands for one."
+  [st v]
+  (let [src (:src (:view v))]
+    (vec (for [[_ k] (when (:amap src) (live-stores (:amap src)))
+               :when (not (of-key-type? (:kt (:amap src)) k))
+               [g k1] (alts k)
+               :let [[c e] (view-at st v k1)]]
+           [(conj-f g c) e]))))
+
 (defn for-all!
   "The formula for 'f holds of every element of view v': a boolean with its
-  failing side now, at a fresh witness key, and its holding side at each key
-  the formula reads, when quantifiers are instantiated; and f at each
-  element the view has that no key holds.  In positive (assumed) polarity,
+  failing side now, at a fresh witness key or one of another type than the
+  base's (stray-elems), and its holding side at each key the formula
+  reads, when quantifiers are instantiated; and f at each element the
+  view has that no key holds.  In positive (assumed) polarity,
   the failing side is omitted: it only weakens the antecedent."
   [st v f]
   (let [[base kt] (view-base v)
@@ -713,6 +762,12 @@
                                        (with-pol st (if neg-only? :neg :both) #(truth (apply-fn st f [e])))
                                        (finally (swap! st assoc :gen g)))]
                         [w (conj-f c [:not f-res])]))
+          fails (when-not pos?
+                  ;; the holding side is read at a stray key too, so b is said to fail at one
+                  (reduce (fn [acc [c e]]
+                            [:or acc (conj-f c [:not (with-pol st :both
+                                                       (fn [] (truth (on-path st c #(guarded st (fn [x] (apply-fn st f [x])) e)))))])])
+                          fails (stray-elems st v)))
           extra (reduce conj-f true (for [[c e] (view-extra st v)]
                                       [:or [:not c] (truth (apply-fn st f [e]))]))]
       (when-not pos? (facts! st mark [[:=> [:not b] fails]]))
@@ -750,7 +805,9 @@
             probe (try (swap! st assoc :gen (inc max-gen))
                        (apply-fn st f [(second (view-at st v (witness-key st kt)))])
                        (finally (swap! st assoc :gen g)))]
-        (every? #(or (contains? (second %) :bool) (:nil (second %))) (alts probe)))
+        (every? #(or (contains? (second %) :bool) (:nil (second %)))
+                (mapcat alts (cons probe (map (fn [[c e]] (on-path st c #(guarded st (fn [x] (apply-fn st f [x])) e)))
+                                              (stray-elems st v))))))
       (union-of st [[ex {:bool true}] [[:not ex] {:nil true}]])
       :else (give-up! "some over a collection of unknown size, of a fn that gives other than booleans"))))
 
@@ -1084,6 +1141,9 @@
   formula reads; a slice is P(off+len) - P(off), and the known elements
   after it add their own."
   [st v kind]
+  (when (= :sum kind)
+    ;; every element is to be an integer, read or not
+    (doseq [[c e] (anywhere st v false)] (contribution kind c e)))
   (if (some #(= :distinct (first %)) (:steps (:view v)))
     (if (= :count kind)
       (distinct-view-count st v)
@@ -1371,6 +1431,8 @@
           es (set (flat e))
           ndefs (count (:defs @st))
           r (apply-fn st fv [e])
+          ;; an element that throws, where the set may have none
+          _ (when (= :bottom r) (give-up! "an image under a fn that throws"))
           parts (results st kind r)
           _ (when (not= ndefs (count (:defs @st)))
               (give-up! "an image under a fn with tests"))

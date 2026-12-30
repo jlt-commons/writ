@@ -7,10 +7,12 @@
             [clojure.walk :as walk]
             [writ.prove :as prover]))
 
-(defn- proved? [bs body]
+(defn- proved?
+  "Is body proved?  Under :total, that it never throws too."
+  [bs body & {:keys [total]}]
   (boolean (:proved (prover/prove-law
                       {:prop (reduce (fn [acc [x t]] (list 'forall [x t] acc)) body (reverse (partition 2 bs)))
-                       :defs {} :tenv {} :target 'none :own {} :allow-vacuous true}))))
+                       :defs {} :tenv {} :target 'none :own {} :allow-vacuous true :total total}))))
 
 (defn- holds-at?
   "Law body's value with its variables bound as at, a map, says."
@@ -146,3 +148,57 @@
     (all-proved
       '[[[v (Vec Int)] (= v (vec (concat v [])))]
         [[v (Vec Int)] (= (count (map inc v)) (count v))]])))
+
+(deftest keys-and-vals-of-an-empty-map-are-nil
+  (refused
+    '[[[m (Map Int Int)] (vals m) {m {}}]
+      [[m (Map Int Int)] (some? (keys m)) {m {}}]
+      [[m (Map Int Int)] (seq? (keys m)) {m {}}]])
+  (all-proved
+    '[[[m (Map Int Int)] (=> (seq m) (some? (keys m)))]
+      [[m (Map Int Int)] (= (count (keys m)) (count (vals m)))]]))
+
+(deftest a-map-given-a-key-its-type-does-not-have
+  (refused
+    '[[[m (Map Nat Nat)] (every? (fn [e] (<= 0 (key e))) (assoc m -1 0)) {m {}}]
+      [[m (Map Nat Nat)] (=> (empty? m) (not (some (fn [e] (<= (key e) -1)) (assoc m -1 0)))) {m {}}]
+      [[m (Map Nat Nat)] (=> (empty? m) (nil? (seq (assoc m -1 0)))) {m {}}]
+      [[m (Map Nat Nat)] (=> (empty? m) (empty? (vals (assoc m -1 0)))) {m {}}]])
+  (all-proved
+    '[[[m (Map Nat Nat)] (every? (fn [e] (<= 0 (key e))) (assoc m 1 0))]
+      [[m (Map Nat Nat)] (every? (fn [e] (<= -1 (key e))) (assoc m -1 0))]]))
+
+(deftest a-lazy-seq-throws-only-when-it-is-walked
+  (refused
+    '[[[a Int] (= 7 (map inc a)) {a 0}]
+      [[a Int] (nil? (filter pos? a)) {a 0}]
+      [[a Int] (= 7 (remove pos? a)) {a 0}]
+      [[s (Set Int)] (= 7 (count (map count s))) {s #{}}]
+      [[s (Set Int)] (= 7 (count (mapcat identity s))) {s #{}}]]))
+
+(deftest sums-of-values-that-may-be-no-integers
+  (refused
+    '[[[v (Vec Int)] (= 7 (reduce + nil v)) {v []}]
+      [[v (Vec Int)] (= 7 (reduce + :a v)) {v []}]
+      [[v (Vec (Opt Int))] (integer? (apply + v)) {v [nil]}]
+      [[m (Map Int (Opt Int))] (some? (apply + (vals m))) {m {0 nil}}]
+      [[b Bool] (= 7 (merge b nil)) {b false}]]))
+
+(deftest an-element-no-one-reads-may-throw
+  (testing "a law that says nothing throws is not proved where a fn mapped over a vector or a map does"
+    (doseq [[bs body at] '[[[v (Vec Int)] (some? (mapv name v)) {v [0]}]
+                           [[v (Vec Int)] (<= 0 (count (map name v))) {v [0]}]
+                           [[m (Map Keyword Int)] (some? (mapv inc m)) {m {:a 0}}]
+                           [[ks (Vec Keyword)] (some? (filterv (complement pos?) ks)) {ks [:a]}]
+                           [[ks (Vec Keyword)] (some? (apply + ks)) {ks [:a]}]
+                           [[v (Vec (Opt Int))] (vector? (mapv inc v)) {v [nil]}]
+                           [[a Int] (not (contains? #{} (count a))) {a 0}]]]
+      (is (thrown? Throwable (holds-at? body at)) (pr-str body))
+      (is (not (proved? bs body :total true)) (pr-str body))))
+  (testing "and is where it does not"
+    (is (proved? '[v (Vec Int)] '(vector? (mapv inc v)) :total true))
+    (is (proved? '[v (Vec (Opt Int))] '(=> (every? some? v) (vector? (mapv inc v))) :total true))
+    (is (proved? '[v (Vec (Opt Int))] '(vector? (mapv inc (filterv some? v))) :total true))))
+
+(deftest a-counterexample-of-a-type-with-no-values-here-is-none
+  (is (not (proved? '[ds (Vec Double)] '(not (subvec ds 1))))))
