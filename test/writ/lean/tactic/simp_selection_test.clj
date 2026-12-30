@@ -353,7 +353,9 @@
     (is (= [(c "Bool.false")] (normal-form (str-dec "name" "n") [] {:only? false :result-type bool})))
     (is (= [(c "Bool.true")] (normal-form (str-dec "n" "n") [] {:only? false :result-type bool})))
     (is (= [(c "Bool.false")] (normal-form (nat-dec 1 2) [] {:only? false :result-type bool})))
-    (is (= [(str-dec "name" "n")] (normal-form (str-dec "name" "n") [] {:result-type bool})))
+    (testing "simp only looks inside decide too, with no simprocs to compare the literals"
+      (is (= [(c "Bool.true")] (normal-form (str-dec "n" "n") [] {:result-type bool})))
+      (is (= [(str-dec "name" "n")] (normal-form (str-dec "name" "n") [] {:result-type bool}))))
     (testing "a proposition simp cannot decide stays"
       (let [p (eq (c "Nat") (e/fvar 102) (e/lit-nat 2))
             d (dec p (e/app* (c "instDecidableEqNat") (e/fvar 102) (e/lit-nat 2)))]
@@ -391,30 +393,7 @@
         (is (identical? (:extensions env-a) (:extensions env-b)))
         (is (= [(c "cache_iso_target")] (normal-form-in env1 (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))
         (is (= [(e/lit-nat 11)] (normal-form-in env-a (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))
-        (is (= [(e/lit-nat 22)] (normal-form-in env-b (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))))
-    (testing "lru-memo promotes cache hits so least-recently-used entries are evicted"
-      (let [lru-memo #'simp/lru-memo
-            cache (atom [])
-            env0 {:constants {}}
-            calls (atom 0)
-            fetch (fn [k v]
-                    (lru-memo cache env0 k #(do (swap! calls inc) [v []])))
-            [k1 k2 k3 k4 k5] (vec (repeatedly 5 #(vector (Object.))))]
-        (is (= :v1 (fetch k1 :v1)))
-        (is (= :v2 (fetch k2 :v2)))
-        (is (= :v3 (fetch k3 :v3)))
-        (is (= :v4 (fetch k4 :v4)))
-        (is (= 4 @calls))
-        ;; Hit k1 to promote it to MRU; k2 is now LRU.
-        (is (= :v1 (fetch k1 :v1-unused)))
-        (is (= 4 @calls))
-        ;; Inserting k5 evicts k2 while retaining k1.
-        (is (= :v5 (fetch k5 :v5)))
-        (is (= 5 @calls))
-        (is (= :v1 (fetch k1 :v1-unused)))
-        (is (= 5 @calls))
-        (is (= :v2-recomputed (fetch k2 :v2-recomputed)))
-        (is (= 6 @calls))))))
+        (is (= [(e/lit-nat 22)] (normal-form-in env-b (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))))))
 
 (deftest simp-index-cache-invalidates-on-rfl-theorem-chain-change
   (let [lhs-name (name/from-string "cache_rfl_lhs")
@@ -453,9 +432,9 @@
     (is (identical? (:extensions env-rfl) (:extensions env-non-rfl)))
     (is (identical? (env/lookup env-rfl main-name) (env/lookup env-non-rfl main-name)))
     (testing "custom simp-set cache updates :rfl when transitive rfl helper changes"
-      (is (true? (find-rfl (:post (#'simp/simp-set-theorems nil env-rfl "cache_rfl_set")))))
-      (is (false? (find-rfl (:post (#'simp/simp-set-theorems nil env-non-rfl "cache_rfl_set")))))
-      (is (true? (find-rfl (:post (#'simp/simp-set-theorems nil env-rfl "cache_rfl_set"))))))
+      (is (true? (find-rfl (:post (#'simp/simp-set-theorems env-rfl "cache_rfl_set")))))
+      (is (false? (find-rfl (:post (#'simp/simp-set-theorems env-non-rfl "cache_rfl_set")))))
+      (is (true? (find-rfl (:post (#'simp/simp-set-theorems env-rfl "cache_rfl_set"))))))
     (testing "default @[simp] cache updates :rfl when transitive rfl helper changes"
       (is (true? (find-rfl (first (:indexes (#'simp/default-simp-base env-rfl))))))
       (is (false? (find-rfl (first (:indexes (#'simp/default-simp-base env-non-rfl))))))
