@@ -9,7 +9,8 @@
                                                flat flip-pol fold fresh! fresh-like give-up!
                                                give-up-on-nan! guarded guarded-elems key-terms
                                                lift lift2 lit-value max-gen merge-values named!
-                                               offset on-path one-if plain-type pruned ranks
+                                               offset off-path on-path one-if plain-type pruned ranks
+                                               path-mark facts! elem-tmpls each-alt like?
                                                rebuild seq-count seq-elem seq-nth seq-of seq-slice-has
                                                set-flags shape substitute template truth uf! union-of
                                                unknown! unknown-value view-base
@@ -132,15 +133,26 @@
   the other.  That last is implied by the sets being equal, so it holds
   wherever they are, and without it a model of two sets equal at one
   element is no model of their being equal: a counterexample would read
-  a set of known elements as any set.  A set is never equal to a seq
+  a set of known elements as any set.  The free element is one of each
+  shape an element of either may have; where those are not known, whether
+  they are equal is a boolean the solver may choose.  A set is never equal to a seq
   drawn from one, and two seqs of an order not known are not compared."
   [st a b]
   (as-= #(sets-equal* st a b)))
 
+(defn- elem-shape
+  "What two set elements share when one fresh element stands for either."
+  [v]
+  (cond (contains? v :const) [:const (:ctype v)]
+        (:vec v) [:vec (mapv elem-shape (:vec v))]
+        :else (shape v)))
+
 (defn- sets-equal*
   [st a b]
   (let [sa (:set a) sb (:set b)
-        tmpl (or (:elem sa) (:elem sb))]
+        ta (elem-tmpls sa) tb (elem-tmpls sb)
+        holds-all (fn [es s] (for [[g e] es] [:or [:not g] ((:mem s) e)]))
+        known (fn [] (concat (holds-all (:elems sa) sb) (holds-all (:elems sb) sa)))]
     (cond
       (not= (boolean (:clj-set sa)) (boolean (:clj-set sb))) false
       (not (or (:clj-set sa) (and (:interval sa) (:interval sb))))
@@ -148,11 +160,18 @@
       (and (:elems sa) (contains? sb :closed-elems)) (closed-equal st a b (:elems sa) sb)
       (and (:elems sb) (contains? sa :closed-elems)) (closed-equal st b a (:elems sb) sa)
       (and (:elems sa) (:elems sb)) (finite-sets-equal st (:elems sa) (:elems sb))
-      (nil? tmpl) true
-      :else (let [x (fresh-like st tmpl)
-                  holds-all (fn [es s] (for [[g e] es] [:or [:not g] ((:mem s) e)]))]
-              (reduce conj-f [:iff ((:mem sa) x) ((:mem sb) x)]
-                      (concat (holds-all (:elems sa) sb) (holds-all (:elems sb) sa)))))))
+      (and (:interval sa) (:interval sb))
+      (let [[l1 h1] (:interval sa) [l2 h2] (:interval sb)]
+        [:or [:and [:<= h1 l1] [:<= h2 l2]] [:and [:= l1 l2] [:= h1 h2]]])
+      (and ta tb)
+      (let [shapes (map (fn [[_ vs]] (first vs)) (group-by elem-shape (mapcat #(map second (alts %)) (concat ta tb))))]
+        (reduce conj-f true
+                (concat (for [t shapes :let [x (fresh-like st t)]] [:iff ((:mem sa) x) ((:mem sb) x)])
+                        (known))))
+      :else (let [mark (path-mark st)
+                  r (eq-unknown! st a b)]
+              (facts! st mark [[:=> r (reduce conj-f true (known))]])
+              r))))
 
 (defn- equal-same
   "The formula for (= a b) of two values of one shape sa."
@@ -207,22 +226,43 @@
   (or (and (:amap a) (or (:map b) (contains? b :opaque)))
       (and (:amap b) (or (:map a) (contains? a :opaque)))))
 
-(defn- mmap-kt [m]
-  (cond (:amap m) (:kt (:amap m))
-        (:mmap m) (or (mmap-kt (:a (:mmap m))) (mmap-kt (:b (:mmap m))))))
+(defn- live-stores
+  "The stores of :amap map am that may hold an entry."
+  [am]
+  (filterv (fn [[g _ p _]] (and (not (false? g)) (not (false? p)))) (:stores am)))
+
+(defn- key-cover
+  "[types keys]: each key map m may hold is of one of types or is one of
+  keys; nil when that is not known."
+  [m]
+  (cond (:nil m) [[] []]
+        (:map m) (when-not (:rest m) [[] (mapv second (remove (comp false? first) (:map m)))])
+        (:amap m) [[(plain-type (:kt (:amap m)))] (mapv second (live-stores (:amap m)))]
+        (:mmap m) (let [{:keys [op a b]} (:mmap m)
+                        ca (key-cover a)
+                        cb (if (contains? #{:entries :keys-of} op) [[] []] (key-cover b))]
+                    (when (and ca cb) (mapv conj-all ca cb)))
+        :else nil))
 
 (defn- extensional-map-equal
-  "Two maps of unknown size over different bases (amaps or mmaps) of the same
-  key type: equal when they agree on presence and value at a fresh witness key."
+  "Two maps of unknown size over different bases (amaps or mmaps): equal
+  when they agree on presence and value at a fresh key of each type their
+  keys may be of, and at each key they were given one by one, which may be
+  of any type."
   [st a b]
-  (let [r (eq-unknown! st a b)
-        kta (mmap-kt a) ktb (mmap-kt b)]
-    (when (and kta (= (plain-type kta) (plain-type ktb)) (zero? (:gen @st 0)))
-      (let [w (witness-key st kta)
-            [pa va] (mlookup st a w)
-            [pb vb] (mlookup st b w)
-            agree (conj-f [:iff pa pb] [:or [:not pa] (same-equal st va vb)])]
-        (swap! st update :defs conj [:=> agree r])))
+  (let [mark (path-mark st)
+        r (eq-unknown! st a b)
+        ca (key-cover a) cb (key-cover b)]
+    (when (and ca cb (zero? (:gen @st 0)))
+      (let [[types ks] (map (comp distinct concat) ca cb)
+            agree-at (fn [w]
+                       (let [[pa va] (mlookup st a w)
+                             [pb vb] (mlookup st b w)]
+                         (conj-f [:iff pa pb] [:or [:not pa] (same-equal st va vb)])))
+            ;; a key read off a seq is one of several values, or a throw
+            agree-key (fn [k] (reduce conj-f true (for [[g w] (alts k)] (if (true? g) (agree-at w) [:or [:not g] (agree-at w)]))))
+            agree (reduce conj-f true (concat (map #(agree-at (witness-key st %)) types) (map agree-key ks)))]
+        (facts! st mark [[:=> agree r]])))
     r))
 
 (defn- equal-maps
@@ -232,6 +272,7 @@
   (cond
     (and (:amap a) (:amap b)) (amap-equal st a b)
     (and (or (:mmap a) (:amap a)) (or (:mmap b) (:amap b))) (extensional-map-equal st a b)
+    (and (or (:mmap a) (:mmap b)) (or (:map a) (:map b))) (extensional-map-equal st a b)
     (amap-and-other? a b)
     (give-up! "comparing a map of unknown size with another kind of map")
     (or (:amap a) (:amap b)) false
@@ -289,12 +330,20 @@
   "What two equal maps must have in common where one or both may hold keys
   they do not name: at each key both name, the same presence and value, and
   each entry of a map that names all its keys is in the other.  A key one
-  names and the other does not may be in the other's unnamed keys."
+  names and the other does not may be in the other's unnamed keys.  One key
+  may have several entries, one there at most: an assoc leaves the entry it
+  replaces, gone."
   [st a b]
-  (reduce conj-f
-          (conj-f (if (:rest b) true (map-covers st a b)) (if (:rest a) true (map-covers st b a)))
-          (for [[p k v] (:map a), [q k2 w] (:map b) :when (= k k2)]
-            (conj-f [:or [:not p] q] (conj-f [:or [:not q] p] [:or [:not p] (value-equal st v w)])))))
+  (let [at (fn [m k] (filter (fn [[p k2 _]] (and (not (false? p)) (= k k2))) (:map m)))
+        there (fn [es] (into [:or false] (map first es)))
+        named (fn [m] (map second (:map m)))]
+    (reduce conj-f
+            (conj-f (if (:rest b) true (map-covers st a b)) (if (:rest a) true (map-covers st b a)))
+            (for [k (distinct (filter (set (named b)) (named a)))
+                  :let [as (at a k) bs (at b k)]]
+              (reduce conj-f [:iff (there as) (there bs)]
+                      (for [[p _ v] as, [q _ w] bs]
+                        [:or [:not (conj-f p q)] (value-equal st v w)]))))))
 
 (defn- holds-no-others
   "The formula for 'map m holds no key but its entries' keys': always, but
@@ -314,16 +363,17 @@
   never matters."
   [st a b]
   (if (not= (:rest a) (:rest b))
-    (let [u (eq-unknown! st a b)
+    (let [mark (path-mark st)
+          u (eq-unknown! st a b)
           ;; where each holds no key it does not name (a Closed record's
           ;; value, writ.spec/closed?), its entries are all it holds
           closed (conj-f (holds-no-others a) (holds-no-others b))]
-      (swap! st update :defs conj [:=> u (named-agree st a b)])
+      (facts! st mark [[:=> u (named-agree st a b)]])
       (when-not (false? closed)
-        (swap! st update :defs conj
-               [:=> closed [:iff u (conj-f (map-covers st a b) (map-covers st b a))]]))
+        (facts! st mark [[:=> closed [:iff u (conj-f (map-covers st a b) (map-covers st b a))]]]))
       u)
-    (let [covers (conj-f (map-covers st a b) (map-covers st b a))]
+    (let [mark (path-mark st)
+          covers (conj-f (map-covers st a b) (map-covers st b a))]
       (if (or (nil? (:rest a)) *same*)
         covers
         ;; one record's other entries on both sides.  = meets the same
@@ -338,9 +388,9 @@
             covers
             (let [u (fresh! st :bool)
                   refl (unknown! st 'rest-self-equal (:rest a) :bool)]
-              (swap! st update :defs conj-all
-                     [[:=> u covers]
-                      [:=> (conj-f covers [:or (conj-f ia ib) [:or (holds-no-others a) refl]]) u]])
+              (facts! st mark
+                      [[:=> u covers]
+                       [:=> (conj-f covers [:or (conj-f ia ib) [:or (holds-no-others a) refl]]) u]])
               u)))))))
 
 (defn- map-lookup
@@ -419,14 +469,15 @@
     (if-let [ks (key-terms st x kt)]
       (let [k [(:id base) (:args base) ks]]
         (or (get-in @st [:base-reads k])
-            (let [args (into (vec (:args base)) ks)
+            (let [mark (path-mark st)
+                  args (into (vec (:args base)) ks)
                   present [:papp (uf! st base [] :pred (count args)) ]
                   present (into present args)
                   v (template st base [:val] vt args)
                   facts (cond-> []
                           (= 'Nat (plain-type kt)) (conj [:=> present [:<= 0 (first ks)]])
                           index (conj [:=> present (truth (lift st (fn [r] {:bool (equal st (map-lookup st r {:const (code! st index) :ctype :keyword} {:nil true}) x)}) v))]))]
-              (swap! st update :defs conj-all facts)
+              (facts! st mark facts)
               (swap! st #(-> % (assoc-in [:base-reads k] [present v])
                              ;; a key the map is read at: where its quantified
                              ;; facts are instantiated, unless it was read
@@ -535,16 +586,16 @@
         (swap! st update :defs conj [:=> r [:= (seq-count a) (seq-count b)]])
         r)
       (and sa sb)
-      (let [r (eq-unknown! st a b)
+      (let [mark (path-mark st)
+            r (eq-unknown! st a b)
             same-len [:= (seq-count a) (seq-count b)]
             agree (fn [i]
                     (let [[in-a ea] (seq-nth st a i)
                           [_ eb] (seq-nth st b i)]
                       [:or [:not in-a] (truth (lift2 st (fn [p q] {:bool (equal st p q)}) ea eb))]))
             at-witness (agree (:int (witness-key st 'Int)))]
-        (swap! st #(-> %
-                       (update :defs conj-all [[:=> (conj-f same-len at-witness) r] [:=> r same-len]])
-                       (update :prefixes (fnil conj []) {:base index-base :fact (with-same (fn [j] [:=> r (agree j)]))})))
+        (facts! st mark [[:=> (conj-f same-len at-witness) r] [:=> r same-len]])
+        (swap! st update :prefixes (fnil conj []) {:base index-base :fact (with-same (fn [j] [:=> r (agree j)]))})
         r)
       :else (eq-unknown! st a b))))
 
@@ -559,7 +610,8 @@
     (if (and va vb (= (:src va) (:src vb)) (= :vals (:proj va) (:proj vb))
              (every? #(= :filter (first %)) (concat (:steps va) (:steps vb)))
              (:seqv (:src va)))
-      (let [r (eq-unknown! st a b)
+      (let [mark (path-mark st)
+            r (eq-unknown! st a b)
             src (:src va)
             i (witness-key st 'Int)
             e (seq-elem st src (:int i))
@@ -568,7 +620,7 @@
             sfx-agree (reduce conj-f true (for [x (:sfx (:seqv src))]
                                             [:iff (first (run-steps st (:steps va) true x))
                                                   (first (run-steps st (:steps vb) true x))]))]
-        (swap! st update :defs conj [:=> (conj-f agree sfx-agree) r])
+        (facts! st mark [[:=> (conj-f agree sfx-agree) r]])
         r)
       (eq-unknown! st a b))))
 
@@ -645,7 +697,8 @@
       (let [w2 (witness-key st kt)
             [c2 e2] (view-at st v w2)]
         (with-pol st :both #(on-path st c2 (fn [] (guarded st (fn [e] (apply-fn st f [e])) e2))))))
-    (let [b (fresh! st :bool)
+    (let [mark (path-mark st)
+          b (fresh! st :bool)
           pos? (and (= :pos pol) (not (:range (:src (:view v)))))
           neg-only? (and (= :neg pol) (:has-hyps @st))
           [w fails] (when-not pos?
@@ -662,10 +715,10 @@
                         [w (conj-f c [:not f-res])]))
           extra (reduce conj-f true (for [[c e] (view-extra st v)]
                                       [:or [:not c] (truth (apply-fn st f [e]))]))]
+      (when-not pos? (facts! st mark [[:=> [:not b] fails]]))
       (swap! st #(-> %
-                     (cond-> (not pos?)
-                       (-> (update :defs conj [:=> [:not b] fails])
-                           (cond-> (< g max-gen) (update-in [:ground (:id base) (:args base)] (fnil conj []) w))))
+                     (cond-> (and (not pos?) (< g max-gen))
+                       (update-in [:ground (:id base) (:args base)] (fnil conj []) w))
                      (cond-> (not neg-only?)
                        (update :quants (fnil conj []) {:b b :view v :f f :gen g :pol pol}))))
       (conj-f b extra))))
@@ -715,7 +768,8 @@
             :when (and (= (:kind a) (:kind b)) (= (:base a) (:base b))
                        (not= (first (:sig a)) (first (:sig b)))
                        (not (contains? (:agreed @st) [(:sig a) (:sig b)])))]
-      (let [w (witness-key st (:kt a))
+      (let [mark (path-mark st)
+            w (witness-key st (:kt a))
             ;; when triggered inside a quantifier instance, do not seed new
             ;; ground keys (prevents feedback loops across quantifiers)
             agree (try (when (pos? g) (swap! st assoc :gen (inc max-gen)))
@@ -725,8 +779,8 @@
             same (if (seq points)
                    (into [:and true] (for [t points] [:= ((:at a) t) ((:at b) t)]))
                    [:= (first ((:at a) nil)) (first ((:at b) nil))])]
-        (swap! st #(-> % (update :defs conj [:=> agree same])
-                       (update :agreed (fnil conj #{}) [(:sig a) (:sig b)]))))))
+        (facts! st mark [[:=> agree same]])
+        (swap! st update :agreed (fnil conj #{}) [(:sig a) (:sig b)]))))
   (swap! st update :aggs (fnil conj []) a))
 
 (declare view-agg)
@@ -922,11 +976,6 @@
           (and (contains? e :const) (:ctype e))
           ({:keyword 'Keyword :string 'String :char 'Char :symbol 'Symbol} (:ctype e)))))
 
-(defn- active-amap-stores
-  "Stores of :amap map m that may hold a present entry."
-  [am]
-  (filterv (fn [[g _ p _]] (and (not (false? g)) (not (false? p)))) (:stores am)))
-
 (defn- widen-elem-type
   "Element type covering declared type et and every extra symbolic value in
   extras: returns et unchanged when extras is empty, else widens to a plain
@@ -953,7 +1002,7 @@
   (let [src (:src (:view v))]
     (if (:amap src)
       (let [am (:amap src)]
-        (widen-elem-type (:kt am) (mapv second (active-amap-stores am))))
+        (widen-elem-type (:kt am) (mapv second (live-stores am))))
       (second (view-base v)))))
 
 (defn- distinct-pair-facts!
@@ -978,27 +1027,32 @@
           (swap! st update-in [:distinct-emitted mk] (fnil conj #{}) :hold)
           (distinct-hold-side! st v nd ctx))))))
 
+(defn- distinct-count*
+  [st v]
+  (let [mk (distinct-memo-key v)
+        [c-dist nd]
+        (or (get-in @st [:distinct-counts mk])
+            (let [c-all (with-pol st :both #(base-view-count st v))
+                  c-dist (fresh! st :int)
+                  nd (define! st :bool [:= c-dist c-all])]
+              (swap! st #(-> %
+                             (assoc-in [:distinct-counts mk] [c-dist nd])
+                             (update :defs conj-all [[:<= 0 c-dist]
+                                                     [:<= c-dist c-all]
+                                                     [:=> [:> c-all 0] [:<= 1 c-dist]]])))
+              [c-dist nd]))]
+    (distinct-pair-facts! st mk v nd)
+    c-dist))
+
 (defn- distinct-count
   "(count (distinct v)) for view v without a :distinct step: bounded by 0 and
   (count v), at least 1 when v is non-empty, and equal to (count v) iff v's
-  elements are pairwise distinct."
+  elements are pairwise distinct.  It is kept for the view and read again on
+  other paths, so it is worked out on none."
   [st v]
   (if (already-distinct-view? v)
     (base-view-count st v)
-    (let [mk (distinct-memo-key v)
-          [c-dist nd]
-          (or (get-in @st [:distinct-counts mk])
-              (let [c-all (with-pol st :both #(base-view-count st v))
-                    c-dist (fresh! st :int)
-                    nd (define! st :bool [:= c-dist c-all])]
-                (swap! st #(-> %
-                               (assoc-in [:distinct-counts mk] [c-dist nd])
-                               (update :defs conj-all [[:<= 0 c-dist]
-                                                       [:<= c-dist c-all]
-                                                       [:=> [:> c-all 0] [:<= 1 c-dist]]])))
-                [c-dist nd]))]
-      (distinct-pair-facts! st mk v nd)
-      c-dist)))
+    (off-path st #(distinct-count* st v))))
 
 (defn- distinct-view-count
   "(count v) where v has one or more :distinct steps."
@@ -1080,7 +1134,7 @@
       (cond (:seqv src) (widen-elem-type (:et (:seqv src)) (:sfx (:seqv src)))
             (:range src) 'Int
             (:amap src) (let [am (:amap src)
-                              stores (active-amap-stores am)]
+                              stores (live-stores am)]
                           (case proj
                             :keys src-kt
                             :vals (widen-elem-type (:vt am) (mapv #(nth % 3) stores))
@@ -1098,7 +1152,7 @@
 
 (defn- sort-key-of [st keyfn e]
   (let [k (if keyfn (apply-fn st keyfn [e]) e)]
-    (when (or (:union k) (not (contains? k :int)))
+    (when-not (and (map? k) (contains? k :int))
       (give-up! "sort on keys that are not integers"))
     (:int k)))
 
@@ -1177,14 +1231,17 @@
              [(let [s (:src (:view v))] (if (:seqv s) (update s :seqv dissoc :kind) s))
               (:proj (:view v)) vs ks])]
     (or (when mk (get-in @st [:sorted mk]))
-        (let [n (with-pol st :both #(sorted-view-count st v))
-              b {:id (symbol (str "%sort" (:n (swap! st update :n inc)))) :args []}
-              strict? (and (nil? keyfn) (already-distinct-view? v))
-              y {:seqv (cond-> {:base b :off 0 :len n :sfx [] :kind :seq :et et}
-                         (already-distinct-view? v) (assoc :distinct true))}]
-          (sorted-view-facts! st v {:keyfn keyfn :y y :base b :len n :strict? strict? :src-kt src-kt})
-          (when mk (swap! st assoc-in [:sorted mk] y))
-          y))))
+        ;; kept for the view and read again on other paths: worked out on none
+        (off-path st
+          (fn []
+            (let [n (with-pol st :both #(sorted-view-count st v))
+                  b {:id (symbol (str "%sort" (:n (swap! st update :n inc)))) :args []}
+                  strict? (and (nil? keyfn) (already-distinct-view? v))
+                  y {:seqv (cond-> {:base b :off 0 :len n :sfx [] :kind :seq :et et}
+                             (already-distinct-view? v) (assoc :distinct true))}]
+              (sorted-view-facts! st v {:keyfn keyfn :y y :base b :len n :strict? strict? :src-kt src-kt})
+              (when mk (swap! st assoc-in [:sorted mk] y))
+              y))))))
 
 (defn from-concrete
   "The symbolic value of a plain Clojure value, or nil."
@@ -1221,6 +1278,8 @@
     (:amap x) (amap-get st x i dflt)
     ;; a vector at an index: its element there; a seq has none
     (:seqv x) (seqv-get st x i dflt)
+    ;; get on a string is a char of it
+    (and (contains? x :const) (contains? #{nil :string} (:ctype x))) (unknown-value st 'get [x i])
     ;; get on nil, a number, a keyword or a list is nil
     (or (:nil x) (contains? x :int) (contains? x :const) (contains? x :bool)
         (and (:vec x) (= :seq (:kind x))))
@@ -1257,24 +1316,40 @@
       (union-of st [[in (first vs)] [[:not in] {:nil true}]]))
     :else (give-up! "applying a value that is not a fn")))
 
+(defn once-each
+  "Guarded elements es, each there only when no earlier one is it: what a
+  walk of a set of these elements meets."
+  [st es]
+  (reduce (fn [acc [g v]]
+            (let [dup (remove false? (for [[h w] acc] (conj-f h (truth (lift2 st (fn [p q] {:bool (as-= #(equal st p q))}) v w)))))]
+              (conj acc [(if (seq dup) (conj-f g [:not (into [:or] dup)]) g) v])))
+          [] es))
+
+(defn- set-walk
+  "The guarded elements a walk of set s meets, each once when it is a set."
+  [st s]
+  (if (and (:distinct s) (not (:ordered s))) (once-each st (:elems s)) (:elems s)))
+
 (defn- results
   "The guarded values fn value f's result r stands for: r itself (map),
   or its elements (mapcat)."
-  [kind r]
-  (if (= 'map kind) [[true r]] (or (:elems (:set r)) (map (fn [x] [true x]) (seq-of r)))))
+  [st kind r]
+  (cond (= 'map kind) [[true r]]
+        (:elems (:set r)) (set-walk st (:set r))
+        :else (map (fn [x] [true x]) (seq-of r))))
 
 (defn- finite-image
   "The image of a set of known elements under fn value fv, or the union of
   fv's results."
   [st kind fv sx]
-  (let [out (for [[g v] (:elems sx)
-                  :let [r (apply-fn st fv [v])]
-                  [h w] (results kind r)]
-              [(conj-f g h) w])]
-    (cond-> (finite-set st out false) (:ordered sx) (assoc-in [:set :ordered] true))))
+  (let [rs (vec (for [[g v] (set-walk st sx)] [g (apply-fn st fv [v])]))
+        out (vec (for [[g r] rs, [h w] (results st kind r)] [(conj-f g h) w]))
+        ;; the elements of a set put end to end are in no order known
+        in-order? (or (= 'map kind) (every? (fn [[_ r]] (or (not (:set r)) (:ordered (:set r)))) rs))]
+    (cond-> (finite-set st out false) (and (:ordered sx) in-order?) (assoc-in [:set :ordered] true))))
 
 (defn- translation
-  "[g offsets]: result w, there when g holds, as element e moved by a
+  "[g offsets w]: result w, there when g holds, as element e moved by a
   fixed offset per part; gives up when it is not."
   [e es [g w]]
   (let [ws (flat w) ecs (flat e)]
@@ -1282,7 +1357,7 @@
       (give-up! "an image that is not the element moved"))
     (let [offs (mapv #(or (offset %1 %2 es) (give-up! "an image that is not a translation"))
                      ws ecs)]
-      [g offs])))
+      [g offs w])))
 
 (defn image
   "The image of a set of unknown size under fn value f (map), or the
@@ -1296,18 +1371,20 @@
           es (set (flat e))
           ndefs (count (:defs @st))
           r (apply-fn st fv [e])
-          parts (results kind r)
+          parts (results st kind r)
           _ (when (not= ndefs (count (:defs @st)))
               (give-up! "an image under a fn with tests"))
           inverses (vec (for [part parts] (translation e es part)))]
-      {:set {:mem (fn [x]
+      {:set {:mem (each-alt (fn [x]
                     (if-let [xs (flat x)]
                       (into [:or false]
-                            (for [[g offs] inverses
+                            (for [[g offs w] inverses
+                                  :when (like? w x)
                                   :let [pre (mapv (fn [xi o] [:- xi o]) xs offs)
                                         sub (zipmap (flat e) pre)
                                         back (rebuild e pre)]]
                               (conj-f (substitute g sub) ((:mem sx) back))))
-                      false))
+                      false)))
              :distinct false
-             :elem e}})))
+             :tmpls (mapv #(nth % 2) inverses)
+             :elem (or (nth (first inverses) 2 nil) e)}})))

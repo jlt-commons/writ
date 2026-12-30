@@ -25,7 +25,8 @@
                        here: a double, a map, a collection of unknown
                        length.  It can only be passed along and compared
                        with another opaque value (t is its code); any
-                       other use of it gives up
+                       other use of it gives up.  :seq when it is known to
+                       be a seq, as the rest of a value is
     {:map [[p k v] ...]}  a map: entry k -> v is in it when formula p
                        holds; the keys of the entries present are distinct,
                        so a lookup, an assoc and equality need no search.

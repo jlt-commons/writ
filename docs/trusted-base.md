@@ -1159,6 +1159,23 @@ The manifest covers these parts of an end-to-end code claim:
   by `:total` mode so hypothesis-cached bodies never skip totality obligations.
   `symbolic.clj`, `coll.clj`, `evaluate.clj`, `fns.clj`, and `value.clj` are
   repinned for these.
+  `writ.prove-false-laws-test` keeps false laws the symbolic prover used to
+  prove, most of them because it read a call as a throw, which a partial
+  proof takes as done, where Jolt returns a value. What it assumes now:
+  a string is a seq of chars of unknown length, not a value `count`,
+  `first` or `nth` throws on; `sort`, `sort-by` and `(apply <= xs)` over keys
+  that are no integers are given up on, as is `nth` of a seq the model holds
+  as a guarded set; a set's equal elements count once under `map`, `sort` and
+  `mapcat`. Two sets of unknown elements are `=` by a fresh element of each
+  shape theirs may have (`elem-tmpls`), and by a boolean of the solver's where
+  that is not known. Two maps of unknown size are `=` when they agree at a
+  fresh key of every key type either may hold and at each key given to them
+  one by one (`key-cover`). `assoc` on a vector of unknown length keeps the
+  vector's type only for an item of it, to the shape (`of-shape?`), and gives
+  up otherwise. Every fact in `:defs` is assumed on all paths, so one worked
+  out while the path ruled an alternative out is stated under that path
+  (`facts!`), and what is memoised for later paths is worked out on none
+  (`off-path`).
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

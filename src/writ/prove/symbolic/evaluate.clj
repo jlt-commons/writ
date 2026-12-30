@@ -4,9 +4,9 @@
   fns that call back into evaluation."
   (:require [writ.prove.term :as t :refer [head]]
             [writ.prove.symbolic.value :refer [alts as-view concrete conj-f define! expand-atoms flat
-                                               flip-pol fold fresh! give-up! guarded guarded-elems max-gen
-                                               note-walk! int-of lift lift2 lit-value merge-values on-path
-                                               opaque-rest opaque? path-contradicts? plain-type plus? pruned
+                                               flip-pol fold fresh! facts! give-up! guarded guarded-elems max-gen
+                                               note-walk! int-of lift lift2 lit-value merge-values off-path on-path path-mark
+                                               opaque-rest opaque-seq? path-contradicts? plain-type plus? pruned
                                                record-throw! seq-append seq-count seq-len
                                                seq-nth seq-of seq-rest shape step! template throws!
                                                truth unmark marks read-pol! with-pol witness-key *same*]]
@@ -72,6 +72,14 @@
 (def ^:private pure-fns
   '#{sort distinct reverse sort-by str name keyword subs frequencies last butlast take drop count})
 
+(def ^:private order-free
+  "The pure-fns that answer the same however a set was built: a set of
+  known elements says nothing of the order it is walked in."
+  '#{sort frequencies count})
+
+(defn- holds-set? [x]
+  (or (set? x) (and (coll? x) (boolean (some holds-set? (if (map? x) (mapcat identity x) x))))))
+
 (defn- core
   "A clojure.core fn applied to values."
   [st f args]
@@ -81,7 +89,8 @@
                   (if (some #{:bottom} args)
                     :bottom
                     (let [xs (map #(concrete st %) args)]
-                    (when (not-any? #{:writ.prove.symbolic/none} xs)
+                    (when (and (not-any? #{:writ.prove.symbolic/none} xs)
+                               (or (contains? order-free f) (not-any? holds-set? xs)))
                       (try (let [r (apply @(resolve (symbol "clojure.core" (name f))) xs)]
                              (from-concrete st (if (seq? r) (doall r) r)))
                            (catch Throwable _ nil))))))]
@@ -166,9 +175,14 @@
          (finally (swap! st assoc :throws throws :path path :gen gen)))))
 
 (defn- active-entries
-  "Map of key -> [guard val] for non-false entries of map value m (newest wins)."
+  "Map of key -> [guard val] for non-false entries of map value m.  A key
+  that two entries may hold, each where the other does not, gives up."
   [m]
-  (reduce (fn [acc [p k v]] (if (false? p) acc (assoc acc k [p v]))) {} (:map m)))
+  (reduce (fn [acc [p k v]]
+            (cond (false? p) acc
+                  (contains? acc k) (give-up! "a fold over a record with a key set on some paths only")
+                  :else (assoc acc k [p v])))
+          {} (:map m)))
 
 (defn- seqv-elem-at
   "Element of seqv xs at witness index w, accounting for :off and :sfx."
@@ -423,14 +437,21 @@
   (lift st (fn [mm] (or (second (get (active-entries mm) k)) {:nil true})) m))
 
 (defn- rel-record-fields
-  "Formula asserting two record values r1, r2 agree on named fields keep-ks."
+  "Formula asserting two record values r1, r2 agree on named fields keep-ks:
+  of values of several alternatives, that the ones they are agree, and of
+  one that is no record, that they are equal."
   [st r1 r2 keep-ks]
-  (let [e1 (active-entries r1) e2 (active-entries r2)]
-    (reduce conj-f true
-            (for [k keep-ks
-                  :let [[p1 v1] (get e1 k [false {:nil true}])
-                        [p2 v2] (get e2 k [false {:nil true}])]]
-              (conj-f [:iff p1 p2] [:or [:not p1] (same-equal st v1 v2)])))))
+  (truth (lift2 st
+                (fn [r1 r2]
+                  {:bool (if (and (:map r1) (:map r2))
+                           (let [e1 (active-entries r1) e2 (active-entries r2)]
+                             (reduce conj-f true
+                                     (for [k keep-ks
+                                           :let [[p1 v1] (get e1 k [false {:nil true}])
+                                                 [p2 v2] (get e2 k [false {:nil true}])]]
+                                       (conj-f [:iff p1 p2] [:or [:not p1] (same-equal st v1 v2)]))))
+                           (same-equal st r1 r2))})
+                r1 r2)))
 
 (defn- rel-amap-at
   "Formula asserting amaps m1, m2 agree at key k on presence and value
@@ -586,8 +607,9 @@
             ew (seqv-elem-at st xs w)]
         (on-path st [:and [:<= 0 w] [:< w n]]
                  #(guarded st (fn [a] (apply-fn st step-fn [a ew])) acc-t))))
-    (fold-agree! st {:xs xs :init init :step step-fn :out out-nz
-                     :unchanged unchanged :rest-ok? rest-ok?})
+    ;; what relates two folds is said whatever path either is on
+    (off-path st #(fold-agree! st {:xs xs :init init :step step-fn :out out-nz
+                                   :unchanged unchanged :rest-ok? rest-ok?}))
     (merge-values st (define! st :bool [:= n 0]) init out-nz)))
 
 (defn- reduced-from
@@ -629,17 +651,22 @@
   [st op s steps]
   (let [cmp (compare-ops op)
         n (seq-count s)
+        ;; of elements that are not all integers it may throw or not, by
+        ;; where they are: (apply <= [:a]) is true
         el (fn [i]
              (let [[_ v0] (seq-nth st s i)
                    [_ v] (run-steps st steps true v0 {:int i})]
-               v))]
+               (if (and (map? v) (contains? v :int))
+                 v
+                 (give-up! (str "apply of " op " to values not known to be integers")))))
+        mark (path-mark st)]
     (record-throw! st [:= n 0])
+    ;; an element's place in xs is read, so a throw of the mapped fn counts
     (when (:total @st)
       (let [g (:gen @st 0)
             w (:int (witness-key st 'Int))]
         (try (swap! st assoc :gen (inc max-gen))
-             (on-path st [:and [:<= 0 w] [:< w n]]
-                      #(guarded st (fn [x] {:int (int-of x)}) (el w)))
+             (on-path st [:and [:<= 0 w] [:< w n]] #(guarded st (fn [_] (el w)) nil))
              (finally (swap! st assoc :gen g)))))
     (let [pol (read-pol! st)
           pos? (= :pos pol)
@@ -650,7 +677,7 @@
               t1 (int-of (el w))
               t2 (int-of (el [:+ w 1]))
               fails [:and [:<= 0 w] [:< [:+ w 1] n] [:not [cmp t1 t2]]]]
-          (swap! st update :defs conj [:=> [:not b] fails])))
+          (facts! st mark [[:=> [:not b] fails]])))
       (when-not neg-only?
         (swap! st update :pair-quants (fnil conj [])
                {:base (:base (:seqv s)) :src s :gen (:gen @st 0)
@@ -700,14 +727,14 @@
 (defn- core-second [st _ [a]]
   (lift st (fn [x] (cond
                      (:seqv x) (core* st 'first [(seq-rest st x)])
-                     (opaque? x)
+                     (opaque-seq? x)
                      (core* st 'first [(opaque-rest st x)])
                      :else
                      (or (second (seq-of x)) {:nil true})))
         a))
 
 (defn- core-next [st _ [a]]
-  (lift st (fn [x] (if (or (opaque? x) (:seqv x))
+  (lift st (fn [x] (if (or (opaque-seq? x) (:seqv x))
                      (core* st 'seq [(if (:seqv x) (seq-rest st x) (opaque-rest st x))])
                      (let [r (vec (rest (seq-of x)))] (if (seq r) {:vec r :kind :seq} {:nil true}))))
         a))
@@ -1069,7 +1096,8 @@
   (if (and (= 1 (count vs)) (some (fn [[_ x]] (or (:vec x) (:seqv x))) (alts fv)))
     (lift st (fn [x] (cond (or (and (:vec x) (= :vector (:kind x))) (and (:seqv x) (= :vector (:kind (:seqv x)))))
                            (core* st 'nth [x (first vs)])
-                           (or (:vec x) (:seqv x) (:nil x)) (throws!)
+                           (or (= :seq (:kind x)) (= :seq (:kind (:seqv x))) (:nil x)) (throws!)
+                           (or (:vec x) (:seqv x)) (give-up! "applying a value not known to be a vector")
                            :else (apply-fn st x vs)))
           fv)
     (apply-fn st fv vs)))

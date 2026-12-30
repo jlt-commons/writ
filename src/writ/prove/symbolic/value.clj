@@ -11,7 +11,7 @@
             [writ.solve :as solve]
             [writ.work :as work]))
 
-(declare merge-values template amap-of merge-amaps seqv-of var-value fold unknown! opaque?)
+(declare elem-tmpls tmpls-of merge-values record-field-type within! template amap-of merge-amaps seqv-of var-value fold unknown! opaque?)
 
 (defn give-up! [why]
   (throw (ex-info (str "outside symbolic evaluation: " why) {:writ.prove.symbolic/outside why})))
@@ -184,6 +184,9 @@
         ;; a record's value and a map that holds no other keys stay apart
         (:map v) [:map (mapv second (:map v)) (:rest v)]
         (:set v) [:set (set-flags (:set v))]
+        ;; a seq of chars stays apart from a value of any other kind, so
+        ;; what each holds is still asked of the one it is
+        (contains? v :opaque) [:opaque (:chars v)]
         :else (shape v)))
 
 (def ^:dynamic *same*
@@ -295,6 +298,21 @@
   (cond-> {:const (define! st :int [:ite c (:const a) (:const b)])}
     (and (:ctype a) (= (:ctype a) (:ctype b))) (assoc :ctype (:ctype a))))
 
+(defn elem-tmpls
+  "Values such that each element of set s is shaped like one of them, or
+  nil when that is not known."
+  [s]
+  (cond (:elems s) (mapv second (:elems s))
+        (:interval s) [{:int 0}]
+        (contains? s :tmpls) (:tmpls s)
+        (:elem s) [(:elem s)]
+        :else nil))
+
+(defn tmpls-of
+  "The elem-tmpls of a set of the elements of sets of elem-tmpls as and bs."
+  [as bs]
+  (when (and as bs) (conj-all (vec as) bs)))
+
 (defn- merge-sets
   "Two sets merged under c."
   [c sa sb]
@@ -305,6 +323,7 @@
                    :elems elems
                    :distinct (and (:distinct sa) (:distinct sb))
                    :clj-set (and (:clj-set sa) (:clj-set sb))
+                   :tmpls (tmpls-of (elem-tmpls sa) (elem-tmpls sb))
                    :elem (or (:elem sa) (:elem sb))}
             (and (:ordered sa) (:ordered sb) elems) (assoc :ordered true)
             (and (:kind sa) (= (:kind sa) (:kind sb))) (assoc :kind (:kind sa)))}))
@@ -317,7 +336,9 @@
     :const (merge-consts st c a b)
     :bool {:bool (define! st :bool [:or [:and c (:bool a)] [:and [:not c] (:bool b)]])}
     :nil a
-    :opaque {:opaque (define! st :int [:ite c (:opaque a) (:opaque b)])}
+    :opaque (cond-> {:opaque (define! st :int [:ite c (:opaque a) (:opaque b)])}
+              (and (:seq a) (:seq b)) (assoc :seq true)
+              (:chars a) (assoc :chars true))
     :set (merge-sets c (:set a) (:set b))
     ;; the same named fn either way is that fn
     :fn (if (and (:named a) (= (:named a) (:named b))) a (give-up! "a fn value chosen by a test"))
@@ -381,6 +402,47 @@
   [st g]
   (when-not (false? g)
     (swap! st update :throws conj (reduce conj-f g (:path @st)))))
+
+(defn path-mark
+  "How often the evaluation has left a value out because the path it is on
+  rules it out: what is computed while this grows is true only on that
+  path (facts!)."
+  [st]
+  (:path-used @st 0))
+
+(defn- path-used! [st] (swap! st update :path-used (fnil inc 0)))
+
+(defn facts!
+  "Add formulas fs to the definitions the formula assumes.  since is the
+  path-mark from before they were worked out: a fact is assumed whatever
+  path is taken, so one that rests on the path the evaluation is on (an
+  alternative the path rules out was left out of it) is said of that path
+  only."
+  [st since fs]
+  (let [path (:path @st)
+        fs (if (or (empty? path) (= since (path-mark st)))
+             fs
+             (map (fn [f] [:=> (into [:and true] path) f]) fs))]
+    (swap! st update :defs conj-all fs)))
+
+(defn off-path
+  "(f), run on no path in particular, for a value or a fact that is kept
+  and read on others.  What it throws on is noted under this path; that a
+  give-up in it is reachable is not known of this path."
+  [st f]
+  (let [{:keys [path throws]} @st]
+    (if (empty? path)
+      (f)
+      (do
+        (swap! st assoc :path [] :throws [])
+        (try (f)
+             (catch clojure.lang.ExceptionInfo e
+               (throw (if (:writ.prove.symbolic/reachable (ex-data e))
+                        (ex-info (ex-message e) (dissoc (ex-data e) :writ.prove.symbolic/reachable) e)
+                        e)))
+             (finally
+               (swap! st (fn [s] (assoc s :path path
+                                        :throws (conj-all throws (map #(reduce conj-f % path) (:throws s))))))))))))
 
 (defn on-path
   "(f), with formula c added to the path the evaluation is on."
@@ -467,7 +529,7 @@
              (or (not (:writ.prove.symbolic/outside d)) (:writ.prove.symbolic/spent d) (:writ.prove.symbolic/reachable d)) (throw e)
              :else
              (case (unreachable? st)
-               :unsat :bottom
+               :unsat (do (path-used! st) :bottom)
                ;; the paths of the pruned calls around this one are shorter,
                ;; so reachable too: none of them asks again
                :sat (throw (ex-info (ex-message e) (assoc d :writ.prove.symbolic/reachable true) e))
@@ -528,10 +590,10 @@
   on which Clojure throws is never taken, and the throw is noted."
   [st f v]
   (if (:union v)
-    (let [atoms (path-atoms st (:path @st))]
-      (union-of st (vec (for [[g x] (:union v)
-                              :when (not (path-contradicts? atoms g))]
-                          [g (on-path st g #(pruned st (fn [] (guarded st f x))))]))))
+    (let [atoms (path-atoms st (:path @st))
+          live (filterv (fn [[g _]] (not (path-contradicts? atoms g))) (:union v))]
+      (when (< (count live) (count (:union v))) (path-used! st))
+      (union-of st (mapv (fn [[g x]] [g (on-path st g #(pruned st (fn [] (guarded st f x))))]) live)))
     (if (= :bottom v) :bottom (guarded st f v))))
 
 (defn lift2 [st f a b]
@@ -555,9 +617,11 @@
     :else true))
 
 (defn int-of
-  "The integer of v; arithmetic on anything else throws in Clojure."
+  "The integer of v; arithmetic on anything else throws in Clojure.  A
+  value of more than one kind is for the caller to take apart (lift)."
   [v]
   (cond (contains? v :int) (:int v)
+        (:union v) (give-up! "arithmetic on a value of more than one kind")
         (contains? v :opaque) (give-up! "arithmetic on a value of type Any")
         :else (throws!)))
 
@@ -606,7 +670,8 @@
   is the path with c false one no model reaches?"
   [st c]
   (or (true? c)
-      (and (not (false? c)) (= :unsat (on-path st [:not c] #(unreachable? st))))))
+      (and (not (false? c)) (= :unsat (on-path st [:not c] #(unreachable? st)))
+           (do (path-used! st) true))))
 
 (defn named!
   "Give up on key k of a record's value when its record does not name it:
@@ -855,6 +920,74 @@
           (swap! st #(-> % (update :defs conj [:<= 0 l]) (assoc-in [:base-reads k] l)))
           l))))
 
+(defn loose-type
+  "Type ty without what it says of a value beyond its shape: a Nat an Int,
+  a choice of literals of one kind any of that kind, an index a map."
+  [ty]
+  (let [ty (plain-type ty)]
+    (cond
+      (= 'Nat ty) 'Int
+      (record-type? ty) (into {} (map (fn [[k t]] [k (loose-type t)])) ty)
+      (not (seq? ty)) ty
+      (kind/index-type? ty) (let [{k :key r :of} (kind/index-parts ty)]
+                              (list 'Map (loose-type (record-field-type r k)) (loose-type r)))
+      (= 'Or (first ty)) (cond (not (next ty)) ty
+                               (every? integer? (rest ty)) 'Int
+                               (every? keyword? (rest ty)) 'Keyword
+                               (every? string? (rest ty)) 'String
+                               :else ty)
+      ;; a map keyed by literals is read by them
+      (and (= 'Map (first ty)) (= 3 (count ty)) (not= 'Nat (plain-type (second ty))))
+      (list 'Map (second ty) (loose-type (nth ty 2)))
+      :else (apply list (first ty) (map loose-type (rest ty))))))
+
+(declare of-shape?)
+
+(defn- record-of-shape?
+  "of-shape?, of a record type."
+  [st v ty]
+  (and (:map v)
+       (every? (fn [[_ k _]] (integer? (or (:const k) (:int k)))) (:map v))
+       (every? (fn [[k kt]]
+                 (let [opt? (and (seq? kt) (= 'Opt (first kt)))
+                       here (filter (fn [[p k2 _]] (and (not (false? p)) (= k2 (lit-value st k)))) (:map v))]
+                   (and (or opt? (some (comp true? first) here))
+                        (every? (fn [[_ _ x]] (of-shape? st x kt)) here))))
+               ty)))
+
+(defn of-shape?
+  "Is every value v may be one a template of loose-type ty can stand for?
+  An element read of a base is of its type, so a base must not be said to
+  hold a value that is not."
+  [st v ty]
+  (let [all? (fn [xs t] (every? #(of-shape? st % t) xs))
+        head (when (seq? ty) (first ty))]
+    (cond
+      (= :bottom v) true
+      (:union v) (all? (map second (:union v)) ty)
+      (= 'Int ty) (contains? v :int)
+      (= 'Bool ty) (contains? v :bool)
+      ;; reading an element of type Any gives up
+      (= 'Any ty) true
+      (contains? '#{Keyword String Char Symbol} ty)
+      (= (:ctype v) ('{Keyword :keyword String :string Char :char Symbol :symbol} ty))
+      (record-type? ty) (record-of-shape? st v ty)
+      (= 'Opt head) (or (:nil v) (of-shape? st v (second ty)))
+      (= 'Tuple head) (and (:vec v) (= :vector (:kind v)) (= (count (:vec v)) (count (rest ty)))
+                           (every? true? (map #(boolean (of-shape? st %1 %2)) (:vec v) (rest ty))))
+      (= 'Vec head) (or (and (:vec v) (= :vector (:kind v)) (all? (:vec v) (second ty)))
+                        (and (:seqv v) (= :vector (:kind (:seqv v)))
+                             (= (second ty) (loose-type (:et (:seqv v))))
+                             (all? (:sfx (:seqv v)) (second ty))))
+      (= 'Map head) (let [{:keys [kt vt index stores]} (:amap v)]
+                      (and (:amap v)
+                           (= ty (if index (list 'Map (loose-type kt) (loose-type vt)) (loose-type (list 'Map kt vt))))
+                           (all? (map second stores) (second ty))
+                           (all? (map #(nth % 3) (remove (comp false? #(nth % 2)) stores)) (nth ty 2))))
+      (= 'List head) (contains? v :opaque)
+      ;; a type no template reads: an element of it is never looked at
+      :else (symbol? ty))))
+
 (defn- seqv-of
   "A vector of unknown length of elements of type et over base b, whole."
   [st b et kind]
@@ -885,16 +1018,26 @@
 (defn seq-count [s]
   (let [{:keys [len sfx]} (:seqv s)] (fold [:+ len (count sfx)])))
 
+(defn within!
+  "A variable for '0 <= i < n', the same one each time it is asked of the
+  same i and n, so a value read on its path is known to be in range."
+  [st i n]
+  (let [k [:within (fold i) (fold n)]]
+    (or (get-in @st [:term-names k])
+        (let [v (define! st :bool [:and [:<= 0 i] [:< i n]])]
+          (swap! st assoc-in [:term-names k] v)
+          v))))
+
 (defn seq-nth
   "[in-range value]: s's element at index term i, counting from its start."
   [st s i]
   (let [{:keys [off len sfx]} (:seqv s)
-        in-base (define! st :bool [:and [:<= 0 i] [:< i len]])
+        in-base (within! st i len)
         from-sfx (reduce (fn [acc k]
                            (merge-values st (define! st :bool [:= i [:+ len k]]) (nth sfx k) acc))
                          :bottom (reverse (range (count sfx))))
         v (merge-values st in-base (seq-elem st s (fold [:+ off i])) from-sfx)]
-    [(define! st :bool [:and [:<= 0 i] [:< i (seq-count s)]]) v]))
+    [(within! st i (seq-count s)) v]))
 
 (defn seq-first [st s]
   (let [[in v] (seq-nth st s 0)] (merge-values st in v {:nil true})))
@@ -1025,9 +1168,13 @@
 
 (defn contribution
   "What element e, there when c holds, adds to an aggregate: 1 to a count,
-  its value to a sum."
+  its value to a sum.  An e that is no integer does not make the sum throw:
+  it may not be there, and (apply + [nil]) is nil on Jolt."
   [kind c e]
-  (if (= :count kind) (one c) [:ite c (int-of e) 0]))
+  (cond (= :count kind) (one c)
+        (false? c) 0
+        (contains? e :int) [:ite c (:int e) 0]
+        :else (give-up! "a sum of values not known to be integers")))
 
 (defn plus? [f]
   (and (:named f) (= '+ (some-> (second (:named f)) name symbol))))
@@ -1078,6 +1225,29 @@
         (and (seq? ty) (= 'Or (first ty)) (next ty) (every? kind/literal-type? (rest ty))) (vec (distinct (rest ty)))
         :else nil))
 
+(defn each-alt
+  "Set membership test mem, of a value of one shape, for any value: of one
+  of several alternatives, whether the one it is is in the set."
+  [mem]
+  (fn [x]
+    (cond (= :bottom x) false
+          (:union x) (into [:or false] (for [[g v] (:union x)] (conj-f g (mem v))))
+          :else (mem x))))
+
+(defn like?
+  "May value x, of parts a predicate can take (flat), be = to one shaped
+  like tmpl: a number is no keyword, nor is [1] 1, whatever terms they
+  have."
+  [tmpl x]
+  (cond (contains? tmpl :int) (contains? x :int)
+        (contains? tmpl :const) (and (contains? x :const)
+                                     (if (and (:ctype tmpl) (:ctype x))
+                                       (= (:ctype tmpl) (:ctype x))
+                                       (give-up! "a constant of a kind not known, in a set")))
+        (:vec tmpl) (and (some? (:vec x)) (= (count (:vec tmpl)) (count (:vec x)))
+                         (every? true? (map like? (:vec tmpl) (:vec x))))
+        :else false))
+
 (defn- literal-equal
   "The formula for (= x l), l the value of a literal, x a value of any shape."
   [x l]
@@ -1097,7 +1267,7 @@
   conj or a disj are all known."
   [st ls]
   (let [es (mapv (fn [l] [(fresh! st :bool) (lit-value st l)]) ls)]
-    {:set {:mem (fn [x] (into [:or false] (for [[g l] es] (conj-f g (literal-equal x l)))))
+    {:set {:mem (each-alt (fn [x] (into [:or false] (for [[g l] es] (conj-f g (literal-equal x l))))))
            :elems es
            ;; the variable's own object, which iterates in one order each
            ;; time it is walked (obj)
@@ -1115,9 +1285,7 @@
     (swap! st assoc-in [:decls p] [:pred n])
     {:set {:pred p
            :clj-set true
-           :mem (fn [x] (if-let [ts (flat x)]
-                          (if (= n (count ts)) (into [:papp p] ts) false)
-                          false))
+           :mem (each-alt (fn [x] (if (and (flat x) (like? tmpl x)) (into [:papp p] (flat x)) false)))
            :elem tmpl}}))
 
 (defn- set-var-value
@@ -1254,14 +1422,22 @@
   (cond (:vec v) (:vec v)
         (:nil v) []
         (:set v) (give-up! "the order of a set's elements")
-        (:fn v) (throws!)
         (contains? v :opaque) (give-up! "the elements of a value of type Any")
         (:map v) (give-up! "the order of a map's entries")
         (:amap v) (give-up! "the entries of a map of unknown size")
         (or (:seqv v) (:view v)) (give-up! "every element of a vector of unknown length, in order")
-        :else (throws!)))
+        ;; a string is a seq of its chars
+        (and (contains? v :const) (contains? #{nil :string} (:ctype v))) (give-up! "the characters of a string")
+        (or (contains? v :int) (contains? v :bool) (contains? v :const) (:fn v)) (throws!)
+        :else (give-up! "the elements of a value not known to be a sequence")))
 
 (defn opaque? [v] (contains? v :opaque))
+
+(defn opaque-seq?
+  "Is v a value whose elements are not modelled: an opaque one, or a
+  string, a seq of its chars?"
+  [v]
+  (or (opaque? v) (= :string (:ctype v))))
 
 (defn- decided
   "A comparison of two literal integers, decided: [:> 4 0] is true, so an
@@ -1348,8 +1524,16 @@
                           (= :vector (:kind v)) xs
                           (= :seq (:kind v)) (apply list xs)
                           :else :writ.prove.symbolic/none))
-         (and (:set v) (:elems (:set v)) (every? (comp true? first) (:elems (:set v))))
-         (let [xs (mapv (comp walk second) (:elems (:set v)))] (if (some #{:writ.prove.symbolic/none} xs) :writ.prove.symbolic/none (set xs)))
+         ;; a set, or a filtered seq in its order; a seq whose order is not
+         ;; known is no one value
+         (and (:set v) (:elems (:set v)) (or (:clj-set (:set v)) (:ordered (:set v)))
+              (every? (comp true? first) (:elems (:set v))))
+         (let [{:keys [elems clj-set kind]} (:set v)
+               xs (mapv (comp walk second) elems)]
+           (cond (some #{:writ.prove.symbolic/none} xs) :writ.prove.symbolic/none
+                 clj-set (set xs)
+                 (= :vector kind) xs
+                 :else (apply list xs)))
          :else :writ.prove.symbolic/none))
      v)))
 
@@ -1374,6 +1558,7 @@
   [st v]
   (cond
     (:vec v) (if-let [vk (:kind v)] (= :vector vk) (unknown! st 'vector? v :bool))
+    (:seq v) false
     (contains? v :opaque) (unknown! st 'vector? v :bool)
     :else false))
 
@@ -1381,6 +1566,7 @@
   (cond (:vec v) true
         ;; a seq drawn from a set -- a range, a filter, a map's keys -- is one; a set is not
         (:set v) (not (:clj-set (:set v)))
+        (:seq v) true
         (contains? v :opaque) (unknown! st 'sequential? v :bool)
         :else false))
 
@@ -1398,6 +1584,11 @@
     (swap! st update :defs conj-all @facts)
     v))
 
+(defn- chars?
+  "Is v a string, or a seq of a string's chars?"
+  [v]
+  (or (= :string (:ctype v)) (boolean (:chars v))))
+
 (defn opaque-count
   "The count of opaque v: some count, the same each time, never negative.
   Its emptiness, and whether its seq is nil, are read off it."
@@ -1412,14 +1603,27 @@
   than v unless v is empty.  The same value each time it is asked for."
   [st v]
   (or (get-in @st [:unknown-values ['rest v]])
-      (let [r {:opaque (unknown! st 'rest v :int)}
+      (let [r (cond-> {:opaque (unknown! st 'rest v :int) :seq true} (chars? v) (assoc :chars true))
             n (opaque-count st v)]
-        (swap! st #(-> %
-                       (assoc-in [:unknown-values ['rest v]] r)
-                       (assoc-in [:unknowns ['sequential? r]] true)
-                       (assoc-in [:unknowns ['vector? r]] false)))
+        (swap! st assoc-in [:unknown-values ['rest v]] r)
         (swap! st update :defs conj [:= (opaque-count st r) [:ite [:= n 0] 0 [:- n 1]]])
         r)))
+
+(declare unknown-value)
+
+(defn opaque-first
+  "The first of opaque v: some value, or a char or nil of a string's."
+  [st v]
+  (if (chars? v)
+    (let [none (define! st :bool [:= (opaque-count st v) 0])]
+      (union-of st [[none {:nil true}]
+                    [[:not none] {:const (unknown! st 'first v :int) :ctype :char}]]))
+    (unknown-value st 'first v)))
+
+(defn opaque-seq
+  "The seq of opaque v where it has elements."
+  [st v]
+  (cond-> {:opaque (unknown! st 'seq v :int)} (chars? v) (assoc :seq true :chars true)))
 
 (defn unknown-value
   "What op returns of an opaque v: some value, the same each time op is
