@@ -10,7 +10,8 @@
   (:require [clojure.set :as set]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
-            [writ.lean.name :as name]))
+            [writ.lean.name :as name]
+            [writ.lean.tactic.match-eqns :as match-eqns]))
 
 ;; ── Shared expressions ──────────────────────────────────────────────────────────────────
 
@@ -84,43 +85,6 @@
       (walk x))
     (vec out)))
 
-(defn replace-fvars
-  "`x` with every fvar whose id is in `m` replaced by `(m id)` in one pass."
-  [x m]
-  (if (empty? m)
-    x
-    (letfn [(go [x]
-              (case (e/tag x)
-                :fvar (get m (e/fvar-id x) x)
-                :app (let [f (go (e/app-fn x)) a (go (e/app-arg x))]
-                       (if (and (identical? f (e/app-fn x)) (identical? a (e/app-arg x))) x (e/app f a)))
-                :lam (let [t (go (e/lam-type x)) b (go (e/lam-body x))]
-                       (if (and (identical? t (e/lam-type x)) (identical? b (e/lam-body x))) x
-                           (e/lam (e/lam-name x) t b (e/lam-info x))))
-                :forall (let [t (go (e/forall-type x)) b (go (e/forall-body x))]
-                          (if (and (identical? t (e/forall-type x)) (identical? b (e/forall-body x))) x
-                              (e/forall' (e/forall-name x) t b (e/forall-info x))))
-                x))]
-      (go x))))
-
-(defn replace-subterm
-  "`x` with every subterm equal to `old` replaced by `new` (an fvar, so no binder shifting)."
-  [x old new]
-  (letfn [(go [x]
-            (if (= x old)
-              new
-              (case (e/tag x)
-                :app (let [f (go (e/app-fn x)) a (go (e/app-arg x))]
-                       (if (and (identical? f (e/app-fn x)) (identical? a (e/app-arg x))) x (e/app f a)))
-                :lam (let [t (go (e/lam-type x)) b (go (e/lam-body x))]
-                       (if (and (identical? t (e/lam-type x)) (identical? b (e/lam-body x))) x
-                           (e/lam (e/lam-name x) t b (e/lam-info x))))
-                :forall (let [t (go (e/forall-type x)) b (go (e/forall-body x))]
-                          (if (and (identical? t (e/forall-type x)) (identical? b (e/forall-body x))) x
-                              (e/forall' (e/forall-name x) t b (e/forall-info x))))
-                x)))]
-    (go x)))
-
 (defn template-key
   "A template up to the names of its variables."
   [{:keys [vars args guards]}]
@@ -128,6 +92,14 @@
     [(mapv #(nth % 2) vars)
      (mapv #(e/abstract-many % ids) args)
      (mapv #(e/abstract-many % ids) (or guards []))]))
+
+(defn distinct-templates
+  "`tms` without those equal to an earlier one up to variable names, in order."
+  [tms]
+  (second (reduce (fn [[seen out :as acc] tm]
+                    (let [k (template-key tm)]
+                      (if (seen k) acc [(conj seen k) (conj out tm)])))
+                  [#{} []] tms)))
 
 ;; ── Scalar & list shape helpers ─────────────────────────────────────────────────────────
 
@@ -455,7 +427,7 @@
     (if (some #{ctx-id} (fvars-in arg))
       (let [lid (fresh-id)
             lty (e/app (e/const' (nm "List") [lvl/zero]) elem-ty)
-            arg' (replace-subterm arg (e/fvar ctx-id) (e/fvar lid))]
+            arg' (match-eqns/replace-subterm arg (e/fvar ctx-id) (e/fvar lid))]
         [(assoc (:args tm) pos arg') (conj (vec (:vars tm)) [lid (str "xs" pos) lty])])
       [(:args tm) (vec (:vars tm))])))
 
@@ -483,9 +455,8 @@
 
 (defn apply-plan-to-templates
   "Apply `plan` to `templates`, deduplicating by `template-key`."
-  [fresh-id templates plan]
-  (if (:keep-init? plan)
+  [fresh-id templates {:keys [keep-init? gen-from] :as plan}]
+  (if keep-init?
     (vec templates)
-    (let [gen-from (or (:gen-from plan) 0)
-          tms (map-indexed (fn [i tm] (if (>= i gen-from) (generalize-template fresh-id tm plan) tm)) templates)]
-      (vec (vals (into {} (map (juxt template-key identity)) tms))))))
+    (distinct-templates (map-indexed (fn [i tm] (if (>= i (or gen-from 0)) (generalize-template fresh-id tm plan) tm))
+                                     templates))))

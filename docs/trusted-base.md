@@ -2094,6 +2094,12 @@ statement is the one it always was, and the law's export carries the lemma's and
 the lift's theorems for `writ.bundle.kernel` to admit again. A lemma counts toward
 no law in the kernel summary. `laws`' hash moved for this.
 
+A conformance proof installs only the lemmas its script applies: `boundary`'s
+`conformance-script` tells `proof/prepare!` (outside the trusted base) whether the model
+is recursive, and the open-record lemmas wait for the session's library
+(`proof/install-library!`). The statement and its kernel check are unchanged;
+`boundary`'s hash moved for the call.
+
 A check's kernel outcome is cached and replayed (writ-x9d.5). `writ.spec.kernel-cache`
 (pinned) keeps the last outcome of a spec and target in the proof cache's directory,
 `kernel--<spec>--<target>.edn` with the export in it, under the sha256 of what the

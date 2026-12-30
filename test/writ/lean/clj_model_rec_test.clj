@@ -165,9 +165,10 @@
   (testing "the generic adequacy lemma, once per arity"
     (is (some? (s/lookup "CljM.fix1.induct")))
     (is (some? (s/lookup "CljM.fix2.induct"))))
-  (testing "recursion that does not conform at its declared types stays :tested"
-    ;; even-nat: past Long/MAX_VALUE `dec` makes no claim; count-of: `inc` overflows on a
-    ;; list of 2^63 elements
+  (testing "recursion the templates do not argue stays :tested"
+    ;; both conform, but a template holds neither the entry's branch condition (even-nat calls
+    ;; od? with n - 1 where n is not 0) nor the member it is for (count-of's one-argument
+    ;; arity pads its arguments with nil, which the other arity cannot increment)
     (doseq [f '[even-nat count-of]]
       (is (thrown? Throwable (binding [a/*verbose* false] (b/prove-conforms! f []))) (str f))
       (is (= :tested (b/status f)) (str f)))))
@@ -288,6 +289,16 @@
       (is (= [[[0 1] :sum]] (rgen/consistent-pair-rels [sum-branch sum-branch])))
       (is (= [[[0 1] :sum]] (rgen/consistent-pair-rels [sum-branch noop-branch])))
       (is (= [[[0 1] :sum]] (rgen/consistent-pair-rels [noop-branch sum-branch])))))
+  (testing "a law whose branches enter two groups applies each branch's own theorem"
+    (assert-proves-modelled! 'two-groups '[xs :- (List Int), b :- Bool] 'Bool
+                             '(fn [xs b] (if b
+                                           (if (<= 0 (writ.spec-demo.kernel-rec-lit/cnt-to xs 0)) true (throw (ex-info "fail" {})))
+                                           (has-zero? xs))))
+    (assert-refuses-modelled! 'two-groups-false '[xs :- (List Int), b :- Bool] 'Bool
+                              '(fn [xs b] (if b
+                                            (if (<= 1 (writ.spec-demo.kernel-rec-lit/cnt-to xs 0)) true (throw (ex-info "fail" {})))
+                                            (has-zero? xs)))
+                              "false on the empty list when b"))
   (testing "false accumulator twins MUST NOT prove"
     (is (= :not-checked (:kernel (check-rl (list 'forall '[xs (List Int)]
                                                  (list '<= 1 (list (rl 'cnt-to) 'xs 0))))))

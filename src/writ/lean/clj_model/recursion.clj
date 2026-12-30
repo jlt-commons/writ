@@ -44,11 +44,13 @@
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
+            [writ.lean.meta.fvar-subst :as subst]
             [writ.lean.name :as name]
             [writ.lean.tc :as tc]
             [writ.lean.clj-model.recursion-gen :as rgen]
             [writ.lean.tactic.basic :as basic]
             [writ.lean.tactic.extract :as extract]
+            [writ.lean.tactic.match-eqns :as match-eqns]
             [writ.lean.tactic.proof :as tp]))
 
 ;; ── Expressions ─────────────────────────────────────────────────────────────────────────
@@ -62,8 +64,6 @@
 (def ^:private OptV (e/app (e/const' (nm "Option") [lvl/zero]) V))
 (def ^:private const-app? rgen/const-app?)
 (def ^:private fvars-in rgen/fvars-in)
-(def ^:private replace-fvars rgen/replace-fvars)
-(def ^:private replace-subterm rgen/replace-subterm)
 (def ^:private template-key rgen/template-key)
 
 (defn- arrows [doms cod] (reduce (fn [acc d] (e/forall' "_" d acc :default)) cod (reverse doms)))
@@ -496,6 +496,8 @@
                 (case (e/tag x)
                   :const (let [n (name/->string (e/const-name x))]
                            (when (or (unsettled n) (re-find #"\.(match_\d+|casesOn|rec)$" n)
+                                     ;; a model op other than a constructor or an encoder is stuck
+                                     ;; on unknown data (`CljM.tl (encListC xs)`)
                                      (and (str/starts-with? n "CljM.") (not (str/starts-with? n "CljM.V."))
                                           (not (re-find #"^CljM\.enc" n))
                                           (not (#{"CljM.V" "CljM.lchain"} n))))
@@ -548,7 +550,7 @@
   "`x`, an expression in step goal `g`, with the step's locals of the group's context `ctx`
    replaced by the context's own fvars in one pass."
   [g ctx x]
-  (replace-fvars x (into {} (keep (fn [[id n _]] (when-let [l (local-id g n)] [l (e/fvar id)])) ctx))))
+  (subst/apply (into {} (keep (fn [[id n _]] (when-let [l (local-id g n)] [l (e/fvar id)])) ctx)) x))
 
 (defn- to-step-ctx
   "`x` (in template `tm` under group `grp`) mapped into step goal `g`'s locals, or nil when
@@ -557,12 +559,12 @@
   (let [m (into (ctx-to-goal-map g (:ctx grp))
                 (keep-indexed (fn [i [id _ _]] (when-let [l (local-id g (str "a" i))] [id (e/fvar l)])) (:vars tm)))
         fs (fvars-in x)]
-    (when (every? m fs) (replace-fvars x m))))
+    (when (every? m fs) (subst/apply m x))))
 
 (defn- q-app-in-goal
   "`Q (call-expr)` with the group's context fvars mapped into step goal `g`'s locals."
   [g grp call-expr]
-  (replace-fvars (:q-body grp) (assoc (ctx-to-goal-map g (:ctx grp)) (:r-id grp) call-expr)))
+  (subst/apply (assoc (ctx-to-goal-map g (:ctx grp)) (:r-id grp) call-expr) (:q-body grp)))
 
 (defn- arg-matches-in-goal?
   "Does template `tm`'s i-th argument already match `call-arg` in step goal `g` (including
@@ -573,7 +575,7 @@
     (if pat-g
       (= pat-g call-arg)
       (let [ids (mapv first (:vars tm))
-            abs-pat (e/abstract-many (replace-fvars pat (ctx-to-goal-map g (:ctx grp))) ids)
+            abs-pat (e/abstract-many (subst/apply (ctx-to-goal-map g (:ctx grp)) pat) ids)
             used (set (fvars-in pat))
             used-idxs (keep-indexed (fn [idx id] (when (used id) (- (dec (count ids)) idx))) ids)]
         (when-let [s (match-pattern abs-pat call-arg)]
@@ -626,8 +628,11 @@
   (let [g (first (tp/goals (assoc ps :goals [gid])))
         self-id (local-id g "self")
         call (when self-id (self-call (:type g) self-id (:k grp)))
+        ;; only a call in the position Q reads; `apply` on anything else would fall back to
+        ;; normalizing the goal deeply, which diverges on the model's literal bounds
         tail? (and call (= (:type g) (q-app-in-goal g grp (apply e/app* (e/fvar self-id) call))))
         closed (cond tail? (on-goal ps gid close-call)
+                     ;; no call left: a branch the hypotheses rule out, which omega shows
                      (nil? call) (on-goal ps gid #(attempt % '(omega))))]
     (cond
       (and (nil? call) closed) [:closed closed]
@@ -669,6 +674,10 @@
       (let [r (step-attempt st tm false)]
         (cond
           (and (:failed r) lists?) (step-attempt st tm true)
+          ;; a call on the tail of a list the step found non-empty (`(next s)` past
+          ;; `(<= (count s) 1)`) would add a template that forgets it, and the step from that
+          ;; template meets the empty tail. Split, the call's argument keeps the cons shape
+          ;; (it matches the template it came from, or adds one that still says non-empty).
           (and (:new r) lists?) (let [r2 (step-attempt st tm true)]
                                   (if (or (:proved r2) (:new r2) (:measure r2)) r2 r))
           :else r)))))
@@ -733,6 +742,8 @@
               (cond
                 (:failed r) (reduced r)
                 (:new r) {:proved proved :new (into new (:new r)) :measure measure :split-keys split-keys}
+                ;; templates only grow, so one goal the measure does not show decreasing rules
+                ;; the measure out: stop the round there
                 (:measure r) (reduced {:proved proved :new new :measure (into measure (:measure r))
                                        :split-keys split-keys})
                 :else {:proved (conj proved (:proved r)) :new new :measure measure :split-keys split-keys})))
@@ -742,8 +753,7 @@
 (defn- next-round-templates [templates entries plan]
   (let [new-tms (mapv #(if plan (rgen/generalize-template fresh-id (:tm %) plan) (:tm %)) entries)
         known (set (map template-key templates))
-        added (vals (into {} (map (juxt template-key identity))
-                          (remove #(known (template-key %)) new-tms)))]
+        added (rgen/distinct-templates (remove #(known (template-key %)) new-tms))]
     [new-tms added]))
 
 (defn- prove-steps
@@ -825,19 +835,24 @@
     (reset! state/lean-env env)
     {:name cname :templates templates :measure mu}))
 
-(defn- prove-with-plan [grp mus cname unfold {:keys [templates split-keys plan]}]
-  (loop [mus mus tms (rgen/apply-plan-to-templates fresh-id templates plan) split-keys split-keys]
+(defn- prove-under-measures
+  "The steps of `templates` under the first of `mus` they decrease by, `opts` ({:plan} or
+   {:exact? true}) as prove-steps takes it: its success with the measure as :mu, or nil."
+  [grp mus cname unfold opts templates split-keys]
+  (loop [mus mus templates templates split-keys split-keys]
     (when-let [mu (first mus)]
-      (let [res (prove-steps {:grp grp :mu mu :cname cname :unfold unfold :plan plan} tms split-keys)]
+      (let [res (prove-steps (assoc opts :grp grp :mu mu :cname cname :unfold unfold) templates split-keys)]
         (cond
           (:env res) (assoc res :mu mu)
           (seq (:measure res)) (recur (rest mus) (:templates res) (:split-keys res))
           :else nil)))))
 
 (defn- try-generalized-plans [grp init-templates mus res cname unfold]
-  (let [env @state/lean-env
-        plans (rgen/candidate-plans #(ctx-nonneg? env (:ctx grp) %) (:ctx grp) init-templates res)]
-    (some #(prove-with-plan grp mus cname unfold %) plans)))
+  (let [env @state/lean-env]
+    (some (fn [{:keys [templates split-keys plan]}]
+            (prove-under-measures grp mus cname unfold {:plan plan}
+                                  (rgen/apply-plan-to-templates fresh-id templates plan) split-keys))
+          (rgen/candidate-plans #(ctx-nonneg? env (:ctx grp) %) (:ctx grp) init-templates res))))
 
 (defn- prove-exact-fallback
   "When divergence detection cut exact template discovery short and all generalised plans
@@ -847,15 +862,8 @@
   (when (:diverged res)
     (let [[_ added] (next-round-templates (:templates res) (:entries res) nil)]
       (when (seq added)
-        (loop [mus mus
-               tms (into (vec (:templates res)) added)
-               split-keys (or (:split-keys res) #{})]
-          (when-let [mu (first mus)]
-            (let [r (prove-steps {:grp grp :mu mu :cname cname :unfold unfold :exact? true} tms split-keys)]
-              (cond
-                (:env r) (assoc r :mu mu)
-                (seq (:measure r)) (recur (rest mus) (:templates r) (:split-keys r))
-                :else nil))))))))
+        (prove-under-measures grp mus cname unfold {:exact? true}
+                              (into (vec (:templates res)) added) (or (:split-keys res) #{}))))))
 
 (defn prove-group!
   "Prove `cname : ∀ fuel t x…, I x… → μ t x… < fuel → Q (CljM.fix<k> F fuel t x…)` for the
@@ -920,7 +928,7 @@
   [g]
   (when-let [{:keys [k F tag args expr]} (fix-call (:type g))]
     (let [r-id (fresh-id)
-          q-body (replace-subterm (:type g) expr (e/fvar r-id))]
+          q-body (match-eqns/replace-subterm (:type g) expr (e/fvar r-id))]
       {:grp {:k k :F F :tag tag :q-body q-body :r-id r-id :ctx (context (:lctx g) q-body r-id)}
        :args args})))
 
@@ -954,8 +962,7 @@
         fresh-name (fn [] (first (remove #(env/lookup @state/lean-env (nm %))
                                          (map #(str base ".rec" %) (range)))))
         names (mapv (fn [{:keys [grp templates]}]
-                      (let [tms (vals (into {} (map (juxt template-key identity)) templates))]
-                        (:name (prove-group! grp tms (fresh-name) unfold))))
+                      (:name (prove-group! grp (rgen/distinct-templates templates) (fresh-name) unfold)))
                     groups)
         key->name (zipmap (map :key groups) names)
         goal-names (mapv #(get key->name (group-key (:grp %))) found)
