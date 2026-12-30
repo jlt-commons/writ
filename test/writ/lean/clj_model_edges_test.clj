@@ -90,7 +90,7 @@
                                    (map vector vs))))))))
 
 (deftest a-map-literal-with-a-nan-key-is-refused
-  (testing "Jolt loses the value at a NaN key of a literal"
+  (testing "Jolt's eval of a form built as data loses the value at a NaN key"
     (doseq [form '[(fn [a] (vals {##NaN a})) (fn [a] (vals {##NaN 1 :b a})) (fn [a] (vals '{##NaN 1}))
                    (fn [a] (:k {:k {##NaN 1}}))]]
       (is (= :refused (against-jolt form [[0]])) (pr-str form))))

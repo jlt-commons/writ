@@ -2307,8 +2307,9 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
     before `record?`/`vector?`) and distinguishes lists (`CljM.V.vlist`) from
     non-list seqs (`CljM.V.vlseq true`), matching `clj_model/encode` and
     `literal/value-expr`.
-  - A map literal with a NaN key is refused: Jolt 0.8.37 compiles `{##NaN 1}` to a
-    map whose value there is nil.
+  - A map literal with a NaN key is refused. Jolt 0.8.37 keeps the value there when
+    it compiles source, but `eval` of a form built as data, which is how writ runs a
+    law, makes it nil, so the code and a tested law would disagree.
   - A sorted map or set has no model: it keeps its comparator's order and throws
     on a key that does not compare, which `vmap` and `vset` do not say, so
     `encode`, `literal`, `value-expr` and `find-constant` refuse one (a law about
