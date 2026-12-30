@@ -6,6 +6,7 @@
   its law inconclusive."
   (:require [clojure.string :as str]
             [writ.spec.behaviour-graph :as bgraph :refer [nested? pattern-names predicates spec-of tagged-as]]
+            [writ.spec.check-scope :as scope]
             [writ.spec.env-graph :as env]
             [writ.spec.env-run :as env-run]
             [writ.spec.nondet :as nd]
@@ -52,17 +53,19 @@
        (reduce (fn [acc v] ((deref v) acc)) x vs)))))
 
 (def ^:private compiled
-  "[spec-ns pred] -> the predicate as a fn, made once."
+  "[spec-ns pred] -> the predicate as a fn, made once, outside a check.  A check keeps its
+  own (writ.spec.check-scope), so it reads a fn redefined since the last one."
   (atom {}))
 
 (defn pred-fn
   "Predicate p of spec-ns, a fn form or a spec fn's name, as a fn."
   [spec-ns p]
-  (or (get @compiled [spec-ns p])
-      (let [f (binding [*ns* (the-ns spec-ns)]
-                (if (symbol? p) (deref (ns-resolve spec-ns p)) (eval p)))]
-        (swap! compiled assoc [spec-ns p] f)
-        f)))
+  (let [made (or (scope/cache ::compiled {}) compiled)]
+    (or (get @made [spec-ns p])
+        (let [f (binding [*ns* (the-ns spec-ns)]
+                  (if (symbol? p) (deref (ns-resolve spec-ns p)) (eval p)))]
+          (swap! made assoc [spec-ns p] f)
+          f))))
 
 (defn machine-of
   "The machine of spec entry e, of spec-ns, as {:entry step :vars [var]
@@ -109,15 +112,6 @@
   "The runs a walk samples from one input of a spec with events, each
   choosing among the actions enabled as quint's simulator does."
   16)
-
-(def ^:private samples-drawn (atom 0))
-
-(defn- sample-seed
-  "A seed for a sampled run from x: x and how many runs this process has
-  sampled, so the same input sampled again runs other choices, and a
-  process replays its samples in order."
-  [x]
-  (bit-and (hash [x (swap! samples-drawn inc)]) 0x7fffffff))
 
 (defn- moves
   "The actions walk w has taken: its steps' outcomes and its events."
@@ -308,7 +302,7 @@
          (vec (take max-runs (mapcat (fn [_]
                                        (doseq [[r v] vs0 :when (or (not (vars/agent-var? r)) (vars/held? r))]
                                          (vars/set-var! r v))
-                                       (doall (go entry x (assoc w0 :rng (nd/rng (sample-seed x))) false)))
+                                       (doall (go entry x (assoc w0 :rng (nd/rng (scope/sample-seed x))) false)))
                                      (range env-samples))))
          (vec (take max-runs (go entry x w0 false)))))))
 
@@ -589,7 +583,8 @@
   "[spec-ns x depth p fs goal-key] -> a search's result: the steps are pure,
   so a law that meets one input again need not search again.  x is keyed by
   state-search/exact-key: a start holding a NaN is met again, and a vector
-  is not taken for a list of the same elements."
+  is not taken for a list of the same elements.  Outside a check: a check keeps its own
+  (writ.spec.check-scope), so it searches the spec and its code as they are loaded now."
   (atom {}))
 
 (defn env-search
@@ -597,12 +592,13 @@
   reaches, for pattern p (nil: a deadlock), or a state goal holds of."
   ([spec-ns x depth p fs] (env-search spec-ns x depth p fs nil nil))
   ([spec-ns x depth p fs goal-key goal]
-   (let [k [spec-ns (ss/exact-key x) depth p fs goal-key (ss/exact-key (some-> (get @registry (symbol spec-ns)) vars/refs-of vars/values-of))]]
-     (or (get @searched-already k)
+   (let [found (or (scope/cache ::searched {}) searched-already)
+         k [spec-ns (ss/exact-key x) depth p fs goal-key (ss/exact-key (some-> (get @registry (symbol spec-ns)) vars/refs-of vars/values-of))]]
+     (or (get @found k)
          (let [r (env-search* spec-ns x depth p fs goal)]
            ;; a search its budget cut short says what was left of the budget, not of x
-           (when (and (< (count @searched-already) 4096) (not (:limit r)))
-             (swap! searched-already assoc k r))
+           (when (and (< (count @found) 4096) (not (:limit r)))
+             (swap! found assoc k r))
            r)))))
 
 (defn- env-search*

@@ -343,7 +343,16 @@ The manifest covers these parts of an end-to-end code claim:
   (`behaviour-run/sampled-walks`) spend heartbeats too, a move and a guard
   tried each, from a budget of their own the size of the searches'
   (`state-search/spending`, `*walk-budget*`); runs that spend it throw a
-  cut-off, so the law is inconclusive, never passed. `nondet/rand64`
+  cut-off, so the law is inconclusive, never passed. Each run's seed comes
+  from the law's seed, the input and how many runs the law sampled before it
+  (`check-scope/with-samples`, bound by `laws/test-law`, by a check, and by
+  `adequacy` for each stand-in), so a verdict does not depend on what else the
+  process checked, and the seed a law reports replays its runs.
+  `behaviour-run`'s compiled predicates and its searches (`pred-fn`,
+  `env-search`) are kept in the check's scope, so a later check in the same
+  process reads the spec and its code as they are loaded then; `adequacy`
+  judges each stand-in in a scope of its own, since a search kept from the
+  real fn's runs once answered for a stand-in too. `nondet/rand64`
   computes Squares on 64-bit words with wrapping arithmetic instead of on
   big integers, and `nondet/items` gives numbers already in increasing order
   as they are, without sorting them again: the same draws and the same
