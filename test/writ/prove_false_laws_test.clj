@@ -156,7 +156,16 @@
       [[m (Map Int Int)] (seq? (keys m)) {m {}}]])
   (all-proved
     '[[[m (Map Int Int)] (=> (seq m) (some? (keys m)))]
-      [[m (Map Int Int)] (= (count (keys m)) (count (vals m)))]]))
+      [[m (Map Int Int)] (= (count (keys m)) (count (vals m)))]
+      [[m (Map Int Nat)] (every? (fn [v] (<= 0 v)) (vals m))]
+      [[m (Map Int Int)] (= (empty? (keys m)) (empty? m))]])
+  (testing "an empty map's keys are nil where nil and an empty seq differ, also as an init"
+    (refused
+      '[[[m (Map Int Int)] (some? (let [ks (keys m)] ks)) {m {}}]
+        [[m (Map Int Int)] (not (nil? (reduce (fn [a x] a) (keys m) []))) {m {}}]
+        [[m (Map Int Int)] (every? (fn [v] (<= 0 v)) (vals m)) {m {0 -1}}]
+        [[m (Map Int Int)] (some? (seq (keys m))) {m {}}]
+        [[m (Map Int Int)] (= 1 (count (vals m))) {m {}}]])))
 
 (deftest a-map-given-a-key-its-type-does-not-have
   (refused

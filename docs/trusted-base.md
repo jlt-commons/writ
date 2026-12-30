@@ -1179,7 +1179,8 @@ The manifest covers these parts of an end-to-end code claim:
   `map`, `filter`, `keep` and `concat` throw only once their seq is walked,
   so where walking it would throw their value is given up on (`lazily`), and
   so is an image under a fn that throws, whose set may be empty. `keys` and
-  `vals` of a map of unknown size are nil where it has no entry; a sum is one
+  `vals` of a map of unknown size are nil where it has no entry, unless read
+  by a fn that takes nil as an empty seq (`ev-args`); a sum is one
   only from an integer, over elements that are all integers; and a map given
   a key its type does not have, as `(assoc m -1 x)` of a `(Map Nat Int)` is,
   has its entry there quantified over too (`stray-elems`). Under `:total` a
@@ -1200,6 +1201,13 @@ The manifest covers these parts of an end-to-end code claim:
   by `(= (f x) (g x))` where `g` throws and `f` does not loses the inputs at
   which only `g` does. The tests of the lemma are what catch that, as they do
   a law that throws.
+  An induction hypothesis with a hypothesis of its own has the same gap,
+  still open: where that one throws at the smaller value the law says
+  nothing there, but the rewriter may drop the call that throws and use the
+  conclusion. `(=> (cons (nth ss 0) ov) (seq ov))` is proved by induction on
+  `ss`, and is false at `ov` `[]`, `ss` `["a"]`. Closing it takes a proof
+  that a law's hypotheses never throw wherever its induction hypothesis or
+  its use as a lemma assumes them.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

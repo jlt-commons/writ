@@ -9,7 +9,7 @@
                                                opaque-rest opaque-seq? path-contradicts? plain-type plus? pruned
                                                record-throw! seq-append seq-count seq-len
                                                seq-nth seq-of seq-rest shape step! template throws!
-                                               truth unmark marks read-pol! with-pol witness-key *same*]]
+                                               truth unmark marks read-pol! view-of with-pol witness-key *same*]]
             [writ.prove.symbolic.coll :refer [amap-lookup apply-fn from-concrete negated ordered
                                               run-steps same-equal view-agg with-same]]
             [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole]]))
@@ -1033,6 +1033,26 @@
          (or (and (dst? (nth b 2)) (= (nth a 2) (nth (nth b 2) 2)))
              (and (dst? (nth a 2)) (= (nth b 2) (nth (nth a 2) 2)))))))
 
+(def ^:private takes-nil-as-empty
+  "Fns of a collection, their last argument, that give for nil what they
+  give for an empty seq."
+  '#{every? not-every? some not-any? filter remove keep map mapcat mapv filterv map-indexed
+     distinct count empty? seq set vec sort sort-by reduce first rest into})
+
+(defn- ev-args
+  "The values under env of args ts of core fn f.  The keys or vals of a map
+  of unknown size are nil where it is empty, which takes a quantifier to
+  say; f, where it cannot tell nil from an empty seq, reads them as a seq
+  that may be empty."
+  [st env f ts]
+  (let [t (last ts)
+        proj ('{keys :keys vals :vals} (when (and (= :call (head t)) (= 3 (count t))) (second t)))]
+    (if (and proj (contains? takes-nil-as-empty f))
+      (conj (mapv #(ev st env %) (butlast ts))
+            (lift st (fn [m] (if (:amap m) (view-of m proj) (core* st (second t) [m])))
+                  (ev st env (nth t 2))))
+      (mapv #(ev st env %) ts))))
+
 (defn- ev-call
   "The value of a call of a clojure.core fn under env."
   [st env x]
@@ -1049,10 +1069,10 @@
       (and (= '= f) (= 4 (count x)) (distinct-count-eq? (nth x 2) (nth x 3)))
       (folded (core st f (mapv #(ev st env %) (drop 2 x))))
       (contains? pol-preserving-fns f)
-      (let [args (with-pol st :both #(mapv (fn [a] (ev st env a)) (drop 2 x)))]
+      (let [args (with-pol st :both #(ev-args st env f (drop 2 x)))]
         (folded (core st f args)))
       :else
-      (with-pol st :both #(folded (core st f (mapv (fn [a] (ev st env a)) (drop 2 x))))))))
+      (with-pol st :both #(folded (core st f (ev-args st env f (drop 2 x))))))))
 
 (defn- ev-fn
   "The fn value of fn literal x under env."
