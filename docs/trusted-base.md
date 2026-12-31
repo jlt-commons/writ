@@ -1217,33 +1217,83 @@ The manifest covers these parts of an end-to-end code claim:
   least of both counts only where counting each runs nothing that may throw
   (`counted-freely?`): `map` stops at the shorter, and never reaches the end
   of the other.
-- **Induction hypotheses:** a proof says a law holds or throws, but
-  `writ.prove.scheme/ih-for` takes the law at a smaller value as true. So the
-  cases of an induction with hypotheses are proved under `:total`, where a
-  throw is not done (`induction-case`). Before this `(< (nth v 0) (nth v
-  0))` was proved: it throws at `[]`, and taken as true of the tail it is a
-  false hypothesis. An induction one of whose cases throws is tried again
-  guarded (`:guarded` in the trace, which `writ.prove.check` replays the same
-  way): a throw is done there, and a goal reads only the hypotheses that
-  returned if it did (`those-that-returned`). A goal that returned ran every
-  call it does not choose between, and `writ.prove.returns` says a hypothesis
-  returned when it is made of those calls and of fns that never throw. The
-  calls are compared as they stand, not unfolded, since unfolding a helper
-  may drop a call in it that throws. It is
-  read without the lemmas, whose right sides the goal may not have run; an
-  equation split on puts no call in (`split-equation`), as the call may be
-  one the goal did not run; and a guarded case is not cross-fertilised or
-  generalised, and an element-by-element goal in one gets no hypothesis.
-  A lemma is still read as true where it throws: a rewrite by `(= (f x) (g
-  x))` where `g` throws and `f` does not loses the inputs at which only `g`
-  does. The tests of the lemma are what catch that, as they do a law that
-  throws. In an induction that is not guarded, a hypothesis with a
-  hypothesis of its own has the same gap, still open: where that one throws
-  at the smaller value the law says nothing there, but the rewriter may drop the call that throws and use the
-  conclusion. `(=> (cons (nth ss 0) ov) (seq ov))` is proved by induction on
-  `ss`, and is false at `ov` `[]`, `ss` `["a"]`. Closing it takes a proof
-  that a law's hypotheses never throw wherever its induction hypothesis or
-  its use as a lemma assumes them.
+- **Induction hypotheses and lemmas:** a proof says a law holds or its code
+  gives no value: it throws, or never ends. So a law is a fact only of
+  arguments at which it returns, whether it is an induction hypothesis (the
+  law at a smaller value) or a lemma (at the arguments it is used at). Each
+  rule made from a law carries it (`:law`), and the rewriter uses the rule
+  only where the return check below says that instance returns, its own
+  hypothesis and both its sides (`instance-returns?` in
+  `writ.prove.rewrite.known`); an induction hypothesis becomes a fact, or is
+  used right to left (`cross-fertilize`), only where it returned wherever the
+  goal did (`those-that-returned`). The arithmetic reads 0 <= t from
+  contracts alone, not from another lemma. A split on a test that the goal
+  did not run is noted (`split-opts`, `:unran`), since the test may throw
+  and then neither case holds: its facts are used, but do not say that the
+  calls in them returned, and it substitutes no call. Before this, `(=>
+  (cons (nth ss 0) ov) (seq ov))` was proved by induction on `ss`, and is
+  false at `ov` `[]`, `ss` `["a"]`; a lemma `(= (f x) (g x))` where `g`
+  throws and `f` does not proved things of `f` at the inputs where only `g`
+  throws; and the checker took a trace that split on a test that throws.
+
+  The cases of an induction with hypotheses are proved under `:total`, where
+  a throw is not done (`induction-case`). An induction one of whose cases
+  throws is tried again guarded (`:guarded` in the trace, which
+  `writ.prove.check` replays the same way): a throw is done there, and a goal
+  reads only the hypotheses that returned if it did. An equation split on
+  puts no call in (`split-equation`), and a guarded case is not
+  cross-fertilised or generalised, and an element-by-element goal in one gets
+  no hypothesis.
+- **The return check:** `writ.prove.returns.check` says that a term returns,
+  a value and all it holds, so that a lazy sequence whose elements throw does
+  not. No kernel theorem says it is right: it is Clojure code, and what backs
+  it is its tests and a fuzz against the runtime. It answers from three
+  things.
+
+  What ran: a goal that gave a value ran every call it does not choose
+  between (`ran-in`), and so did the facts, but for those of a split nothing
+  ran. Calls are compared as they stand, since unfolding a helper may drop a
+  call in it that throws.
+
+  What the code returns: a call returns when its arguments do and the fn
+  returns at arguments of their types. `writ.prove.returns.infer` gives the
+  types (`writ.prove.returns.types`), a type claiming only what a value is
+  where there is one: from the terms, the facts, the fn's own code, or its
+  declared type, that being proved as its contract, or assumed, and its
+  arguments of the types it declares. A proof that rests on one names the
+  contract or the assumption (`uses!`). `writ.prove.returns.core` lists, for
+  each clojure.core fn, the arguments at which it returns; a fn that is not
+  there is not known to.
+
+  That recursive fns end: a recursive fn's own calls are taken to return
+  while its body is read, which says that it returns only if it ends. So it
+  must be shown to, by the static descent rule (`writ.check/ends?`: descent,
+  or a measure read off its guards), run by `writ.prove.ends` on every
+  recursive definition the prover reads, the spec's helpers, the
+  dependencies' and each loop on its own too, for the static check of a spec
+  reads only the target. `:ends` holds the types the rule leaned on, and a
+  call at others is refused. The rule takes a collection to be finite, which
+  the prover's values are. A definition with no `:ends` is refused, whatever
+  a `:decreases` law, tested, assumed or proved, says of it, so no proof has
+  one to cite; and so is a fn passed a fn that may call it back, whose calls
+  the rule did not see.
+
+  What it works out of a fn is kept (`writ.prove.returns.asking`) for one
+  check of a spec, or one search or replay on its own, under all it is read
+  from: every definition, type, contract, assumption and recognizer. Each
+  question has its own fuel, so that what is known already changes no
+  answer. A replay, a bundle's too, runs the same check on definitions
+  translated again from the source, `:ends` with them; it reads no answer,
+  and no `:ends`, from the trace or the bundle. A mistake in the check is
+  then in both.
+
+  `test/writ/prove_ends_test.clj` holds fns that loop, in each way the check
+  could miss, `prove_returns_test.clj` laws that are false where a hypothesis
+  or a lemma throws, and `prove_returns_cache_test.clj` fns redefined under
+  one cache. `prove_returns_fuzz_test.clj` draws terms from fixed seeds, runs
+  those said to return, holds each value to its type, and fails unless each
+  core fn in the table was accepted in some of them. The fuzz found the
+  wrong entries of the first versions; it cannot show there are none left.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

@@ -530,6 +530,7 @@
     (assoc st
            :assumption-contracts assumption-contracts
            :cached cached
+           :return-cache (atom [])
            :traces traces
            :fresh (atom false)
            ;; each law's last failed search, by law-id: {:lemmas :result}
@@ -569,7 +570,7 @@
   "What prover/prove-law is given to prove law r from lemmas, replaying
   replay, steered by hint or else the law's own."
   [{:keys [opts refs spec-ns sigs contracts defs tenv target libs+refers assumption-contracts
-           assumed assumed-sigs ctx requires]}
+           assumed assumed-sigs ctx requires return-cache]}
    r lemmas replay hint]
   (let [[ds own] @defs
         hint (or hint (get (:writ.spec/hints opts) (:law r)))
@@ -620,6 +621,7 @@
      :sym-budget (when (and (= :failed (:status r)) (not (:no-hypothesis r))) 500)
      ;; a law its tests passed, which the
      ;; solver's counterexample may refute
+     :return-cache return-cache
      :refutes? (when (= :tested (:status r))
                  #(some? (refuted ctx r %)))
      :counterexample-only (:counterexample-only r)

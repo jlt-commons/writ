@@ -1,0 +1,122 @@
+(ns writ.prove.returns.types
+  "The types the return check gives terms.
+
+  A type is a law's (Nat, Int, Bool, Keyword, String, Symbol, (List T),
+  (Vec T), (Maybe T), (Map K V), (Tuple A B), a record's map of keys to
+  types, a data type's name) or one of the check's own: Nil, nil's; None,
+  of what never returns; Any, of what is not known; and (Ne T), nil or a
+  sequence that has an element, what seq and next give.  (Vec T) is a
+  sequence of any kind, a vector or not.  A type says what a term's value
+  is where it returns, not that it does.")
+
+(defn seq-type?
+  "Is ty the type of a sequence, or of one or nil?"
+  [ty]
+  (and (seq? ty) (contains? '#{List Vec Ne} (first ty))))
+
+(defn maybe-type? [ty] (and (seq? ty) (= 'Maybe (first ty))))
+(defn map-of? [ty] (and (seq? ty) (= 'Map (first ty))))
+(defn tuple-type? [ty] (and (seq? ty) (= 'Tuple (first ty))))
+
+(defn bare
+  "ty with no (Maybe) around it."
+  [ty]
+  (if (maybe-type? ty) (second ty) ty))
+
+(defn maybe
+  "The type of a value of ty, or nil."
+  [ty]
+  (cond (= 'None ty) 'Nil
+        (contains? '#{Any Nil} ty) ty
+        (or (maybe-type? ty) (and (seq-type? ty) (not= 'Vec (first ty)))) ty
+        :else (list 'Maybe ty)))
+
+(declare join)
+
+(defn- join-nil
+  "The type of nil or a value of ty."
+  [ty]
+  (if (and (seq-type? ty) (= 'Vec (first ty))) (list 'List (second ty)) (maybe ty)))
+
+(defn- join-compound
+  "join of two types neither of which holds the other, by their parts."
+  [a b]
+  (let [alike? (and (seq? a) (seq? b) (= (first a) (first b)) (= (count a) (count b)))]
+    (cond (or (maybe-type? a) (maybe-type? b)) (maybe (join (bare a) (bare b)))
+          (= '#{Nat Int} (hash-set a b)) 'Int
+          (and alike? (contains? '#{Map Tuple} (first a))) (cons (first a) (map join (rest a) (rest b)))
+          (and (seq-type? a) (seq-type? b))
+          (list (if (= (first a) (first b)) (first a) 'List) (join (second a) (second b)))
+          :else 'Any)))
+
+(defn join
+  "The type of a value of a or of b."
+  [a b]
+  (cond (= a b) a
+        (= 'None a) b
+        (= 'None b) a
+        (or (= 'Any a) (= 'Any b)) 'Any
+        (= 'Nil a) (join-nil b)
+        (= 'Nil b) (join-nil a)
+        :else (join-compound a b)))
+
+(defn join-all [tys] (reduce join 'None tys))
+
+(defn plain
+  "A context's type of a variable as one of these."
+  [ty]
+  (cond (nil? ty) 'Any
+        (and (map? ty) (:writ/elems ty)) (list 'List (:writ/elems ty))
+        :else ty))
+
+(defn fits?
+  "Is every value of type a one of type b?"
+  [a b]
+  (cond (or (= 'Any b) (= 'None a) (= a b) (and (= 'Nat a) (= 'Int b))) true
+        (not (seq? b)) false
+        (= 'Nil a) (contains? '#{List Maybe Ne} (first b))
+        (maybe-type? b) (fits? (bare a) (second b))
+        (not (seq? a)) false
+        (and (seq-type? a) (seq-type? b) (or (= (first a) (first b)) (= 'List (first b))))
+        (fits? (second a) (second b))
+        :else (and (= (first a) (first b)) (= (count a) (count b))
+                   (every? true? (map fits? (rest a) (rest b))))))
+
+(defn fit?
+  "Do the types as fit the types bs, one for one?"
+  [as bs]
+  (and (= (count as) (count bs)) (every? true? (map fits? as bs))))
+
+(defn integer-type? [ty] (contains? '#{Nat Int None} ty))
+
+(defn sequence?
+  "Is a value of ty a sequence or nil?"
+  [ty]
+  (or (seq-type? (bare ty)) (contains? '#{Nil None} ty)))
+
+(defn mapping?
+  "Is a value of ty a map or nil?"
+  [ty]
+  (let [ty (bare ty)] (or (map? ty) (map-of? ty) (contains? '#{Nil None} ty))))
+
+(defn collection? [ty] (or (sequence? ty) (mapping? ty)))
+
+(defn data?
+  "Is ty a tuple's type, or a data type of tenv?"
+  [tenv ty]
+  (or (tuple-type? ty)
+      (let [h (if (seq? ty) (first ty) ty)]
+        (and (symbol? h) (some? (:ctors (get tenv h)))))))
+
+(defn scalar?
+  "Is a value of ty one that holds no other?"
+  [ty]
+  (contains? '#{Nat Int Bool Keyword String Symbol Nil} (bare ty)))
+
+(defn elem
+  "The type of the elements of a value of ty."
+  [ty]
+  (cond (seq-type? ty) (second ty)
+        (contains? '#{Nil None} ty) 'None
+        (map-of? ty) (list 'Tuple (nth ty 1) (nth ty 2))
+        :else 'Any))

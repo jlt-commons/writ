@@ -704,6 +704,29 @@
                     :marked? true :info finfo}
                    true 0 #{})))))
 
+(defn ends?
+  "Whether each call of fns, a fn that calls itself or loops, or the fns
+  of one mutually recursive group, ends, as far as their calls of each
+  other go: by the descent rule, or a measure read off their guards,
+  under no spec.  Each fn is {:name :params :body}, its body lowered, and
+  ends at arguments of the types its params are tagged with, of any type
+  where they have none.  shadow holds the names that hide clojure.core's."
+  [fns shadow]
+  (let [group (set (map (comp qname-of :name) fns))
+        calls (atom [])]
+    (binding [*descend-all* true *loop-spec-fns* #{} *loop-bound* nil *bounded-fns* #{}
+              *decreases-via* #{} *decreases-obligations* nil *inferring* false
+              *groups* (if (next group) (zipmap group (repeat group)) {})
+              *group-calls* calls]
+      (try
+        (doseq [{:keys [name params body]} fns]
+          (check-termination name params (l/uniquify body) {:marked? true :shadow shadow}))
+        (check-groups! *groups* @calls
+                       (into {} (map (juxt (comp qname-of :name) (comp count :params))) fns))
+        true
+        (catch clojure.lang.ExceptionInfo e
+          (if (:writ/error (ex-data e)) false (throw e)))))))
+
 (defn- fn-node-entries
   "let/loop binders initialized to an fn, in a raw AST: [binder fn-node]."
   [ast]

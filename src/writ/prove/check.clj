@@ -36,7 +36,8 @@
 (declare check-goal check-cases check-induction)
 
 (defn- check-split [opts g hyps p]
-  (let [c (:on p)]
+  (let [c (:on p)
+        opts (sc/split-opts opts g hyps c)]
     (if-let [[x v] (sc/split-equation opts c)]
       (let [[o g* hs] (sc/subst-all opts g hyps {x v})]
         (check-goal o g* hs (:then p)))
@@ -112,8 +113,8 @@
 ;; the induction hypotheses taken as facts: they hold in the case
 (defn- check-cross [opts g hyps p]
   (when (:crossed opts) (reject! "the hypotheses are taken as facts twice"))
-  (let [n (nth (sc/case-context opts g hyps) 2)]
-    (check-goal (assoc opts :crossed true :ih []) (sc/cross-fertilize opts n) hyps (:then p))))
+  (let [[ctx _ n] (sc/case-context opts g hyps)]
+    (check-goal (assoc opts :crossed true :ih []) (sc/cross-fertilize opts ctx n) hyps (:then p))))
 
 (defn- check-goal
   "Replay the proof of boolean goal g under hyps.  The goal is normalised
