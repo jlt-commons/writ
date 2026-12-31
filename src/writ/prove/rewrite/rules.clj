@@ -20,6 +20,9 @@
 
 ;; --- structural rules --------------------------------------------------------
 ;; ?E ?A ?B ?C are element lists, ?f a fn value, any other ?x a value.
+;; A lazy seq tests an element only once it is read: what such a test
+;; chooses is [:sq [:elems [:if c a b]]], the elements of an if, and never
+;; the if itself, whose test runs wherever the seq stands.
 
 (def pattern-rules
   '[;; seq: the bridge between nil and a collection
@@ -68,9 +71,9 @@
     [filter-nil    [:call filter ?f [:nil]]             [:sq [:enil]]]
     [filter-empty  [:call filter ?f [:sq [:enil]]]      [:sq [:enil]]]
     [filter-cons   [:call filter ?f [:sq [:econs ?h ?E]]]
-                   [:if [:ap ?f ?h]
-                        [:sq [:econs ?h [:elems [:call filter ?f [:sq ?E]]]]]
-                        [:call filter ?f [:sq ?E]]]]
+                   [:sq [:elems [:if [:ap ?f ?h]
+                                     [:sq [:econs ?h [:elems [:call filter ?f [:sq ?E]]]]]
+                                     [:call filter ?f [:sq ?E]]]]]]
     [filter-elems  [:call filter ?f [:sq [:elems ?v]]]  [:call filter ?f ?v]]
     [filter-app    [:call filter ?f [:sq [:eapp ?A ?B]]]
                    [:sq [:eapp [:elems [:call filter ?f [:sq ?A]]] [:elems [:call filter ?f [:sq ?B]]]]]]
@@ -138,12 +141,16 @@
     [take-nil      [:call take ?n [:nil]]               [:sq [:enil]]]
     [take-empty    [:call take ?n [:sq [:enil]]]        [:sq [:enil]]]
     [take-cons     [:call take ?n [:sq [:econs ?h ?E]]]
-                   [:if [:call pos? ?n] [:sq [:econs ?h [:elems [:call take [:call dec ?n] [:sq ?E]]]]] [:sq [:enil]]]]
+                   [:sq [:elems [:if [:call pos? ?n]
+                                     [:sq [:econs ?h [:elems [:call take [:call dec ?n] [:sq ?E]]]]]
+                                     [:sq [:enil]]]]]]
     [take-elems    [:call take ?n [:sq [:elems ?v]]]    [:call take ?n ?v]]
     [drop-nil      [:call drop ?n [:nil]]               [:sq [:enil]]]
     [drop-empty    [:call drop ?n [:sq [:enil]]]        [:sq [:enil]]]
     [drop-cons     [:call drop ?n [:sq [:econs ?h ?E]]]
-                   [:if [:call pos? ?n] [:call drop [:call dec ?n] [:sq ?E]] [:sq [:econs ?h ?E]]]]
+                   [:sq [:elems [:if [:call pos? ?n]
+                                     [:call drop [:call dec ?n] [:sq ?E]]
+                                     [:sq [:econs ?h ?E]]]]]]
     ;; drop of a value's elements is drop of it only for an integer n: a
     ;; vector's drop tests n at once, a seq's not before it is walked,
     ;; so (drop nil []) throws and (drop nil (seq [])) is () -- the
@@ -152,9 +159,9 @@
     [keep-nil      [:call keep ?f [:nil]]               [:sq [:enil]]]
     [keep-empty    [:call keep ?f [:sq [:enil]]]        [:sq [:enil]]]
     [keep-cons     [:call keep ?f [:sq [:econs ?h ?E]]]
-                   [:if [:call some? [:ap ?f ?h]]
-                        [:sq [:econs [:ap ?f ?h] [:elems [:call keep ?f [:sq ?E]]]]]
-                        [:call keep ?f [:sq ?E]]]]
+                   [:sq [:elems [:if [:call some? [:ap ?f ?h]]
+                                     [:sq [:econs [:ap ?f ?h] [:elems [:call keep ?f [:sq ?E]]]]]
+                                     [:call keep ?f [:sq ?E]]]]]]
     [keep-elems    [:call keep ?f [:sq [:elems ?v]]]    [:call keep ?f ?v]]
     ;; mapcat concatenates what f gives each element
     [mapcat-nil    [:call mapcat ?f [:nil]]             [:sq [:enil]]]

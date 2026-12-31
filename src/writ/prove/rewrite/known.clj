@@ -1036,6 +1036,16 @@
                                          (and rule (evaluated-once? v ((juxt :lhs :rhs :hyp) rule)))))
                 m))))
 
+(defn- holds-reading?
+  "Does h, the hypothesis of a rule that would rewrite x, hold under ctx?
+  It is read with x as it stands (:reading): h may hold x itself, and to
+  rewrite x there would ask whether h holds again, without end."
+  [ctx x h]
+  (let [ctx* (cond-> (update ctx :reading (fnil conj #{}) x)
+               (some #(= x %) (t/subterms h))
+               (assoc :memo (atom {}) :stuck (atom #{}) :int-memo (atom {})))]
+    (true? (truthiness ctx* (normalize ctx* h)))))
+
 (defn ih-rewrite
   "Rewrite x by an induction hypothesis.  One with free variables (its
   law quantified over them as well) matches x as a pattern, and holds
@@ -1050,14 +1060,13 @@
                            (when (= x lhs) {})))]
             (let [hyp (some-> hyp (t/subst m))
                   y (t/subst rhs m)]
-              ;; a rewrite to x itself changes nothing, and its hypothesis
-              ;; may hold x: reading it would rewrite x again
+              ;; a rewrite to x itself changes nothing
               (when (and (not= x y)
                          (not (loops? x y))
-                         (or (nil? hyp) (true? (truthiness ctx (normalize ctx hyp)))))
+                         (or (nil? hyp) (holds-reading? ctx x hyp)))
                 (swap! (:used-ih ctx) inc)
                 y))))
-        (:ih ctx)))
+        (when-not (contains? (:reading ctx) x) (:ih ctx))))
 
 (defn match-term
   "Bindings of pattern variables `vs` that make `pat` equal to x, or nil."
@@ -1230,6 +1239,13 @@
   "True while a rule that holds only of booleans asks whether its term is one."
   false)
 
+(defn- instance-holds?
+  "Does h, an instance of a lemma's hypothesis for rewriting x, have a
+  value for each of the lemma's variables vars, and hold under ctx?"
+  [ctx x vars h]
+  (and (not-any? #(contains? vars %) (t/vars h))
+       (holds-reading? ctx x h)))
+
 (defn lemma-rewrite
   "Rewrite x by an earlier proved law: its left side matched against x,
   its hypothesis, instantiated, normalised to true here.  A variable of
@@ -1251,16 +1267,14 @@
                       (let [y (t/subst rhs m)]
                         (when (and (not= x y)
                                    (not (loops? x y))
-                                   (or (nil? hyp)
-                                       (let [h (t/subst hyp m)]
-                                         (and (every? #(not (contains? vars %)) (t/vars h))
-                                              (true? (truthiness ctx (normalize ctx h)))))))
+                                   (or (nil? hyp) (instance-holds? ctx x vars (t/subst hyp m))))
                           (swap! (:lemmas-used ctx) conj name)
                           y))))
                   (if (and hyp (some #(and (contains? vars %) (not (contains? m0 %))) (t/vars hyp)))
                     (bind-free ctx hyp vars m0)
                     [m0]))))
-        (rules-for ctx (if (contains? #{:call :app} (head x)) [(head x) (second x)] [(head x)]))))
+        (when-not (contains? (:reading ctx) x)
+          (rules-for ctx (if (contains? #{:call :app} (head x)) [(head x) (second x)] [(head x)])))))
 
 (def ^:private boolean-fns
   '#{writ.prove.term/same number? fn? = not= not < <= > >= empty? zero? pos? neg? even? odd? nil? some? true? false? every? boolean})

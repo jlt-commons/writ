@@ -523,6 +523,21 @@
             :hyp [:call 'every? [:fn '[y] [:call 'odd? 'y]] [:sq [:enil]]]}]
     (is (= [:sq [:enil]] (rw/normalize (rw/context {:ih [ih] :fuel 200}) [:call 'rest [:nil]])))))
 
+(deftest a-rule-whose-hypothesis-holds-its-own-left-side-is-read-once
+  (let [odds (fn [v] [:call 'every? [:fn '[y] [:call 'odd? 'y]] v])
+        back [:call 'reverse 'xs]
+        norm (fn [opts x] (rw/normalize (rw/context (merge {:types '{xs (List Int)} :fuel 200} opts)) x))]
+    (testing "() of a known kind, and () of none"
+      (is (= [:sq [:enil] :seq]
+             (norm {:ih [{:lhs [:sq [:enil]] :rhs [:sq [:enil] :seq] :hyp (odds [:sq [:enil]])}]} [:call 'rest [:nil]]))))
+    (testing "a hypothesis or a lemma that holds only of an xs it is not shown for stays unused"
+      (is (= back (norm {:ih [{:lhs back :rhs 'xs :hyp (odds back)}]} back)))
+      (is (= back (norm {:lemmas [{:name 'l :vars #{} :lhs back :rhs [:sq [:enil]] :hyp (odds back)}]} back))))
+    (testing "and one that does is used"
+      (let [fact {(rw/normalize (rw/context {}) (odds back)) true}]
+        (is (= 'xs (norm {:facts fact :ih [{:lhs back :rhs 'xs :hyp (odds back)}]} back)))
+        (is (= [:sq [:enil]] (norm {:facts fact :lemmas [{:name 'l :vars #{} :lhs back :rhs [:sq [:enil]] :hyp (odds back)}]} back)))))))
+
 ;; --- constants and more of clojure.core ------------------------------------------
 
 (deftest named-constants-and-core-fns-are-proved

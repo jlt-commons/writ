@@ -105,22 +105,31 @@
         fns (map first (filter #(= :fn (second %)) vars))
         apps (for [f fns x values] [f x])
         simp1 [(list 'all_goals (list 'try (list 'simp unfold)))]
-        script (fn [pre] (vec (concat flip pre simp1 finish)))]
+        script (fn [pre] (vec (concat flip pre simp1 finish)))
+        ;; each case of a fn's answer at a value the rule names, and the truthiness of the
+        ;; answer, where it is one
+        answers (concat (map-indexed (fn [i [f x]]
+                                       (let [c (list 'cases (symbol (str "hap" i)) (list f x))]
+                                         (if (zero? i) c (list 'all_goals c))))
+                                     apps)
+                        ['(all_goals (try (rename_i hapv)))
+                         '(all_goals (try (cases hbt (CljM.truthy hapv))))])]
     (cond-> [;; both sides the same term
              (conj flip '(rfl))
              (script nil)
              (vec (concat [(list 'simp_all unfold)] finish))]
-      ;; a fn's answer at a value the rule names: each case of it
-      (seq apps) (conj (script (concat (map-indexed (fn [i [f x]]
-                                              (let [c (list 'cases (symbol (str "hap" i)) (list f x))]
-                                                (if (zero? i) c (list 'all_goals c))))
-                                            apps)
-                                 ;; and the truthiness of the answer, where it is one
-                                 ['(all_goals (try (rename_i hapv)))
-                                  '(all_goals (try (cases hbt (CljM.truthy hapv))))])))
+      (seq apps) (conj (script answers))
       (seq chains) (conj (script (cases-of chains)))
       (<= 1 (count values) 2) (conj (script (cases-of values)))
-      (and (seq chains) (<= 1 (count values) 1)) (conj (script (cases-of (concat values chains)))))))
+      (and (seq chains) (<= 1 (count values) 1)) (conj (script (cases-of (concat values chains))))
+      ;; and whether the filter of the elements after that value has one: the right side
+      ;; reads it again (filter-cons)
+      (and (seq apps) (seq chains))
+      (conj (script (concat answers
+                            (for [f fns e chains]
+                              (list 'all_goals
+                                    (list 'try (list 'cases 'hfl (list 'CljM.filterC (list 'fn '[x :- CljM.V] (list f 'x))
+                                                                       'true e)))))))))))
 
 (def script-heartbeats
   "Each script's budget: counted, so whether a script proves a rule is the same on every
@@ -149,7 +158,7 @@
    CljMR.app_nil 0 CljMR.app_cons 0 CljMR.app_nil_r 1 CljMR.app_assoc 1 CljMR.not_nil 0
    CljMR.not_sq.list 0 CljMR.not_sq.seq 0 CljMR.not_sq.vector 0 CljMR.filter_nil 0
    CljMR.filter_empty.list 0 CljMR.filter_empty.seq 0 CljMR.filter_empty.vector 0
-   CljMR.filter_cons.list 3 CljMR.filter_cons.seq 3 CljMR.filter_cons.vector 3
+   CljMR.filter_cons.list 7 CljMR.filter_cons.seq 7 CljMR.filter_cons.vector 7
    CljMR.filter_elems.list 4 CljMR.filter_elems.seq 4 CljMR.filter_elems.vector 4
    CljMR.map_nil 0 CljMR.map_empty.list 0 CljMR.map_empty.seq 0 CljMR.map_empty.vector 0
    CljMR.map_cons.list 1 CljMR.map_cons.seq 1 CljMR.map_cons.vector 1
