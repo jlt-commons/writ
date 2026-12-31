@@ -35,7 +35,8 @@
     (defn dropped-in-map [v i] (let [m {:a (nth v 0) :b (quot 7 i)}] (:b m)))
     (defn over-dropped [v i] (if (vector (dropped-in-test v i)) (dropped-in-test v i) 3))
     (defn some-in? [v] (if (empty? v) false (if (empty? (rest v)) true (some-in? (rest v)))))
-    (defn size [v] (if (empty? v) 7 (if (empty? (rest v)) 1 (size (rest v)))))])
+    (defn size [v] (if (empty? v) 7 (if (empty? (rest v)) 1 (size (rest v)))))
+    (defn seven-or-one [v] (if (empty? v) 7 1))])
 
 (def ^:private host
   "The same fns, to run."
@@ -47,7 +48,8 @@
 (def ^:private known
   (let [[defs own] (prover/definitions [['writ.prove-returns-test.fns fns]])]
     {:defs defs :own own :tenv {} :target 'writ.prove-returns-test.fns :allow-vacuous true
-     :rets '{writ.prove-returns-test.fns/some-in? Bool writ.prove-returns-test.fns/size Int}}))
+     :rets '{writ.prove-returns-test.fns/some-in? Bool writ.prove-returns-test.fns/size Int
+            writ.prove-returns-test.fns/seven-or-one Int}}))
 
 (defn- qualified [body]
   (walk/postwalk #(if (and (symbol? %) (ns-resolve host %) (= host (:ns (meta (ns-resolve host %)))))
@@ -193,9 +195,9 @@
   (doseq [[lemma body] '[[(=> (cons (nth v 0) v) (some-in? v)) (some-in? v)]
                          [(=> (vector (nth v 0)) (some-in? v)) (some-in? v)]
                          [(=> (vector (nth v 0)) (= 1 (size v))) (= 1 (size v))]
-                         [(= (size v) (first [1 (nth v 0)])) (= 1 (size v))]
-                         [(= (size v) (let [x (nth v 0)] 1)) (= 1 (size v))]
-                         [(= (size v) (count [(nth v 0)])) (= 1 (size v))]]
+                         [(= (seven-or-one v) (if (nth v 0) 1 1)) (= 1 (seven-or-one v))]
+                         [(= (seven-or-one v) (if (= 3 (nth v 0)) 1 1)) (= 1 (seven-or-one v))]
+                         [(= (seven-or-one v) (+ 1 (* 0 (nth v 0)))) (= 1 (seven-or-one v))]]
           :let [bs '[v (Vec Int)] r (prove bs lemma)]]
     (is (:proved r) (str "the lemma " (pr-str lemma)))
     (is (law-at lemma '{v [3]}))
