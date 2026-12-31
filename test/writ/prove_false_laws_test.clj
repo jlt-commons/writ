@@ -235,11 +235,15 @@
   (refused
     '[[[m (Map Int Int)] (some? (reduce (fn [q p] nil) 1 m)) {m {0 0}}]]))
 
-(deftest max-of-one-argument-gives-it-back
+(deftest arithmetic-on-one-argument-may-give-no-number
   (refused
     '[[[z Any] (if (max z) true false) {z false}]
       [[z Any] (not (nil? (min z))) {z nil}]
-      [[z Bool] (boolean (max z)) {z false}]])
+      [[z Bool] (boolean (max z)) {z false}]
+      [[z Any] (if (+ z) true false) {z nil}]
+      [[z Any] (not (nil? (* z))) {z nil}]])
   (all-proved
     '[[[n Int] (if (max n) true false)]
+      [[n Int] (if (+ n) true false)]
+      [[z Any] (if (- z) true false)]
       [[z Any n Int] (not (nil? (min z n)))]]))

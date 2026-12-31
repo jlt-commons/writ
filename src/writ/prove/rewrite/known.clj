@@ -417,10 +417,10 @@
 
 (defn- makes-number?
   "Is call c's value a number, if it has one?  max and min of one argument
-  give it back, whatever it is."
+  give it back, whatever it is, and + and * of nil alone give nil."
   [[_ f & args]]
   (and (contains? number-makers f)
-       (or (not (contains? '#{max min} f)) (some? (next args)))))
+       (or (not (contains? '#{max min + *} f)) (some? (next args)))))
 
 (defn- nil-fact
   "false when a fact says c is nil: (nil? c), or (some? c) false."
