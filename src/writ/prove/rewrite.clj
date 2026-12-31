@@ -17,15 +17,17 @@
 
   The structural rules are in writ.prove.rewrite.rules, linear arithmetic
   in writ.prove.rewrite.linear, what is known of a term in
-  writ.prove.rewrite.known, and the rules for maps in
-  writ.prove.rewrite.maps; the public vars they hold are named here too."
+  writ.prove.rewrite.known, the rules for maps in writ.prove.rewrite.maps
+  and what a lazy seq no one has read yet may do in
+  writ.prove.rewrite.lazy; the public vars they hold are named here too."
   (:require [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [writ.prove.rewrite.known :as k
              :refer [int-elems? data-type-of-term data-field-type term-type tuple-part-type
-                     lin-of all-int? fixed-int all-num-lits? seq-makers equality ih-rewrite
+                     lin-of all-int? fixed-int all-num-lits? equality ih-rewrite
                      index-rules lemma-rewrite boolean-term? boolean-valued?]]
+            [writ.prove.rewrite.lazy :refer [count-of-map seq-maker? over-unread-if]]
             [writ.prove.rewrite.linear :as lin :refer [lin+ lin* lin-neg-canon]]
             [writ.prove.rewrite.maps :refer [exact-key? map-rule]]
             [writ.prove.rewrite.rules :as rules
@@ -521,8 +523,7 @@
     (let [[_ g & gs] (when (= :call (head a)) a)]
       (cond
         (and (= 'map g) (<= 2 (count gs) 4))
-        (reduce (fn [acc c] [:call 'min acc [:call 'count c]])
-                [:call 'count (second gs)] (drop 2 gs))
+        (count-of-map ctx (rest gs))
         (and (= 'range g) (= 2 (count gs)) (every? #(int-term? ctx %) gs))
         [:call 'max [:call '- (second gs) (first gs)] [:lit 0]]
         (and (= 'repeat g) (= 2 (count gs)) (int-term? ctx (first gs)))
@@ -691,9 +692,7 @@
     :ieq (let [d (decide ctx x)] (when (some? d) [:lit d]))
     ;; the elements of a value that is always a seq, as a seq, are it
     :sq (let [e (second x)]
-          (when (and (not= :vector (t/sq-kind x)) (= :elems (head e)) (= :call (head (second e)))
-                     (contains? seq-makers (second (second e)))
-                     (not (contains? '#{hash-map array-map hash-set assoc} (second (second e)))))
+          (when (and (not= :vector (t/sq-kind x)) (= :elems (head e)) (seq-maker? ctx (second e)))
             (second e)))
     nil))
 
@@ -942,6 +941,9 @@
     (when (and d (= (count (:params d)) (count args)))
       (let [args2 (vec (map-indexed (fn [i a]
                                       (if-let [y (and (= :sq (head a)) (= :elems (head (second a)))
+                                                      ;; an if here is a lazy seq's own test, which
+                                                      ;; q may never run
+                                                      (not= :if (head (second (second a))))
                                                       (seq-value? ctx (second (second a)))
                                                       (seq-only-param? d q i)
                                                       (second (second a)))]
@@ -958,6 +960,7 @@
       (when (and (contains? (:facts ctx) x) (not (contains? #{:le :ieq} (head x)))
                  (boolean-valued? ctx x) (boolean? (get (:facts ctx) x)))
         [:lit (get (:facts ctx) x)])
+      (over-unread-if x)
       (apply-patterns (get @indexed (rule-key x)) x)
       (computed ctx x)
       (recognizer-rule ctx x)
@@ -1116,8 +1119,7 @@
   (when (and (nil? k2) (= :call (head m)))
     (cond
       (and (= 'map (second m)) (<= 4 (count m) 6))
-      (reduce (fn [acc c] [:call 'min acc [:call 'count c]])
-              [:call 'count (nth m 3)] (drop 4 m))
+      (count-of-map ctx (drop 3 m))
       (and (= 'range (second m)) (= 3 (count m)) (int-ish? ctx (nth m 2)))
       [:call 'max (nth m 2) [:lit 0]]
       (and (= 'range (second m)) (= 4 (count m)) (int-ish? ctx (nth m 2)) (int-ish? ctx (nth m 3)))

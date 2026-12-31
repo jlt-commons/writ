@@ -1204,6 +1204,19 @@ The manifest covers these parts of an end-to-end code claim:
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.
+- **Lazy seqs no one reads:** `filter`, `keep`, `take` and `drop` test an
+  element once it is asked for, but their rules gave an if in the seq's place,
+  which `lift-if` then moved in front of the call that held the seq. A test
+  that throws closed the goal, though nothing had run it: with a fn `k` that
+  never reads its first argument, `(k (filter (fn [x] (= 1 (nth [] 0))) [1])
+  m)` was proved, and is false. The rules now give the elements of an if
+  (`[:sq [:elems [:if c a b]]]`), which only a fn that reads the seq opens.
+  In `writ.prove.rewrite.lazy` a lazy fn over one keeps it closed
+  (`over-unread-if`), and it is opened early only where `writ.prove.returns`
+  says the test returns (`seq-maker?`). And `(count (map f a b))` is the
+  least of both counts only where counting each runs nothing that may throw
+  (`counted-freely?`): `map` stops at the shorter, and never reaches the end
+  of the other.
 - **Induction hypotheses:** a proof says a law holds or throws, but
   `writ.prove.scheme/ih-for` takes the law at a smaller value as true. So the
   cases of an induction with hypotheses are proved under `:total`, where a
