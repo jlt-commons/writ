@@ -46,7 +46,8 @@
 
 (def ^:private known
   (let [[defs own] (prover/definitions [['writ.prove-returns-test.fns fns]])]
-    {:defs defs :own own :tenv {} :target 'writ.prove-returns-test.fns :allow-vacuous true}))
+    {:defs defs :own own :tenv {} :target 'writ.prove-returns-test.fns :allow-vacuous true
+     :rets '{writ.prove-returns-test.fns/some-in? Bool writ.prove-returns-test.fns/size Int}}))
 
 (defn- qualified [body]
   (walk/postwalk #(if (and (symbol? %) (ns-resolve host %) (= host (:ns (meta (ns-resolve host %)))))
