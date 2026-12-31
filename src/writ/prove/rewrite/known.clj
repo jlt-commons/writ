@@ -415,6 +415,13 @@
   "clojure.core fns that return a number or throw: never nil or false."
   '#{inc dec + - * count quot rem mod max min abs})
 
+(defn- makes-number?
+  "Is call c's value a number, if it has one?  max and min of one argument
+  give it back, whatever it is."
+  [[_ f & args]]
+  (and (contains? number-makers f)
+       (or (not (contains? '#{max min} f)) (some? (next args)))))
+
 (defn- nil-fact
   "false when a fact says c is nil: (nil? c), or (some? c) false."
   [ctx c]
@@ -462,7 +469,7 @@
     (:sq :fn :cfn :dfn :lin) true
     :if (let [a (truthiness ctx (nth c 2)) b (truthiness ctx (nth c 3))]
           (when (and (some? a) (= a b)) a))
-    :call (if (or (contains? seq-makers (second c)) (contains? number-makers (second c))
+    :call (if (or (contains? seq-makers (second c)) (makes-number? c)
                   (int-term? ctx c))
             true
             (decided-or-nil-fact ctx c))
