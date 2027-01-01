@@ -318,6 +318,14 @@
       ;; a recur inside a fn literal would target the fn
       [:fn ps* (term-of (dissoc ctx :recur-target) (merge env (zipmap ps ps*)) (:body ast))])))
 
+(defn- loop-source
+  "A loop on its own, as a fn of what its bindings start at and of frees,
+  the locals it reads: {:params :body}."
+  [ast frees]
+  (let [starts (mapv #(symbol (str "start%" %)) (range (count (:bindings ast))))]
+    {:params (into starts frees)
+     :body (assoc ast :bindings (mapv (fn [[b _] s] [b {:op :ref :name s}]) (:bindings ast) starts))}))
+
 (defn- loop-term [ctx env ast]
   (let [current (or (:current ctx) (outside! "a loop outside a defn"))
         bs (:bindings ast)
@@ -341,7 +349,8 @@
         kept (set (keep-indexed (fn [j fp] (when (contains? used fp) j)) fps))
         body (self-calls-without q (count names) (count fps) kept body)]
     (swap! (:extra ctx) assoc q {:params (into ps (keep-indexed #(when (kept %1) %2) fps))
-                                 :body body :recursive? true})
+                                 :body body :recursive? true
+                                 :source (loop-source ast (keep-indexed #(when (kept %1) %2) frees))})
     (into [:app q] (concat inits (keep-indexed #(when (kept %1) (get env %2)) frees)))))
 
 (defn- recur-term [ctx env ast]
@@ -387,14 +396,25 @@
     :case (case-term ctx env ast)
     (outside! (str "`" (name (:op ast)) "`"))))
 
-(defn lower-term
-  "The term for a Clojure form, with `locals` bound to themselves; those in
-  (:vector-locals ctx) are known to be vectors."
+(defn- lowered
+  "A Clojure form's AST, with `locals` and ctx's own names bound."
   [ctx locals form]
+  (binding [l/*locals* (into (set locals) (keys (:own ctx)))]
+    (l/lower form)))
+
+(defn- ast-term
+  "The term for the AST of a form, with `locals` bound to themselves; those
+  in (:vector-locals ctx) are known to be vectors."
+  [ctx locals ast]
   (binding [l/*locals* (into (set locals) (keys (:own ctx)))]
     (term-of ctx (into {} (map (fn [x] [x (if (contains? (:vector-locals ctx) x) (with-meta x {:vector true}) x)]))
                        locals)
-             (l/lower form))))
+             ast)))
+
+(defn lower-term
+  "The term for a Clojure form, as ast-term reads it."
+  [ctx locals form]
+  (ast-term ctx locals (lowered ctx locals form)))
 
 (defn- vector-params
   "The parameters of fn q its signature says are vectors."
@@ -431,8 +451,9 @@
 
 (defn defs-of
   "Translate every defn in `forms` (the source of namespace `ns-sym`) into
-  {qualified-name {:params :body :recursive?}}, or {:outside reason} for
-  one the prover cannot read.  own maps each name the forms may call
+  {qualified-name {:params :body :recursive? :source}}, :source its params
+  and lowered body, or {:outside reason} for one the prover cannot read.
+  own maps each name the forms may call
   (qualified and unqualified) to its qualified name."
   [ctx ns-sym forms]
   (with-mutual-recursion
@@ -454,11 +475,11 @@
           [q (try
                (when-not (and (vector? params) (every? symbol? params) (not (some #{'&} params)))
                  (outside! (str "the parameters of `" name "`")))
-               (let [b (lower-term (assoc ctx :current q :recur-target [q []] :ns ns-sym
-                                          :vector-locals (vector-params ctx q params))
-                                   params
-                                  (if (= 1 (count body)) (first body) (cons 'do body)))]
-                 {:params params :body b
+               (let [ast (lowered ctx params (if (= 1 (count body)) (first body) (cons 'do body)))
+                     b (ast-term (assoc ctx :current q :recur-target [q []] :ns ns-sym
+                                        :vector-locals (vector-params ctx q params))
+                                 params ast)]
+                 {:params params :body b :source {:params params :body ast}
                   :recursive? (boolean (some #(and (= :app (t/head %)) (= q (second %)))
                                              (t/subterms b)))})
                (catch clojure.lang.ExceptionInfo e

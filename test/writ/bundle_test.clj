@@ -180,6 +180,15 @@
       (is (= :law-mismatch (:error v)) (pr-str v))
       (is (= 'walk:decreases:1 (get-in v [:detail :law])) (pr-str v)))))
 
+(deftest that-a-fn-ends-is-worked-out-again-by-a-replay
+  ;; :ends says a recursive definition is shown to end, and at what types
+  (let [value (exported)
+        ends (into {} (filter (comp :ends val)) (get-in value [:context :defs]))]
+    (is (seq ends))
+    (doseq [[q _] ends, forged [nil '[Any Any Any Any]]
+            :let [v (bundle/verify (reidentify (assoc-in value [:context :defs q :ends] forged)))]]
+      (is (= [:law-mismatch [:defs]] [(:error v) (get-in v [:detail :keys])]) (str q forged)))))
+
 (deftest a-law-a-test-refutes-carries-no-proof
   ;; frame-unknown-spec's award-adds throws on a test, though the prover
   ;; proves it: the bundle holds no proof of a law the check fails

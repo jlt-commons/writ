@@ -1053,12 +1053,24 @@
                (assoc :memo (atom {}) :stuck (atom #{}) :int-memo (atom {})))]
     (true? (truthiness ctx* (normalize ctx* h)))))
 
+(def ^:private returns-check
+  "writ.prove.returns.check/instance-returns?, which reads what this
+  namespace knows and so requires it: found when first called."
+  (delay (requiring-resolve 'writ.prove.returns.check/instance-returns?)))
+
+(defn- instance-returns?
+  "Does law, that a rule rewriting x is made from, return at the arguments
+  m gives its variables?  A contract is of no law: its rule says what a
+  value is, where there is one."
+  [ctx x law m]
+  (or (nil? law) (@returns-check ctx x (t/subst law m))))
+
 (defn ih-rewrite
   "Rewrite x by an induction hypothesis.  One with free variables (its
   law quantified over them as well) matches x as a pattern, and holds
   only for their declared types, which its hypothesis states."
   [ctx x]
-  (some (fn [{:keys [hyp lhs rhs vars types]}]
+  (some (fn [{:keys [hyp lhs rhs vars types law]}]
           ;; a hypothesis whose left side is a bare variable would match
           ;; every term; it has nothing to rewrite
           (when-let [m (when-not (symbol? lhs)
@@ -1070,7 +1082,8 @@
               ;; a rewrite to x itself changes nothing
               (when (and (not= x y)
                          (not (loops? x y))
-                         (or (nil? hyp) (holds-reading? ctx x hyp)))
+                         (or (nil? hyp) (holds-reading? ctx x hyp))
+                         (instance-returns? ctx x law m))
                 (swap! (:used-ih ctx) inc)
                 y))))
         (when-not (contains? (:reading ctx) x) (:ih ctx))))
@@ -1184,9 +1197,10 @@
                         (= [:lit true] (lemma-rewrite ctx q)))))))))
 
 (defn- nat-rule-holds?
-  "Does lemma rule say (<= 0 t), its hypothesis holding here?"
-  [ctx t {:keys [vars hyp lhs rhs name types]}]
-  (when (and (= [:lit true] rhs) (= :call (head lhs))
+  "Does lemma rule, a contract's, say (<= 0 t), its hypothesis holding
+  here?  Another lemma's may throw at t, and is read by lemma-rewrite."
+  [ctx t {:keys [vars hyp lhs rhs name types law]}]
+  (when (and (nil? law) (= [:lit true] rhs) (= :call (head lhs))
              (= '<= (second lhs)) (= [:lit 0] (nth lhs 2 nil)) (= 4 (count lhs)))
     (when-let [m (match-term (nth lhs 3) t vars)]
       ;; a law's hypothesis must hold here too
@@ -1261,7 +1275,7 @@
   must be shown to be of the variable's type."
   [ctx x]
   (asked! ctx x)
-  (some (fn [{:keys [vars hyp lhs rhs name types bool-only]}]
+  (some (fn [{:keys [vars hyp lhs rhs name types bool-only law]}]
           (when-let [m0 (and (or (not bool-only)
                                  (boolean-term? x)
                                  ;; asking whether x is a boolean rewrites (boolean? x),
@@ -1274,7 +1288,8 @@
                       (let [y (t/subst rhs m)]
                         (when (and (not= x y)
                                    (not (loops? x y))
-                                   (or (nil? hyp) (instance-holds? ctx x vars (t/subst hyp m))))
+                                   (or (nil? hyp) (instance-holds? ctx x vars (t/subst hyp m)))
+                                   (instance-returns? ctx x law m))
                           (swap! (:lemmas-used ctx) conj name)
                           y))))
                   (if (and hyp (some #(and (contains? vars %) (not (contains? m0 %))) (t/vars hyp)))

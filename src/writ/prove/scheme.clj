@@ -9,6 +9,7 @@
             [writ.prove.term :as t :refer [head]]
             [writ.prove.rewrite :as rw]
             [writ.prove.returns :as returns]
+            [writ.prove.returns.check :as check]
             [writ.prove.translate :as tr]))
 
 ;; --- goals -----------------------------------------------------------------------
@@ -278,6 +279,9 @@
                     (if body
                       (do (swap! out assoc-in [:defs n]
                                  {:params [rec-var] :body body
+                                  ;; each call is of a part of the value: its rest
+                                  ;; or first where it has one, a field by its tag
+                                  :ends '[Any]
                                   :recursive? (boolean (some #(and (= :app (head %)) (= n (second %)))
                                                              (t/subterms body)))})
                           n)
@@ -398,9 +402,11 @@
   the induction hypotheses included."
   [opts g hyps m]
   (let [s #(t/subst % m)]
-    [(update opts :ih (fn [ih] (mapv (fn [i] (-> i (update :lhs s) (update :rhs s) (update :law s)
+    [(-> opts
+         (update :unran #(into #{} (map s) %))
+         (update :ih (fn [ih] (mapv (fn [i] (-> i (update :lhs s) (update :rhs s) (update :law s)
                                                 (update :hyp #(some-> % s))))
-                                     ih)))
+                                    ih))))
      (s g) (mapv s hyps)]))
 
 (defn split-equation
@@ -411,7 +417,8 @@
   [opts c]
   (when (= :ieq (head c))
     (when-let [[_ v :as xv] (solve-eq (second c))]
-      (when-not (and (:guarded opts) (some #(contains? #{:call :app :ap} (head %)) (t/subterms v)))
+      (when-not (and (or (:guarded opts) (contains? (:unran opts) c))
+                     (some #(contains? #{:call :app :ap} (head %)) (t/subterms v)))
         xv))))
 
 (defn instance [g-terms v value]
@@ -494,6 +501,7 @@
           types (into {} (map (fn [[x ty]] [(ren x) (plain ty)])) bs)
           ctx (rw/context (merge extra {:defs defs :tenv tenv :types types}))
           n #(rw/normalize ctx (t/subst % ren))
+          law-of (fn [gl] (t/subst (reduce (fn [a b] [:if b a [:lit true]]) gl (reverse (:hyps g))) ren))
           hyp (when (seq (:hyps g))
                 (t/subst (reduce (fn [a b] [:if a b [:lit false]]) (:hyps g)) ren))]
       (when (seq bs)
@@ -506,24 +514,35 @@
                                    (if (< (calls a) (calls b)) [b a] [a b]))
                                  [(n gl) [:lit true]])]
                    :when (not (or (symbol? l) (= :lin (head l))))
-                   rule (cons {:name name :vars (set (vals ren)) :types types :hyp hyp :lhs l :rhs r}
+                   :let [law (law-of gl)]
+                   rule (cons {:name name :vars (set (vals ren)) :types types :hyp hyp :lhs l :rhs r :law law}
                               ;; (not P) says P is false where P is a boolean: a test
                               ;; on P meets P, not its negation
                               (when (and (= [:lit true] r) (= :call (head l)) (= 'not (second l))
                                          (= 3 (count l)) (not (symbol? (nth l 2))))
                                 [{:name name :vars (set (vals ren)) :types types :hyp hyp
-                                  :lhs (nth l 2) :rhs [:lit false] :bool-only true}]))]
+                                  :lhs (nth l 2) :rhs [:lit false] :bool-only true :law law}]))]
                rule))))
     (catch clojure.lang.ExceptionInfo _ nil))))
 
 
 ;; --- the steps a proof takes ------------------------------------------------------
 
+(defn- take-unran
+  "assume-hyp of h, a split's test that nothing ran: its facts are noted,
+  for they do not say that the calls in them returned."
+  [ctx h]
+  (let [[c vacuous] (assume-hyp ctx h)]
+    [(update c :unran-facts (fnil into #{}) (remove (set (keys (:facts ctx)))) (keys (:facts c)))
+     vacuous]))
+
 (defn- take-all
   "[ctx vacuous?] with each of hs, normalised in turn, taken as true."
   [ctx0 hs]
   (reduce (fn [[c vac] h]
-            (if vac [c vac] (assume-hyp c (rw/normalize c h))))
+            (cond vac [c vac]
+                  (contains? (:unran ctx0) h) (take-unran c (rw/normalize c h))
+                  :else (assume-hyp c (rw/normalize c h))))
           [ctx0 false] hs))
 
 (defn reads-what-returned?
@@ -538,22 +557,26 @@
   without the lemmas, whose right sides g may not have run, and with the
   hypotheses' calls held folded, for g to hold them as they are."
   [ctx ihs g]
-  (let [ctx (reduce rw/hold-calls! (rw/without-lemmas ctx) (mapcat (juxt :law :lhs) ihs))
+  (let [ctx (reduce rw/hold-calls! (check/contracts-only ctx) (mapcat (juxt :law :lhs) ihs))
         calls (returns/ran (rw/normalize ctx g))]
-    (filterv (fn [{:keys [vars law]}] (and (empty? vars) (returns/returns? ctx calls law))) ihs)))
+    (filterv (fn [{:keys [vars law]}] (and (empty? vars) (check/goal-returns? ctx calls law))) ihs)))
 
 (defn- under-ih
   "[ctx vacuous? n]: ctx, its hypotheses taken, with the induction
   hypotheses ihs read under them, and the goal term g normalised there.
-  In a guarded case only the hypotheses that returned are read."
+  One that returned where g does is a fact; another is a rule, which
+  answers for itself wherever it is used, but in a guarded case is not
+  read at all."
   [opts ctx vacuous ihs g]
-  (let [ihs (if (and (reads-what-returned? opts) (not vacuous)) (those-that-returned ctx ihs g) ihs)
+  (let [returned (if vacuous #{} (set (those-that-returned ctx ihs g)))
+        ihs (cond->> (mapv #(assoc % :returned (contains? returned %)) ihs)
+              (and (reads-what-returned? opts) (not vacuous)) (filterv :returned))
         ctx (assoc ctx :ih (mapv (fn [i] (update i :lhs #(rw/normalize (rw/hold-calls! ctx %) %))) ihs))
         ;; an unconditional hypothesis that is a linear comparison is a
         ;; fact too: the arithmetic reads facts, and a rewrite of the
         ;; comparison itself never meets 0 <= h + (f t) with 0 <= (f t)
-        ctx (reduce (fn [c {:keys [hyp lhs rhs vars]}]
-                      (if (and (nil? hyp) (empty? vars) (= [:lit true] rhs)
+        ctx (reduce (fn [c {:keys [hyp lhs rhs vars returned]}]
+                      (if (and returned (nil? hyp) (empty? vars) (= [:lit true] rhs)
                                (contains? #{:le :ieq} (t/head lhs)))
                         (rw/assume c lhs true)
                         c))
@@ -561,8 +584,8 @@
         ;; a boolean hypothesis whose own hypothesis holds here is a fact,
         ;; each of its parts: (<= (inc i) x) then gives (<= i x), where a
         ;; rewrite would need the goal's term to be the hypothesis's
-        [ctx vacuous] (reduce (fn [[c vac] {:keys [hyp lhs rhs vars]}]
-                                (if (and (not vac) (= [:lit true] rhs) (empty? vars)
+        [ctx vacuous] (reduce (fn [[c vac] {:keys [hyp lhs rhs vars returned]}]
+                                (if (and returned (not vac) (= [:lit true] rhs) (empty? vars)
                                          (or (nil? hyp) (true? (rw/truthiness c (rw/normalize c hyp)))))
                                   ;; read again under the facts so far: a hypothesis
                                   ;; that x is an integer lets (<= 0 x) be arithmetic
@@ -586,7 +609,7 @@
   under them, and the goal g normalised there.  vacuous? when a hypothesis
   is false, and then there is nothing to prove."
   [opts g hyps]
-  (let [[ctx vacuous] (take-all (rw/context (dissoc opts :ih)) hyps)
+  (let [[ctx vacuous] (take-all (assoc (rw/context (dissoc opts :ih)) :unran (:unran opts)) hyps)
         ;; a hypothesis read before a later one decided its test (an or
         ;; whose first case a split ruled out) is read again under all of
         ;; them
@@ -603,7 +626,7 @@
   still reads each case from the start."
   [opts parent hyps]
   (let [[pctx _ n] parent
-        base (assoc pctx :ih [] :memo (atom {}) :stuck (atom #{}) :int-memo (atom {})
+        base (assoc pctx :unran (:unran opts) :ih [] :memo (atom {}) :stuck (atom #{}) :int-memo (atom {})
                     :held (atom #{}) :used-ih (atom 0) :fuel (atom (or (:fuel opts) 20000)))
         [ctx vacuous] (take-all base [(peek hyps)])
         [ctx vacuous] (if vacuous [ctx vacuous] (take-all ctx hyps))]
@@ -709,8 +732,8 @@
                                            [v (plain ty)])))
                     ren)]
     (if (= 'integer? (second g))
-      {:name nm :vars (set (vals ren)) :types types :hyp hyp :lhs (n g) :rhs [:lit true]}
-      {:name nm :vars (set (vals ren)) :types types :hyp hyp :lhs (n (nth g 2)) :rhs (n (nth g 3))})))
+      {:name nm :vars (set (vals ren)) :types types :hyp hyp :lhs (n g) :rhs [:lit true] :law g}
+      {:name nm :vars (set (vals ren)) :types types :hyp hyp :lhs (n (nth g 2)) :rhs (n (nth g 3)) :law g})))
 
 (defn cross-fertilize
   "Goal g with each induction hypothesis of opts that is an equation, and
@@ -718,10 +741,24 @@
   holds it, put back as its left.  (evaluate a env) becomes (evaluate
   (simplify a) env), so both sides of the goal read (simplify a), and a
   split on its tag unfolds both alike.  Cross-fertilisation, as Boyer and
-  Moore's waterfall has it: equals for equals.  Not in a guarded case."
-  [opts g]
+  Moore's waterfall has it: equals for equals.  Not in a guarded case,
+  nor by a hypothesis that may have thrown where g, normalised under ctx,
+  did not."
+  [opts ctx g]
   (reduce (fn [g {:keys [lhs rhs vars hyp]}]
             (if (and (empty? vars) (nil? hyp) lhs (not= [:lit true] rhs) (not (symbol? rhs)))
               (replace-term g rhs lhs)
               g))
-          g (when-not (:guarded opts) (:ih opts))))
+          g (when-not (:guarded opts) (those-that-returned ctx (:ih opts) g))))
+
+(defn split-opts
+  "opts for the cases of a split of g, under hyps, on test c.  One whose
+  calls g did not run may throw, and then neither case's fact holds: it is
+  noted (:unran), so that its facts are not read as having returned."
+  [opts g hyps c]
+  (if (check/goal-returns? (rw/context (dissoc opts :ih)) #{} c)
+    opts
+    (let [[ctx vacuous n] (case-context opts g hyps)]
+      (if (or vacuous (every? (check/ran-in ctx [n]) (returns/ran c)))
+        opts
+        (update opts :unran (fnil conj #{}) c [:call 'not c])))))

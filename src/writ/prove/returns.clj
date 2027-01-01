@@ -73,7 +73,7 @@
                             (t/subst body (zipmap ps ps*)) depth))))
           (filter #(= :fn (head %)) (t/subterms t))))
 
-(defn- ran?
+(defn ran?
   "Is call t, whose first k parts are its head and name, one of calls?
   Its arguments are normalised and the call is not: unfolded, it may come
   to one of calls and have dropped another that throws on the way."

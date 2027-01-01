@@ -27,6 +27,7 @@
             [writ.prove.rewrite :as rw]
             [writ.prove.rewrite.rules :as rules]
             [writ.prove.translate :as tr]
+            [writ.prove.ends :as ends]
             [writ.prove.check :as check]
             [writ.prove.smt :as smt]
             [writ.prove.symbolic :as sym]
@@ -271,8 +272,8 @@
              (some (fn [{:keys [lhs rhs vars hyp]}]
                      (and (empty? vars) (nil? hyp) lhs (not= [:lit true] rhs) (not (symbol? rhs))))
                    (:ih opts)))
-  (let [[_ vacuous n] (sc/case-context opts g hyps)
-        g* (when-not vacuous (sc/cross-fertilize opts n))]
+  (let [[ctx vacuous n] (sc/case-context opts g hyps)
+        g* (when-not vacuous (sc/cross-fertilize opts ctx n))]
     (when (and g* (not= n g*))
       ;; the hypotheses used up: the goal now reads their left sides,
       ;; which they would rewrite back
@@ -290,7 +291,7 @@
   "Prove g in both outcomes of test c; an equation that holds is
   substituted away instead of assumed."
   [opts g hyps depth here c]
-  (let [opts (assoc opts :symbolic-tried true)
+  (let [opts (sc/split-opts (assoc opts :symbolic-tried true) g hyps c)
         yes (if-let [[x v] (sc/split-equation opts c)]
               (let [[o g* hs] (subst-all opts g hyps {x v})]
                 (prove-goal o g* hs (dec depth)))
@@ -841,7 +842,7 @@
         contracts))
 
 (defn- law-opts [{:keys [tenv own fuel rets trusted-rets component-requires total hint guards sym-budget
-                         params total-fns] :as args}
+                         params total-fns return-cache] :as args}
                  cfg {:keys [bs recs defs]} st]
   {:defs defs :tenv tenv :types (into {} (map (fn [[x ty]] [x (plain ty)])) bs)
    :total total :vary (:vary hint) :recognizers recs
@@ -858,6 +859,8 @@
    :depth (:depth cfg) :enum-limit (:enum-limit cfg) :plausible-samples (:plausible-samples cfg)
    :rets (or rets {}) :trusted-rets (or trusted-rets {}) :burned (:burned st)
    :params (or params {}) :total-fns (or total-fns {})
+   ;; what the return check has worked out of the code
+   :return-cache (or return-cache (atom []))
    :requires (component-requires-terms own component-requires)
    :lemmas (law-lemmas args defs recs)})
 
@@ -1404,7 +1407,8 @@
   [[ns-sym forms] ...] or [[ns-sym forms refers] ...]; each ns reads its
   own plain names first, then the plain names in refers, name ->
   qualified name.  sigs, {qualified-name {:params :ret}}, tell the
-  translation which parameters are vectors."
+  translation which parameters are vectors.  A recursive definition shown
+  to end has :ends (writ.prove.ends)."
   ([pairs] (definitions pairs {}))
   ([pairs sigs]
   (let [qualified (into {} (for [[k v] (tr/own-names (map #(take 2 %) pairs)) :when (namespace k)] [k v]))
@@ -1414,5 +1418,6 @@
                                       (into {} (for [[k v] (tr/own-names [[ns-sym forms]])
                                                      :when (nil? (namespace k))]
                                                  [k v])))]
-                       (tr/defs-of (assoc (tr/context own) :sigs sigs) ns-sym forms))))]
+                       (ends/with-ends (tr/defs-of (assoc (tr/context own) :sigs sigs) ns-sym forms)
+                                       own sigs))))]
     [defs qualified])))

@@ -33,7 +33,11 @@
         (nth v 0)))
     (defn dropped-in-test [v i] (if (cons (nth v 0) nil) (pos? (quot 2 i)) true))
     (defn dropped-in-map [v i] (let [m {:a (nth v 0) :b (quot 7 i)}] (:b m)))
-    (defn over-dropped [v i] (if (vector (dropped-in-test v i)) (dropped-in-test v i) 3))])
+    (defn over-dropped [v i] (if (vector (dropped-in-test v i)) (dropped-in-test v i) 3))
+    (defn some-in? [v] (if (empty? v) false (if (empty? (rest v)) true (some-in? (rest v)))))
+    (defn size [v] (if (empty? v) 7 (if (empty? (rest v)) 1 (size (rest v)))))
+    (defn seven-or-one [v] (if (empty? v) 7 1))
+    (defn below [v] (if (empty? v) -1 1))])
 
 (def ^:private host
   "The same fns, to run."
@@ -44,7 +48,9 @@
 
 (def ^:private known
   (let [[defs own] (prover/definitions [['writ.prove-returns-test.fns fns]])]
-    {:defs defs :own own :tenv {} :target 'writ.prove-returns-test.fns :allow-vacuous true}))
+    {:defs defs :own own :tenv {} :target 'writ.prove-returns-test.fns :allow-vacuous true
+     :rets '{writ.prove-returns-test.fns/some-in? Bool writ.prove-returns-test.fns/size Int
+            writ.prove-returns-test.fns/seven-or-one Int writ.prove-returns-test.fns/below Int}}))
 
 (defn- qualified [body]
   (walk/postwalk #(if (and (symbol? %) (ns-resolve host %) (= host (:ns (meta (ns-resolve host %)))))
@@ -52,10 +58,22 @@
                     %)
                  body))
 
-(defn- prove [bs body]
-  (prover/prove-law
-    (assoc known :prop (reduce (fn [acc [x t]] (list 'forall [x t] acc)) (qualified body)
-                               (reverse (partition 2 bs))))))
+(defn- closed [bs body]
+  (reduce (fn [acc [x t]] (list 'forall [x t] acc)) (qualified body) (reverse (partition 2 bs))))
+
+(defn- prove
+  ([bs body] (prove bs body []))
+  ([bs body lemmas]
+   (prover/prove-law (assoc known :prop (closed bs body)
+                            :lemmas (for [[n bs body] lemmas] {:name n :prop (closed bs body)})))))
+
+(defn- law-at
+  "Law body's value, or :throws, with its variables bound as at says."
+  [body at]
+  (let [body (walk/postwalk #(if (and (seq? %) (= '=> (first %))) (list 'if (second %) (nth % 2) true) %)
+                            (qualified body))
+        vs (vec (keys at))]
+    (try (boolean (apply (eval (list 'fn vs body)) (map at vs))) (catch Throwable _ :throws))))
 
 (defn- value-at
   "Law body's value at v and i, or :throws."
@@ -163,9 +181,58 @@
       (is (not (returned? [:call 'nth 'v 'n])))
       (is (not (returned? [:bottom]))))))
 
+;; At v [] the hypothesis of each law throws, and the law says nothing.  Read
+;; as true there, it gives the conclusion at [_], where the law is false.
+(deftest a-hypothesis-of-the-law-that-throws-gives-no-induction-hypothesis
+  (doseq [[bs body at] '[[[ov (List Int) ss (Vec Int)] (=> (cons (nth ss 0) ov) (seq ov)) {ov () ss [1]}]
+                         [[ov (List Int) ss (Vec Int)] (=> (vector (nth ss 0)) (seq ov)) {ov () ss [1]}]
+                         [[ov (List Int) ss (Vec Int)] (=> (= (nth ss 0) (nth ss 0)) (seq ov)) {ov () ss [1]}]]]
+    (is (not (law-at body at)) (pr-str body))
+    (is (not (:proved (prove bs body))) (pr-str body))))
+
+;; Each lemma holds or throws, and throws at [] alone, where the law it is
+;; used for is false.
+(deftest a-lemma-that-throws-somewhere-says-nothing-there
+  (doseq [[lemma body] '[[(=> (cons (nth v 0) v) (some-in? v)) (some-in? v)]
+                         [(=> (vector (nth v 0)) (some-in? v)) (some-in? v)]
+                         [(=> (vector (nth v 0)) (= 1 (size v))) (= 1 (size v))]
+                         [(= (seven-or-one v) (if (nth v 0) 1 1)) (= 1 (seven-or-one v))]
+                         [(= (seven-or-one v) (if (= 3 (nth v 0)) 1 1)) (= 1 (seven-or-one v))]
+                         [(= (seven-or-one v) (+ 1 (* 0 (nth v 0)))) (= 1 (seven-or-one v))]
+                         ;; read by the arithmetic
+                         [(=> (vector (nth v 0)) (<= 0 (below v))) (<= 0 (below v))]
+                         [(=> (vector (nth v 0)) (<= 0 (below v))) (<= 0 (+ (below v) (below v)))]
+                         [(=> (vector (nth v 0)) (<= 0 (below v))) (< -1 (below v))]]
+          :let [bs '[v (Vec Int)] r (prove bs lemma)]]
+    (is (:proved r) (str "the lemma " (pr-str lemma)))
+    (is (law-at lemma '{v [3]}))
+    (is (not (law-at body '{v []})) (pr-str body))
+    (is (not (:proved (prove bs body [['l bs lemma]]))) (pr-str lemma body))))
+
+(deftest a-lemma-that-returns-is-used
+  (doseq [[lemma body] '[[(=> (pos? (count v)) (some-in? v)) (=> (< 0 (count v)) (some-in? v))]
+                         [(=> (pos? (count v)) (= 1 (size v))) (=> (< 0 (count v)) (= 2 (+ 1 (size v))))]
+                         ;; it throws only where the law does too
+                         [(=> (vector (nth v 0)) (some-in? v)) (=> (integer? (nth v 0)) (some-in? v))]]
+          :let [bs '[v (Vec Int)]]]
+    (is (:proved (prove bs lemma)) (pr-str lemma))
+    (is (:proved (prove bs body [['l bs lemma]])) (pr-str lemma body))))
+
 (deftest a-loop-that-calls-itself-twice-is-given-up-on
   ;; under :total its formula, written out, doubled with each step of the
   ;; loop, and the solver ran out of memory reading it
   (let [body '(not (= (twice v i) 1))]
     (is (false? (value-at body [[1] 0])))
     (is (not (:proved (prove bs body))))))
+
+;; Split on a test the goal does not run, each case proved by the lemma: at
+;; [] the test throws, and neither case holds.
+(deftest the-checker-refuses-a-split-on-a-test-that-may-throw
+  (let [body '(= 1 (size v))
+        rules (sc/lemma-rules {:name 'l :prop (closed '[v (Vec Int)] '(=> (vector (nth v 0)) (= 1 (size v))))}
+                              (:defs known) {} (:own known))
+        opts (assoc known :types '{v (Vec Int)} :lemmas rules)
+        g (sc/goal (tr/context (:own known)) '[v] (qualified body))
+        c (rw/normalize (rw/context opts) '[:call <= [:lit 3] [:call nth v [:lit 0]]])]
+    (is (false? (law-at body '{v []})))
+    (is (not (:ok (check/check-proof opts g {:by :cases :proofs [{:by :split :on c :then {:by :rewriting} :else {:by :rewriting}}]}))))))
