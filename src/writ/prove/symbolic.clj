@@ -78,7 +78,7 @@
   the solver's certificate for it."
   (:require [writ.prove.term :as t :refer [head]]
             [writ.solve :as solve]
-            [writ.prove.symbolic.state :refer [state code! conj-f with-pol]]
+            [writ.prove.symbolic.state :refer [state code! conj-f with-pol intern-terms! same-term?]]
             [writ.prove.symbolic.value :as value :refer [const? rebuild]]
             [writ.prove.symbolic.unbounded :refer [plain-type template max-gen view-base]]
             [writ.prove.symbolic.vars :refer [var-value]]
@@ -322,7 +322,7 @@
           ;; each part of an and on its own, so that one walk's assumption
           ;; is not made of the parts that need none; intern equal subterms
           ;; once so a goal read back from a bundle gives the same DAG
-          interned (evaluate/intern-terms! st (cons g (mapcat and-parts hyps)))
+          interned (intern-terms! st (cons g (mapcat and-parts hyps)))
           g (first interned)
           hp (subvec interned 1)
           occurs (reduce into (t/vars g) (map t/vars hp))
@@ -418,7 +418,7 @@
     (let [st (state)
           facts (atom [])
           _ (swap! st assoc :defs-of defs :tenv tenv)
-          [g] (evaluate/intern-terms! st [g])
+          [g] (intern-terms! st [g])
           vals (into {} (for [v (sort-by str (keys types))]
                           [v (var-value st facts (get types v) tenv v)]))
           goal (truth (ev st vals g))
@@ -438,7 +438,7 @@
     (let [st (state)
           facts (atom [])
           _ (swap! st assoc :defs-of defs :tenv tenv)
-          [g] (evaluate/intern-terms! st [g])
+          [g] (intern-terms! st [g])
           vals (into {} (for [v (sort-by str (keys types))]
                           [v (var-value st facts (get types v) tenv v)]))
           _ (ev st vals g)
@@ -665,12 +665,12 @@
   "Is term h an (and a b), as it is read: (if a b false), or (if a b a)
   where and's local was put back in place?"
   [h]
-  (and (= :if (head h)) (or (= [:lit false] (nth h 3)) (evaluate/same-term? (nth h 1) (nth h 3)))))
+  (and (= :if (head h)) (or (= [:lit false] (nth h 3)) (same-term? (nth h 1) (nth h 3)))))
 
 (defn- or-form?
   "Is term g an (or a b), as it is read: (if a a b)?"
   [g]
-  (and (= :if (head g)) (evaluate/same-term? (nth g 1) (nth g 2))))
+  (and (= :if (head g)) (same-term? (nth g 1) (nth g 2))))
 
 (defn- or-parts
   "The parts of goal g, an or of them: each one truthy makes g truthy (the or's value is

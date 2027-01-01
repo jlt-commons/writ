@@ -7,7 +7,7 @@
             [writ.book]
             [writ.prove :as prover]
             [writ.prove.symbolic :as sym]
-            [writ.prove.symbolic.evaluate :as evaluate]
+            [writ.prove.symbolic.state :as sym-state]
             [writ.prove.term :as term]
             [writ.spec :as spec]
             [writ.work :as work]
@@ -469,7 +469,7 @@
       (is (sym/verify opts [] (read-back goal) certificate)))))
 
 (deftest only-equal-terms-are-the-same-term
-  (let [same? #'evaluate/same-term?
+  (let [same? sym-state/same-term?
         c (nested-ands 3 [:call 'sequential? 'm])]
     (is (same? 'm 'm))
     (is (same? c (read-back c)))

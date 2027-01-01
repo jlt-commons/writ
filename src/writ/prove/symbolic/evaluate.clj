@@ -5,7 +5,8 @@
   (:require [writ.prove.term :as t :refer [head]]
             [writ.prove.symbolic.state :refer [give-up! step! fresh! define! conj-f throws! record-throw!
                                                path-mark facts! off-path on-path read-pol! with-pol flip-pol
-                                               pruned guarded expand-atoms path-contradicts? flat fold]]
+                                               pruned guarded expand-atoms path-contradicts? flat fold
+                                               intern-cached! cached-vars same-term?]]
             [writ.prove.symbolic.value :refer [lit-value alts shape *same* marks unmark merge-values lift lift2
                                                truth int-of guarded-elems note-walk! seq-of opaque-seq? concrete
                                                opaque-rest]]
@@ -17,7 +18,7 @@
             [writ.prove.symbolic.views :refer [negated view-agg]]
             [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole]]))
 
-(declare core* app-body ev intern-cached! uninterpreted-value)
+(declare core* app-body ev uninterpreted-value)
 
 (defn- keyed-step
   "For a fn value (fn [acc e] (assoc acc K V)), K the entry's key and V
@@ -990,118 +991,6 @@
                                  (update :calls conj [f (mapv sig vs)])))
                   (try (thunk)
                        (finally (swap! st #(-> % (update :depth dec) (update :calls pop))))))))))
-
-(defn- make-interner []
-  {:visited (java.util.IdentityHashMap.)
-   :by-key (java.util.HashMap.)
-   :id-of (java.util.IdentityHashMap.)
-   :counts (java.util.IdentityHashMap.)
-   :vars-of (java.util.HashMap.)
-   :next-id (volatile! 0)})
-
-(defn- interner [st]
-  (or (:intern @st)
-      (let [it (make-interner)]
-        (swap! st assoc :intern it)
-        it)))
-
-(defn- intern-key-part [id-of c]
-  (cond
-    (vector? c) [::id (.get id-of c)]
-    ;; 0.0 and -0.0 are =, and NaN is not = to itself
-    (float? c) [::flt (str c)]
-    :else c))
-
-(defn- intern-node [it x]
-  (let [{:keys [visited by-key id-of next-id]} it]
-    (letfn [(go [n]
-              (cond
-                (not (vector? n)) n
-                (.containsKey visited n) (.get visited n)
-                :else
-                (let [cs (mapv go n)
-                      k (mapv #(intern-key-part id-of %) cs)
-                      canon (or (.get by-key k)
-                                (let [id (vswap! next-id inc)]
-                                  (.put id-of cs id)
-                                  (.put by-key k cs)
-                                  cs))]
-                  (.put visited n canon)
-                  canon)))]
-      (go x))))
-
-(defn- count-term-refs! [it roots]
-  (let [counts (:counts it)
-        seen (java.util.IdentityHashMap.)
-        inc! (fn [v] (when (vector? v) (.put counts v (inc (or (.get counts v) 0)))))]
-    (letfn [(walk [x]
-              (when (and (vector? x) (not (.containsKey seen x)))
-                (.put seen x true)
-                (if (= :if (first x))
-                  (let [[_ tc th el] x]
-                    (inc! tc) (walk tc)
-                    (when-not (identical? tc th) (inc! th) (walk th))
-                    (when-not (identical? tc el) (inc! el) (walk el)))
-                  (doseq [c x] (inc! c) (walk c)))))]
-      (doseq [r roots]
-        (inc! r)
-        (walk r)))))
-
-(defn intern-terms!
-  "Canonicalize terms ts into st's interner so equal subterms share one
-  object, and record each canonical subterm's reference count across ts.
-  A goal read back from a proof bundle has each shared part written out
-  apart; interning turns both into the same DAG."
-  [st ts]
-  (let [it (interner st)
-        ts' (mapv #(intern-node it %) ts)]
-    (count-term-refs! it ts')
-    ts'))
-
-(defn- intern-cached! [st slot k term]
-  (if-let [cached (get-in @st [slot k])]
-    cached
-    (let [[t] (intern-terms! st [term])]
-      (swap! st assoc-in [slot k] t)
-      t)))
-
-(defn- cached-vars [it id x]
-  (let [vm (:vars-of it)]
-    (or (.get vm id)
-        (let [vs (t/vars x)]
-          (.put vm id vs)
-          vs))))
-
-(defn- same-term-structural? [a b]
-  (let [found (delay (java.util.IdentityHashMap.))
-        partners (fn [a] (or (.get @found a)
-                             (let [m (java.util.IdentityHashMap.)] (.put @found a m) m)))]
-    (letfn [(same? [a b]
-              (cond
-                (identical? a b) true
-                (and (vector? a) (vector? b)) (and (= (count a) (count b)) (same-parts? a b))
-                (or (vector? a) (vector? b)) false
-                ;; 0.0 and -0.0 are =, and NaN is not = to itself
-                (and (float? a) (float? b)) (= (str a) (str b))
-                :else (= a b)))
-            (same-parts? [a b]
-              (or (.containsKey (partners a) b)
-                  (when (every? #(same? (nth a %) (nth b %)) (range (count a)))
-                    (.put (partners a) b true)
-                    true)))]
-      (boolean (same? a b)))))
-
-(defn same-term?
-  "Are a and b one term?  By what they hold, not by being one object: a goal
-  read back from a proof bundle has each shared part written out apart, and
-  must give the formula its certificate was made for.  On interned vectors
-  from st, identity is already equality."
-  ([a b] (same-term? nil a b))
-  ([st a b]
-   (let [id-of (when st (:id-of (:intern @st)))]
-     (if (and id-of (vector? a) (vector? b) (.containsKey id-of a) (.containsKey id-of b))
-       (identical? a b)
-       (same-term-structural? a b)))))
 
 (defn- ev-if-body
   "The value of (if test then else) under env."

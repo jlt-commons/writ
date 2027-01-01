@@ -898,7 +898,7 @@ The manifest covers these parts of an end-to-end code claim:
   formula rests on what a goal holds, not on which of its parts are one
   object: equal subterms of the goal, its hypotheses, and each called
   definition or `:requires` term are interned bottom-up into one
-  canonical DAG (`evaluate/intern-terms!`), so a goal read back from a
+  canonical DAG (`state/intern-terms!`), so a goal read back from a
   bundle gives the same DAG and `if` branches repeating their test are
   told in O(1) by identity on interned terms (or structural comparison
   otherwise). An `if` node referenced from more than one place in that
