@@ -5,7 +5,8 @@
   (:require [writ.prove.term :as t :refer [head]]
             [writ.prove.symbolic.state :refer [give-up! step! fresh! define! conj-f throws! record-throw!
                                                path-mark facts! off-path on-path read-pol! with-pol flip-pol
-                                               pruned guarded expand-atoms path-contradicts? flat fold]]
+                                               pruned guarded expand-atoms path-contradicts? flat fold
+                                               intern-cached! cached-vars same-term?]]
             [writ.prove.symbolic.value :refer [lit-value alts shape *same* marks unmark merge-values lift lift2
                                                truth int-of guarded-elems note-walk! seq-of opaque-seq? concrete
                                                opaque-rest]]
@@ -813,7 +814,7 @@
   (when-let [{:keys [params term]} (get-in @st [:requires f])]
     (when-not (and term (= (count params) (count vs)))
       (give-up! (str "the :requires of `" f "`, which the prover cannot read")))
-    (record-throw! st [:not (truth (ev st (zipmap params vs) term))]))
+    (record-throw! st [:not (truth (ev st (zipmap params vs) (intern-cached! st :interned-reqs f term)))]))
   (when-let [used (:trusted-used @st)]
     (swap! used conj f))
   (let [ret (get-in @st [:trusted-rets f])
@@ -854,7 +855,7 @@
     (doseq [[v ty] (map vector vs ps)] (fits-type! st v ty why))
     (when-let [{:keys [params term]} (get-in @st [:requires f])]
       (when-not (and term (= (count params) (count vs))) (give-up! why))
-      (record-throw! st [:not (truth (ev st (zipmap params vs) term))]))
+      (record-throw! st [:not (truth (ev st (zipmap params vs) (intern-cached! st :interned-reqs f term)))]))
     (uninterpreted-value st f vs (get-in @st [:rets f]))))
 
 (defn- total-at?
@@ -982,27 +983,22 @@
 (defn- app-body
   [st f vs d]
   (swap! st update :used (fnil conj #{}) f)
-  (run-once st [f vs (marks vs) *same*] #(ev st (zipmap (:params d) vs) (:body d))
-            (when (:recursive? d)
-              (fn [thunk]
-                (swap! st #(-> % (update :depth (fnil inc 0))
-                               (update :calls conj [f (mapv sig vs)])))
-                (try (thunk)
-                     (finally (swap! st #(-> % (update :depth dec) (update :calls pop)))))))))
+  (let [body (intern-cached! st :interned-defs f (:body d))]
+    (run-once st [f vs (marks vs) *same*] #(ev st (zipmap (:params d) vs) body)
+              (when (:recursive? d)
+                (fn [thunk]
+                  (swap! st #(-> % (update :depth (fnil inc 0))
+                                 (update :calls conj [f (mapv sig vs)])))
+                  (try (thunk)
+                       (finally (swap! st #(-> % (update :depth dec) (update :calls pop))))))))))
 
-(defn- same-term?
-  "O(1) check that two terms are the same local symbol or identical AST object,
-  avoiding exponential structural equality on shared DAG terms."
-  [a b]
-  (or (identical? a b) (and (symbol? a) (= a b))))
-
-(defn- ev-if
+(defn- ev-if-body
   "The value of (if test then else) under env."
   [st env x]
   (let [pol (:pol @st :both)
         test-t (nth x 1) then-t (nth x 2) else-t (nth x 3)
-        same-then? (same-term? test-t then-t)
-        same-else? (same-term? test-t else-t)
+        same-then? (same-term? st test-t then-t)
+        same-else? (same-term? st test-t else-t)
         c-pol (cond (or (= [:lit false] else-t) same-else? same-then?) pol
                     (= [:lit true] else-t) (flip-pol pol)
                     :else :both)
@@ -1024,17 +1020,45 @@
                             v-test
                             (on-path st [:not c] #(pruned st (fn [] (ev st env else-t)))))))))
 
+(defn- ev-if-shared
+  "Run a shared `if` node once on a path of its own (as `ev-fn` does), so a
+  DAG of shared subterms does not unroll into an exponential formula; if it
+  gives up off-path, fall back to the caller's path."
+  [st it env x]
+  (let [id (.get (:id-of it) x)
+        vs (cached-vars it id x)
+        captured (into (sorted-map) (for [v vs :when (contains? env v)] [v (get env v)]))
+        k [:if id captured (marks (vals captured)) *same* (:gen @st 0)]
+        tk [k (boolean (:total @st))]]
+    (if (contains? (:no-off-path @st) tk)
+      (ev-if-body st env x)
+      (try (run-once st k #(ev-if-body st captured x))
+           (catch clojure.lang.ExceptionInfo e
+             (let [d (ex-data e)]
+               (if (and (:writ.prove.symbolic/outside d) (not (:writ.prove.symbolic/spent d)))
+                 (do (swap! st update :no-off-path (fnil conj #{}) tk)
+                     (ev-if-body st env x))
+                 (throw e))))))))
+
+(defn- ev-if
+  "The value of (if test then else) under env."
+  [st env x]
+  (let [it (:intern @st)]
+    (if (and it (> (or (.get (:counts it) x) 0) 1))
+      (ev-if-shared st it env x)
+      (ev-if-body st env x))))
+
 (def ^:private pol-preserving-fns
   '#{every? some not-any? empty? seq count apply})
 
 (defn- distinct-count-eq?
   "Is (= a b) comparing (count x) with (count (distinct x))?"
-  [a b]
+  [st a b]
   (let [cnt? #(and (vector? %) (= :call (first %)) (= 'count (second %)) (= 3 (count %)))
         dst? #(and (vector? %) (= :call (first %)) (= 'distinct (second %)) (= 3 (count %)))]
     (and (cnt? a) (cnt? b)
-         (or (and (dst? (nth b 2)) (= (nth a 2) (nth (nth b 2) 2)))
-             (and (dst? (nth a 2)) (= (nth b 2) (nth (nth a 2) 2)))))))
+         (or (and (dst? (nth b 2)) (same-term? st (nth a 2) (nth (nth b 2) 2)))
+             (and (dst? (nth a 2)) (same-term? st (nth b 2) (nth (nth a 2) 2)))))))
 
 (def ^:private takes-nil-as-empty
   "Fns of a collection, their last argument, that give for nil what they
@@ -1069,7 +1093,7 @@
       (folded (core st f (with-pol st (flip-pol pol) #(mapv (fn [a] (ev st env a)) (drop 2 x)))))
       (= 'boolean f)
       (folded (core st f (mapv #(ev st env %) (drop 2 x))))
-      (and (= '= f) (= 4 (count x)) (distinct-count-eq? (nth x 2) (nth x 3)))
+      (and (= '= f) (= 4 (count x)) (distinct-count-eq? st (nth x 2) (nth x 3)))
       (folded (core st f (mapv #(ev st env %) (drop 2 x))))
       (contains? pol-preserving-fns f)
       (let [args (with-pol st :both #(ev-args st env f (drop 2 x)))]

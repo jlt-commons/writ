@@ -894,8 +894,20 @@ The manifest covers these parts of an end-to-end code claim:
   its body with the arguments put in place of its parameters (a
   capture-avoiding substitution of terms without effects). The
   certificate names the parts and `verify` rebuilds each part from the
-  goal the same way, so the checker replays each part's formula. A part
-  may spend more decisions than the whole (100000, not 20000). A
+  goal the same way, so the checker replays each part's formula. The
+  formula rests on what a goal holds, not on which of its parts are one
+  object: equal subterms of the goal, its hypotheses, and each called
+  definition or `:requires` term are interned bottom-up into one
+  canonical DAG (`state/intern-terms!`), so a goal read back from a
+  bundle gives the same DAG and `if` branches repeating their test are
+  told in O(1) by identity on interned terms (or structural comparison
+  otherwise). An `if` node referenced from more than one place in that
+  DAG is run once on a path of its own (`evaluate/run-once`, keyed by
+  its canonical id, captured environment, own-entry marks, `*same*` and
+  generation), noting its throws and walks at each use and falling back
+  to the caller's path if it gives up off-path, as `ev-fn` does; so
+  shared DAGs such as composed behaviour laws over many interleavings
+  do not unroll exponentially. A part may spend more decisions than the whole (100000, not 20000). A
   counter-model of the whole skips the parts only when the formula has no
   quantified facts, which an incomplete instantiation could make spurious.
   `subvec` of a vector is its elements from i up to j, a vector, and

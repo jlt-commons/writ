@@ -2,10 +2,13 @@
   "Symbolic evaluation agrees with running the code: for concrete inputs,
   the formula for (= (f x) out) holds exactly when f returns out."
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.edn :as edn]
             [clojure.java.io]
             [writ.book]
             [writ.prove :as prover]
             [writ.prove.symbolic :as sym]
+            [writ.prove.symbolic.state :as sym-state]
+            [writ.prove.term :as term]
             [writ.spec :as spec]
             [writ.work :as work]
             [jolt.fs :as fs]
@@ -439,3 +442,89 @@
                                :numeric-loop-warning true}]})]
     (is (str/includes? text "successive integer keys"))
     (is (str/includes? text "a warning, not a verdict"))))
+
+;; --- a term that shares its parts, and one written out --------------------------------
+
+(defn- read-back
+  "Term t as a proof bundle gives it back: equal, its shared parts apart."
+  [t]
+  (edn/read-string (pr-str t)))
+
+(defn- nested-ands
+  "An and of an and of ... n deep, over variable m, each test shared with
+  the branch it is the value of, as a reading of the code makes them."
+  [n leaf]
+  (nth (iterate (fn [t] [:if t [:call 'empty? 'm] t]) leaf) n))
+
+(deftest a-goal-read-back-from-a-bundle-has-the-same-formula
+  (let [c (nested-ands 2 [:call 'sequential? 'm])
+        goal [:call '= [:if c [:lit 1] [:lit 2]] [:if c [:lit 1] [:lit 2]]]
+        opts {:types '{m Any} :defs {} :tenv {}}
+        formula #(:formula (#'sym/formula opts [] %))]
+    (is (= goal (read-back goal)))
+    (is (some? (formula goal)))
+    (is (= (formula goal) (formula (read-back goal))))
+    (let [[certificate] (sym/prove opts [] goal)]
+      (is (some? certificate))
+      (is (sym/verify opts [] (read-back goal) certificate)))))
+
+(deftest only-equal-terms-are-the-same-term
+  (let [same? sym-state/same-term?
+        c (nested-ands 3 [:call 'sequential? 'm])]
+    (is (same? 'm 'm))
+    (is (same? c (read-back c)))
+    (is (same? [:lit ##NaN] (read-back [:lit ##NaN])))
+    (testing "one leaf apart, at any depth"
+      (is (not (same? 'm 'k)))
+      (is (not (same? c (nested-ands 3 [:call 'sequential? 'k]))))
+      (is (not (same? c (nested-ands 2 [:call 'sequential? 'm])))))
+    (testing "numbers that are = or print alike, but are not one value"
+      (is (not (same? [:lit 0.0] [:lit -0.0])))
+      (is (not (same? [:lit 1] [:lit 1.0])))
+      (is (not (same? [:lit 1] [:lit "1"]))))
+    (testing "two large terms made apart, equal or not, are compared in no time"
+      (let [leaf [:call 'sequential? 'm]
+            t0 (System/currentTimeMillis)]
+        (is (same? (nested-ands 200 leaf) (nested-ands 200 leaf)))
+        (is (not (same? (nested-ands 200 leaf) (nested-ands 200 [:call 'sequential? 'k]))))
+        (is (< (- (System/currentTimeMillis) t0) 5000))))))
+
+(deftest shared-dag-of-ifs-does-not-unroll-exponentially
+  (let [leaf [:if [:call '< 'x [:lit 1]] [:lit false] [:lit true]]
+        ;; each level references the previous level twice (2^40 unrolled paths)
+        dag (nth (iterate (fn [t] [:if t [:if t [:lit true] [:lit false]] [:lit false]]) leaf) 40)
+        goal [:if [:call '< 'x [:lit 1]] [:lit true] dag]
+        opts {:types '{x Int} :defs {} :tenv {}}
+        t0 (System/currentTimeMillis)]
+    (is (= #{'x} (term/vars dag)))
+    (let [f (#'sym/formula opts [] goal)]
+      (is (some? f))
+      (is (< (count (:decls f)) 200))
+      (let [[cert] (sym/prove opts [] goal)]
+        (is (some? cert))
+        (is (sym/verify opts [] goal cert))))
+    (is (< (- (System/currentTimeMillis) t0) 5000))))
+
+(deftest shared-if-keeps-totality-throws-and-path-fallback
+  (testing "a shared if that throws only on an unreachable branch stays total, and a reachable throw is caught"
+    (let [v [:sq [:econs [:lit 10] [:econs [:lit 20] [:enil]]] :vector]
+          d [:if [:call '= 'x [:lit 0]] [:call 'nth v 'x] [:call 'nth v 'x]]
+          in-bounds [:if [:call '<= [:lit 0] 'x] [:call '< 'x [:lit 2]] [:lit false]]
+          safe [:if in-bounds [:call '= d d] [:lit true]]
+          unsafe [:if [:call '<= [:lit 0] 'x] [:call '= d d] [:lit true]]
+          opts {:types '{x Int} :defs {} :tenv {} :total true}
+          [cert] (sym/prove opts [] safe)]
+      (is (some? cert))
+      (is (sym/verify opts [] (read-back safe) cert))
+      (is (nil? (sym/prove opts [] unsafe)))))
+  (testing "a shared if that gives up off-path falls back to the caller's path and replays identically"
+    (let [e [:if [:call '= 'x [:lit 0]] [:call 'quot [:lit 10] 'x] [:lit 1]]
+          goal [:if [:call '= 'x [:lit 1]] [:call '= e e] [:lit true]]
+          opts {:types '{x Int} :defs {} :tenv {}}
+          f (#'sym/formula opts [] goal)]
+      (is (some? f))
+      (is (seq (:no-off-path @(:st f))))
+      (is (= (:formula f) (:formula (#'sym/formula opts [] (read-back goal)))))
+      (let [[cert] (sym/prove opts [] goal)]
+        (is (some? cert))
+        (is (sym/verify opts [] (read-back goal) cert))))))

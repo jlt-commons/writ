@@ -157,12 +157,24 @@
   (cond
     (symbol? t) #{t}
     (not (vector? t)) #{}
-    (= :fn (head t)) (let [[_ ps body] t] (apply disj (vars body) ps))
-    (= :lin (head t)) (into #{} (mapcat (fn [[a _]] (vars a))) (nth t 2))
-    (contains? #{:lit :cfn :dfn} (head t)) #{}
-    ;; a call's head is the name of a fn, not a variable
-    (contains? #{:call :app} (head t)) (into #{} (mapcat vars) (drop 2 t))
-    :else (into #{} (mapcat vars) (rest t))))
+    :else
+    (let [seen (java.util.IdentityHashMap.)]
+      (letfn [(go [x]
+                (cond
+                  (symbol? x) #{x}
+                  (not (vector? x)) #{}
+                  (.containsKey seen x) (.get seen x)
+                  :else
+                  (let [r (case (first x)
+                            :fn (apply disj (go (nth x 2)) (nth x 1))
+                            :lin (into #{} (mapcat (fn [[a _]] (go a))) (nth x 2))
+                            (:lit :cfn :dfn) #{}
+                            ;; a call's head is the name of a fn, not a variable
+                            (:call :app) (into #{} (mapcat go) (drop 2 x))
+                            (into #{} (mapcat go) (rest x)))]
+                    (.put seen x r)
+                    r)))]
+        (go t)))))
 
 (defn subst
   "Replace variables by terms: m is sym -> term.  A fn's own parameters
