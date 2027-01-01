@@ -319,7 +319,13 @@
                    ;; a generalised goal's variable stands for a call at each
                    ;; place it is, each an object of its own (value/ident)
                    :no-ident (boolean generalized?))
-          occurs (reduce into (t/vars g) (map t/vars hyps))
+          ;; each part of an and on its own, so that one walk's assumption
+          ;; is not made of the parts that need none; intern equal subterms
+          ;; once so a goal read back from a bundle gives the same DAG
+          interned (evaluate/intern-terms! st (cons g (mapcat and-parts hyps)))
+          g (first interned)
+          hp (subvec interned 1)
+          occurs (reduce into (t/vars g) (map t/vars hp))
           env (into {} (for [v (sort-by str (keys types)) :when (contains? occurs v)]
                          [v (var-value st facts (get types v) tenv v)]))
           ;; each variable's value is known to be of its type: a call taken
@@ -346,9 +352,7 @@
                               (catch clojure.lang.ExceptionInfo e
                                 (swap! st assoc :walks nil)
                                 (if (::outside (ex-data e)) nil (throw e))))
-                        ;; each part of an and on its own, so that one walk's
-                        ;; assumption is not made of the parts that need none
-                        (mapcat and-parts hyps)))
+                        hp))
           ;; what the goal may assume when it prunes a branch
           _ (swap! st assoc :assumed (into (vec @facts) hs) :has-hyps (boolean (seq hs)))
           ;; only what the goal throws on counts: a hypothesis that throws
@@ -414,6 +418,7 @@
     (let [st (state)
           facts (atom [])
           _ (swap! st assoc :defs-of defs :tenv tenv)
+          [g] (evaluate/intern-terms! st [g])
           vals (into {} (for [v (sort-by str (keys types))]
                           [v (var-value st facts (get types v) tenv v)]))
           goal (truth (ev st vals g))
@@ -433,6 +438,7 @@
     (let [st (state)
           facts (atom [])
           _ (swap! st assoc :defs-of defs :tenv tenv)
+          [g] (evaluate/intern-terms! st [g])
           vals (into {} (for [v (sort-by str (keys types))]
                           [v (var-value st facts (get types v) tenv v)]))
           _ (ev st vals g)
@@ -659,12 +665,12 @@
   "Is term h an (and a b), as it is read: (if a b false), or (if a b a)
   where and's local was put back in place?"
   [h]
-  (and (= :if (head h)) (or (= [:lit false] (nth h 3)) (= (nth h 1) (nth h 3)))))
+  (and (= :if (head h)) (or (= [:lit false] (nth h 3)) (evaluate/same-term? (nth h 1) (nth h 3)))))
 
 (defn- or-form?
   "Is term g an (or a b), as it is read: (if a a b)?"
   [g]
-  (and (= :if (head g)) (= (nth g 1) (nth g 2))))
+  (and (= :if (head g)) (evaluate/same-term? (nth g 1) (nth g 2))))
 
 (defn- or-parts
   "The parts of goal g, an or of them: each one truthy makes g truthy (the or's value is

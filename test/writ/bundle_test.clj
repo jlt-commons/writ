@@ -65,10 +65,16 @@
 (deftest a-proof-whose-terms-share-parts-replays-once-read-back
   ;; capture's (and (sequential? m) ...) names its test twice: one object as
   ;; the code is read, two equal ones in the file
-  (let [value (checked-bundle 'writ.spec-demo.walk-spec)
-        result (bundle/verify value)]
-    (is (:ok result) (pr-str (dissoc result :detail)))
-    (is (contains? (set (map :law (:laws result))) 'a-pair-binds-its-second))))
+  (testing "walk-spec"
+    (let [value (checked-bundle 'writ.spec-demo.walk-spec)
+          result (bundle/verify value)]
+      (is (:ok result) (pr-str (dissoc result :detail)))
+      (is (contains? (set (map :law (:laws result))) 'a-pair-binds-its-second))))
+  (testing "fan-out-spec's 34650-order composed DAG replays once read back"
+    (let [value (checked-bundle 'writ.spec-demo.fan-out-spec)
+          result (bundle/verify value)]
+      (is (:ok result) (pr-str (dissoc result :detail)))
+      (is (contains? (set (map :law (:laws result))) 'fan-out#never)))))
 
 (deftest a-tampered-law-trace-is-rejected-even-with-a-new-id
   (let [value (exported)

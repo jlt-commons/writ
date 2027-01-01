@@ -8,6 +8,7 @@
             [writ.prove :as prover]
             [writ.prove.symbolic :as sym]
             [writ.prove.symbolic.evaluate :as evaluate]
+            [writ.prove.term :as term]
             [writ.spec :as spec]
             [writ.work :as work]
             [jolt.fs :as fs]
@@ -487,3 +488,43 @@
         (is (same? (nested-ands 200 leaf) (nested-ands 200 leaf)))
         (is (not (same? (nested-ands 200 leaf) (nested-ands 200 [:call 'sequential? 'k]))))
         (is (< (- (System/currentTimeMillis) t0) 5000))))))
+
+(deftest shared-dag-of-ifs-does-not-unroll-exponentially
+  (let [leaf [:if [:call '< 'x [:lit 1]] [:lit false] [:lit true]]
+        ;; each level references the previous level twice (2^40 unrolled paths)
+        dag (nth (iterate (fn [t] [:if t [:if t [:lit true] [:lit false]] [:lit false]]) leaf) 40)
+        goal [:if [:call '< 'x [:lit 1]] [:lit true] dag]
+        opts {:types '{x Int} :defs {} :tenv {}}
+        t0 (System/currentTimeMillis)]
+    (is (= #{'x} (term/vars dag)))
+    (let [f (#'sym/formula opts [] goal)]
+      (is (some? f))
+      (is (< (count (:decls f)) 200))
+      (let [[cert] (sym/prove opts [] goal)]
+        (is (some? cert))
+        (is (sym/verify opts [] goal cert))))
+    (is (< (- (System/currentTimeMillis) t0) 5000))))
+
+(deftest shared-if-keeps-totality-throws-and-path-fallback
+  (testing "a shared if that throws only on an unreachable branch stays total, and a reachable throw is caught"
+    (let [v [:sq [:econs [:lit 10] [:econs [:lit 20] [:enil]]] :vector]
+          d [:if [:call '= 'x [:lit 0]] [:call 'nth v 'x] [:call 'nth v 'x]]
+          in-bounds [:if [:call '<= [:lit 0] 'x] [:call '< 'x [:lit 2]] [:lit false]]
+          safe [:if in-bounds [:call '= d d] [:lit true]]
+          unsafe [:if [:call '<= [:lit 0] 'x] [:call '= d d] [:lit true]]
+          opts {:types '{x Int} :defs {} :tenv {} :total true}
+          [cert] (sym/prove opts [] safe)]
+      (is (some? cert))
+      (is (sym/verify opts [] (read-back safe) cert))
+      (is (nil? (sym/prove opts [] unsafe)))))
+  (testing "a shared if that gives up off-path falls back to the caller's path and replays identically"
+    (let [e [:if [:call '= 'x [:lit 0]] [:call 'quot [:lit 10] 'x] [:lit 1]]
+          goal [:if [:call '= 'x [:lit 1]] [:call '= e e] [:lit true]]
+          opts {:types '{x Int} :defs {} :tenv {}}
+          f (#'sym/formula opts [] goal)]
+      (is (some? f))
+      (is (seq (:no-off-path @(:st f))))
+      (is (= (:formula f) (:formula (#'sym/formula opts [] (read-back goal)))))
+      (let [[cert] (sym/prove opts [] goal)]
+        (is (some? cert))
+        (is (sym/verify opts [] (read-back goal) cert))))))
