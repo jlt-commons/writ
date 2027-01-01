@@ -57,6 +57,19 @@
     (is (every? #(= :replayed (:status %)) (:laws result)))
     (is (pos? (:contracts result)))))
 
+(defn- checked-bundle [spec-ns]
+  (let [path (str ".target/bundle-" spec-ns "-" (System/nanoTime) ".edn")]
+    (spec/check spec-ns {:seed 42 :cache false :parallel false :bundle path})
+    (edn/read-string (slurp path))))
+
+(deftest a-proof-whose-terms-share-parts-replays-once-read-back
+  ;; capture's (and (sequential? m) ...) names its test twice: one object as
+  ;; the code is read, two equal ones in the file
+  (let [value (checked-bundle 'writ.spec-demo.walk-spec)
+        result (bundle/verify value)]
+    (is (:ok result) (pr-str (dissoc result :detail)))
+    (is (contains? (set (map :law (:laws result))) 'a-pair-binds-its-second))))
+
 (deftest a-tampered-law-trace-is-rejected-even-with-a-new-id
   (let [value (exported)
         tampered (reidentify
@@ -109,11 +122,6 @@
     (is (= '[the-right-password-pays-the-total a-wrong-password-pays-nothing
              checkout:total checkout:keeps-requires]
            (mapv :law (:laws result))))))
-
-(defn- checked-bundle [spec-ns]
-  (let [path (str ".target/bundle-" spec-ns "-" (System/nanoTime) ".edn")]
-    (spec/check spec-ns {:seed 42 :cache false :parallel false :bundle path})
-    (edn/read-string (slurp path))))
 
 (deftest alias-laws-are-checked-references
   ;; loop-lemma-spec's steps:loop-decreases:1 is proved as a lemma that

@@ -894,8 +894,11 @@ The manifest covers these parts of an end-to-end code claim:
   its body with the arguments put in place of its parameters (a
   capture-avoiding substitution of terms without effects). The
   certificate names the parts and `verify` rebuilds each part from the
-  goal the same way, so the checker replays each part's formula. A part
-  may spend more decisions than the whole (100000, not 20000). A
+  goal the same way, so the checker replays each part's formula. The
+  formula rests on what a goal holds, not on which of its parts are one
+  object: an `if` whose branch repeats its test, as `and` and `or` are
+  read, is told by comparing the two terms, since a goal read back from a
+  bundle has them written out apart. A part may spend more decisions than the whole (100000, not 20000). A
   counter-model of the whole skips the parts only when the formula has no
   quantified facts, which an incomplete instantiation could make spurious.
   `subvec` of a vector is its elements from i up to j, a vector, and

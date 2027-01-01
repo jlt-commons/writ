@@ -2,10 +2,12 @@
   "Symbolic evaluation agrees with running the code: for concrete inputs,
   the formula for (= (f x) out) holds exactly when f returns out."
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.edn :as edn]
             [clojure.java.io]
             [writ.book]
             [writ.prove :as prover]
             [writ.prove.symbolic :as sym]
+            [writ.prove.symbolic.evaluate :as evaluate]
             [writ.spec :as spec]
             [writ.work :as work]
             [jolt.fs :as fs]
@@ -439,3 +441,49 @@
                                :numeric-loop-warning true}]})]
     (is (str/includes? text "successive integer keys"))
     (is (str/includes? text "a warning, not a verdict"))))
+
+;; --- a term that shares its parts, and one written out --------------------------------
+
+(defn- read-back
+  "Term t as a proof bundle gives it back: equal, its shared parts apart."
+  [t]
+  (edn/read-string (pr-str t)))
+
+(defn- nested-ands
+  "An and of an and of ... n deep, over variable m, each test shared with
+  the branch it is the value of, as a reading of the code makes them."
+  [n leaf]
+  (nth (iterate (fn [t] [:if t [:call 'empty? 'm] t]) leaf) n))
+
+(deftest a-goal-read-back-from-a-bundle-has-the-same-formula
+  (let [c (nested-ands 2 [:call 'sequential? 'm])
+        goal [:call '= [:if c [:lit 1] [:lit 2]] [:if c [:lit 1] [:lit 2]]]
+        opts {:types '{m Any} :defs {} :tenv {}}
+        formula #(:formula (#'sym/formula opts [] %))]
+    (is (= goal (read-back goal)))
+    (is (some? (formula goal)))
+    (is (= (formula goal) (formula (read-back goal))))
+    (let [[certificate] (sym/prove opts [] goal)]
+      (is (some? certificate))
+      (is (sym/verify opts [] (read-back goal) certificate)))))
+
+(deftest only-equal-terms-are-the-same-term
+  (let [same? #'evaluate/same-term?
+        c (nested-ands 3 [:call 'sequential? 'm])]
+    (is (same? 'm 'm))
+    (is (same? c (read-back c)))
+    (is (same? [:lit ##NaN] (read-back [:lit ##NaN])))
+    (testing "one leaf apart, at any depth"
+      (is (not (same? 'm 'k)))
+      (is (not (same? c (nested-ands 3 [:call 'sequential? 'k]))))
+      (is (not (same? c (nested-ands 2 [:call 'sequential? 'm])))))
+    (testing "numbers that are = or print alike, but are not one value"
+      (is (not (same? [:lit 0.0] [:lit -0.0])))
+      (is (not (same? [:lit 1] [:lit 1.0])))
+      (is (not (same? [:lit 1] [:lit "1"]))))
+    (testing "two large terms made apart, equal or not, are compared in no time"
+      (let [leaf [:call 'sequential? 'm]
+            t0 (System/currentTimeMillis)]
+        (is (same? (nested-ands 200 leaf) (nested-ands 200 leaf)))
+        (is (not (same? (nested-ands 200 leaf) (nested-ands 200 [:call 'sequential? 'k]))))
+        (is (< (- (System/currentTimeMillis) t0) 5000))))))

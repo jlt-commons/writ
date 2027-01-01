@@ -991,10 +991,29 @@
                      (finally (swap! st #(-> % (update :depth dec) (update :calls pop)))))))))
 
 (defn- same-term?
-  "O(1) check that two terms are the same local symbol or identical AST object,
-  avoiding exponential structural equality on shared DAG terms."
+  "Are a and b one term?  By what they hold, not by being one object: a goal
+  read back from a proof bundle has each shared part written out apart, and
+  must give the formula its certificate was made for.  Each pair of parts
+  found equal is kept, so two terms that share parts are compared once a
+  pair, not once a path."
   [a b]
-  (or (identical? a b) (and (symbol? a) (= a b))))
+  (let [found (delay (java.util.IdentityHashMap.))
+        partners (fn [a] (or (.get @found a)
+                             (let [m (java.util.IdentityHashMap.)] (.put @found a m) m)))]
+    (letfn [(same? [a b]
+              (cond
+                (identical? a b) true
+                (and (vector? a) (vector? b)) (and (= (count a) (count b)) (same-parts? a b))
+                (or (vector? a) (vector? b)) false
+                ;; 0.0 and -0.0 are =, and NaN is not = to itself
+                (and (float? a) (float? b)) (= (str a) (str b))
+                :else (= a b)))
+            (same-parts? [a b]
+              (or (.containsKey (partners a) b)
+                  (when (every? #(same? (nth a %) (nth b %)) (range (count a)))
+                    (.put (partners a) b true)
+                    true)))]
+      (boolean (same? a b)))))
 
 (defn- ev-if
   "The value of (if test then else) under env."
