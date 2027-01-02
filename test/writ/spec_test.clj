@@ -72,7 +72,7 @@
   (let [tenv {'Tree {:arity 0 :params [] :ctors {'Leaf {:fields []}
                                                  'Node {:fields ['Tree 'Nat 'Tree]}}}
               'Box {:arity 1 :params ['a] :ctors {'Wrap {:fields ['a]}}}}]
-    (doseq [t '[Nat Int Bool Char String Keyword Symbol Double Unit Any
+    (doseq [t '[Nat Int Bool Char String Keyword Symbol Float Double Float! Double! Unit Any
                 (List Nat) (Vec Int) (Set Keyword) (Map Keyword Nat)
                 (Tuple Nat String) Tree (Box (List Bool))]]
       (testing (pr-str t)
@@ -336,7 +336,17 @@
   (testing "a parameter given two different types is rejected"
     (is (re-find #"`p`: field 2 of MkPair expects a, which field 1 made Nat, but is given String"
                  (tagged-err '[(data Pair [a] (MkPair a a))
-                               (defn p [] [:MkPair 1 "x"])])))))
+                               (defn p [] [:MkPair 1 "x"])]))))
+  (testing "a wider later field widens the parameter binding in either field order"
+    (doseq [expr ['[:MkPair 1.0 ##Inf] '[:MkPair ##Inf 1.0]]]
+      (is (nil? (tagged-err ['(data Pair [a] (MkPair a a))
+                             (list 'defn (with-meta 'p {:tag '(Pair Double!)}) [] expr)]))
+          (pr-str expr))
+      (is (re-find #"has type \(Pair Double!\)"
+                   (or (tagged-err ['(data Pair [a] (MkPair a a))
+                                    (list 'defn (with-meta 'p {:tag '(Pair Double)}) [] expr)])
+                       ""))
+          (pr-str expr)))))
 
 ;; --- the spec must say what the code means --------------------------------
 
@@ -1040,3 +1050,224 @@
             (spec/check n)))
       (finally
         (swap! spec/registry assoc n original)))))
+
+(deftest static-check-preserves-bang-float-distinction
+  (let [check (fn [src anns]
+                (#'writ.spec.static/static-check
+                  {:target 'writ.test.bang-floats
+                   :writ.spec/source src
+                   :data []
+                   :anns anns}))]
+    (testing "returning nonfinite literals or forwarding Float!/Double! to finite Float/Double fails"
+      (doseq [[src anns]
+              [["(ns writ.test.bang-floats) (defn f [] ##Inf)" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] ##-Inf)" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] ##NaN)" {'f {:params [] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Double!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Float!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Double!] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Float!] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Double!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Any!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ 1.0 x))" {'f {:params '[Any!] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Any] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Any] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Double!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Any!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Any] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Any] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Or Any Double)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[(Or Any Double)] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[Any] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[Any] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (/ x 2) 1.0))" {'f {:params '[Any] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (/ x 2) 1.0))" {'f {:params '[Any] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (min x 1) 1.0))" {'f {:params '[Any] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (min x 1) 1.0))" {'f {:params '[Any] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (+ (if c x \"s\") 1.0))" {'f {:params '[Bool Any] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (+ (if c x \"s\") 1.0))" {'f {:params '[Bool Any] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Opt Any)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Opt Any)] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[(Opt Any)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[(Opt Any)] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[(Opt Any)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[(Opt Any)] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (+ (if c x \"s\") 1.0))" {'f {:params '[Bool (Opt Any)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c x ##NaN))" {'f {:params '[Bool Any] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c x ##NaN))" {'f {:params '[Bool Any] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c ##NaN x))" {'f {:params '[Bool Any] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c ##NaN x))" {'f {:params '[Bool Any] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c x ##NaN))" {'f {:params '[Bool (Opt Any)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c x ##NaN))" {'f {:params '[Bool (Opt Any)] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c ##NaN x))" {'f {:params '[Bool (Opt Any)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c ##NaN x))" {'f {:params '[Bool (Opt Any)] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Or Int Double!)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c] (if c 1.0 ##Inf))" {'f {:params '[Bool] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (min 1 2.0))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (min 1 2.0))" {'f {:params [] :ret 'Bool}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min x 2.0))" {'f {:params '[(Or 1 2)] :ret 'Bool}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min x 2.0))" {'f {:params '[(Or 1 2)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (min (if c 1 x) 2.0))" {'f {:params '[Bool Double!] :ret 'Bool}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (min (if c 1 x) 2.0))" {'f {:params '[Bool Double!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1))" {'f {:params '[(Or 1 2)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* 1.0e308 1.0e308))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 0.0))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* (+ 1.0e308 0.0) 2.0))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* (+ 1.0e308 0.0) 2.0))" {'f {:params [] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 (- 1.0 1.0)))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 (- 1.0 1.0)))" {'f {:params [] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 (- 1 1)))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* (max 1.0e308 0.0) 2.0))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* (max 1.0e308 0.0) 2.0))" {'f {:params [] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 (+ 1.0e308 1.0e308)))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [+] (* (clojure.core/+ 1.0e308 0.0) 2.0))" {'f {:params '[(-> Double Double Double)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c d] (+ (if c (if d 1 ##Inf) \"s\") 1.0))" {'f {:params '[Bool Bool] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c d] (+ (if c (if d 1 ##Inf) \"s\") 1.0))" {'f {:params '[Bool Bool] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [c d] (+ (if c (if d 1 ##NaN) \"s\") 1.0))" {'f {:params '[Bool Bool] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c d] (+ (if c (if d 1 ##NaN) \"s\") 1.0))" {'f {:params '[Bool Bool] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 2))" {'f {:params '[(Or Int Double!)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 2))" {'f {:params '[(Or Int Double!)] :ret 'Float}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 2))" {'f {:params '[(Or Int Double!)] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (/ x 2) 1.0))" {'f {:params '[(Or Int Double!)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min x 1.0))" {'f {:params '[Any!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min x 1.0))" {'f {:params '[Any!] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min 1.0 x))" {'f {:params '[Any!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min 1.0 x))" {'f {:params '[Any!] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (max x 1.0))" {'f {:params '[Any!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (max x 1.0))" {'f {:params '[Any!] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (max 1.0 x))" {'f {:params '[Any!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (max 1.0 x))" {'f {:params '[Any!] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min x 1.0))" {'f {:params '[Double!] :ret 'Double}}]]]
+        (let [r (check src anns)]
+          (is (not (:ok r)) (pr-str [src anns r])))))
+    (testing "widening finite Float/Double to Float!/Double! and returning nonfinite literals as Float!/Double! succeeds"
+      (doseq [[src anns]
+              [["(ns writ.test.bang-floats) (defn f [] ##Inf)" {'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [] ##NaN)" {'f {:params [] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Double] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Float] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Double] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Float] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Double!] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Float!] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Any!] :ret 'Any}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Any!] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Any] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Any] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Any] :ret 'Any}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Any] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Double] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Double!] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Any!] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Any] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Any] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Any] :ret 'Any}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[Any] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[Any] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[Any] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (/ x 2) 1.0))" {'f {:params '[Any] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (/ x 2) 1.0))" {'f {:params '[Any] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (min x 1) 1.0))" {'f {:params '[Any] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (min x 1) 1.0))" {'f {:params '[Any] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (+ (if c x \"s\") 1.0))" {'f {:params '[Bool Any] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (+ (if c x \"s\") 1.0))" {'f {:params '[Bool Any] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Opt Any)] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Opt Any)] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[(Opt Any)] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[(Opt Any)] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[(Opt Any)] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[(Opt Any)] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (+ (if c x \"s\") 1.0))" {'f {:params '[Bool (Opt Any)] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c x ##NaN))" {'f {:params '[Bool Any] :ret 'Any}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c x ##NaN))" {'f {:params '[Bool Any] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c ##NaN x))" {'f {:params '[Bool Any] :ret 'Any}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c ##NaN x))" {'f {:params '[Bool Any] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c x ##NaN))" {'f {:params '[Bool (Opt Any)] :ret 'Any}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c x ##NaN))" {'f {:params '[Bool (Opt Any)] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c ##NaN x))" {'f {:params '[Bool (Opt Any)] :ret 'Any}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (if c ##NaN x))" {'f {:params '[Bool (Opt Any)] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (+ x 1) 1.0))" {'f {:params '[(Or Nat (Opt Any))] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1))" {'f {:params '[(Or 1 2)] :ret 'Nat}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1))" {'f {:params '[(Or -1 2)] :ret 'Int}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* 1.0e308 1.0e308))" {'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 0.0))" {'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* (+ 1.0e308 0.0) 2.0))" {'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* (+ 1.0e308 0.0) 2.0))" {'f {:params [] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 (- 1.0 1.0)))" {'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 (- 1.0 1.0)))" {'f {:params [] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 (- 1 1)))" {'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* (max 1.0e308 0.0) 2.0))" {'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* (max 1.0e308 0.0) 2.0))" {'f {:params [] :ret 'Float!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 (+ 1.0e308 1.0e308)))" {'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [+] (* (+ 1.0e308 0.0) 2.0))" {'f {:params '[(-> Double Double Double)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (let [+ (fn [a b] 0.0)] (* (+ 1.0e308 0.0) 2.0)))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn + [a b] 0.0) (defn f [] (* (+ 1.0e308 0.0) 2.0))"
+                {'+ {:params '[Double Double] :ret 'Double} 'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [+] (* (clojure.core/+ 1.0e308 0.0) 2.0))" {'f {:params '[(-> Double Double Double)] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [c d] (+ (if c (if d 1 ##Inf) \"s\") 1.0))" {'f {:params '[Bool Bool] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [c d] (+ (if c (if d 1 ##NaN) \"s\") 1.0))" {'f {:params '[Bool Bool] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 2))" {'f {:params '[(Or Int Double!)] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ (/ x 2) 1.0))" {'f {:params '[(Or Int Double!)] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (/ x 2))" {'f {:params '[(Or Int Double)] :ret 'Any}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min x 1.0))" {'f {:params '[Any!] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min 1.0 x))" {'f {:params '[Any!] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (max x 1.0))" {'f {:params '[Any!] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (max 1.0 x))" {'f {:params '[Any!] :ret 'Any!}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min x 1.0))" {'f {:params '[Double!] :ret 'Double!}}]]]
+        (let [r (check src anns)]
+          (is (:ok r) (pr-str [src anns r])))))))
+
+(deftest static-check-preserves-generic-any-bang-and-numeric-or-unions
+  (let [check (fn [src anns]
+                (#'writ.spec.static/static-check
+                  {:target 'writ.test.numeric-unions
+                   :writ.spec/source src
+                   :data []
+                   :anns anns}))]
+    (testing "erase preserves numeric (Or ...) unions and flattens nested Or members"
+      (is (= '(Or Double Float!) (writ.spec.static/erase '(Or Double Float!) {})))
+      (is (= '(Or Double Float! Nat) (writ.spec.static/erase '(Or (Or Double Float!) Nat) {})))
+      (is (= '(Or 1 Double! Float) (writ.spec.static/erase '(Or (Or 1 Double!) Float) {})))
+      (is (= 'Any! (writ.spec.static/erase '(Or Float! String) {})))
+      (is (= 'Any (writ.spec.static/erase '(Or Double String) {}))))
+    (testing "generic identity [T -> T] on Any! rejects float types and accepts Any!"
+      (let [id-src "(ns writ.test.numeric-unions) (defn id {:writ/forall [T]} [x] x) (defn f [x] (id x))"]
+        (doseq [ret '[Double Float Double! Float!]]
+          (let [r (check id-src {'id {:params '[T] :ret 'T} 'f {:params '[Any!] :ret ret}})]
+            (is (not (:ok r)) (pr-str [ret r]))))
+        (doseq [ret '[Any! Any]]
+          (let [r (check id-src {'id {:params '[T] :ret 'T} 'f {:params '[Any!] :ret ret}})]
+            (is (:ok r) (pr-str [ret r]))))))
+    (testing "(Or Double Float!) in actual and expected positions"
+      (doseq [[src anns]
+              [["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[(Or Double Float!)] :ret 'Double}}]
+               ["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[(Or Double Float!)] :ret 'Float}}]
+               ["(ns writ.test.numeric-unions) (defn f [] 1)" {'f {:params [] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[Nat] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[Any!] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn g [x] x) (defn f [] (g 1))"
+                {'g {:params '[(Or Double Float!)] :ret 'Double!} 'f {:params [] :ret 'Double!}}]]]
+        (let [r (check src anns)]
+          (is (not (:ok r)) (pr-str [src anns r]))))
+      (doseq [[src anns]
+              [["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[(Or Double Float!)] :ret 'Double!}}]
+               ["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[(Or Double Float!)] :ret 'Float!}}]
+               ["(ns writ.test.numeric-unions) (defn f [] 1.0)" {'f {:params [] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn f [] ##Inf)" {'f {:params [] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn g [x] x) (defn f [] (g 1.0))"
+                {'g {:params '[(Or Double Float!)] :ret 'Double!} 'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.numeric-unions) (defn g [x] x) (defn f [] (g ##Inf))"
+                {'g {:params '[(Or Double Float!)] :ret 'Double!} 'f {:params [] :ret 'Double!}}]]]
+        (let [r (check src anns)]
+          (is (:ok r) (pr-str [src anns r])))))))

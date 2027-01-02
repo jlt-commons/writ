@@ -1,8 +1,10 @@
 (ns writ.check-test
   (:require [clojure.test :refer [deftest is testing]]
+            [writ.book :as book]
             [writ.check :as ck]
             [writ.defn :as w]
-            [writ.spec.returns :as returns]))
+            [writ.spec.returns :as returns]
+            [writ.types]))
 
 (w/defn inc-annotated [x :- Nat] (inc x))
 
@@ -371,3 +373,412 @@
     (testing "exact non-opaque step calls still narrow normally"
       (let [ps (returns/step-returns 'writ.check-test 'route-exact defns opts)]
         (is (= #{:ok :err} (set (map :tag ps))))))))
+
+(defn- book-err [forms]
+  (try (book/check-book forms) nil
+       (catch Exception ex (.getMessage ex))))
+
+(deftest integers-do-not-widen-to-float-or-double
+  (testing "returning Nat or Int where Double/Float/Double!/Float! is declared is rejected statically"
+    (doseq [[ret body] [['Double '(1)]
+                        ['Float '(1)]
+                        ['Double! '(1)]
+                        ['Float! '(1)]
+                        ['Double '(-1)]
+                        ['Float '(-1)]
+                        ['Double! '(-1)]
+                        ['Float! '(-1)]]]
+      (let [m (check-msg 'bad-ret [] (list* ':- ret body))]
+        (is (some? m) (str ret " " body))
+        (is (re-find #"returns (Double!?|Float!?) but its body has type (Nat|Int)" m) m))))
+  (testing "Float and Double still widen to each other and mixed arithmetic returns Double"
+    (is (w/check 'ok-double '[x :- Float] '(:- Double x)))
+    (is (w/check 'ok-float '[x :- Double] '(:- Float x)))
+    (is (w/check 'ok-add '[n :- Int, x :- Double] '(:- Double (+ n x))))))
+
+(deftest mixed-min-max-preserves-numeric-union
+  (doseq [[body rejected-rets accepted-rets]
+          [['((min 1 2.0)) '[Double Float Double! Bool Nat Int] '[(Or Nat Double) (Or Double Nat) (Or Int Double) (Or Nat Double!)]]
+           ['((min 2.0 1)) '[Double Float Double! Bool Nat Int] '[(Or Nat Double) (Or Double Nat) (Or Int Double)]]
+           ['((max 1 2.0)) '[Double Float Double! Bool Nat Int] '[(Or Nat Double) (Or Int Double)]]
+           ['((max 2.0 1)) '[Double Float Double! Bool Nat Int] '[(Or Nat Double) (Or Int Double)]]
+           ['((max -1 2.0)) '[Double Float Double! Bool Nat Int (Or Nat Double)] '[(Or Int Double) (Or Double Int) (Or Int Float) (Or Int Double!)]]
+           ['((max 2.0 -1)) '[Double Float Double! Bool Nat Int (Or Nat Double)] '[(Or Int Double) (Or Double Int)]]
+           ['((min -1 2.0)) '[Double Float Double! Bool Nat Int (Or Nat Double)] '[(Or Int Double) (Or Double Int)]]
+           ['((min 2.0 -1)) '[Double Float Double! Bool Nat Int (Or Nat Double)] '[(Or Int Double) (Or Double Int)]]]]
+    (doseq [ret rejected-rets]
+      (let [m (check-msg 'bad-minmax [] (list* ':- ret body))]
+        (is (some? m) (str ret " " body))
+        (is (re-find #"has type \(Or (Nat|Int) Double\)" m) m)))
+    (doseq [ret accepted-rets]
+      (is (w/check 'ok-minmax [] (list* ':- ret body)) (str ret " " body)))))
+
+(deftest nonfinite-float-widening-is-one-way
+  (testing "nonfinite literals and Float!/Double! cannot widen to finite Float/Double"
+    (doseq [[params ret body]
+            [['[] 'Double '(##Inf)]
+             ['[] 'Double '(##-Inf)]
+             ['[] 'Double '(##NaN)]
+             ['[] 'Float '(##Inf)]
+             ['[] 'Float '(##NaN)]
+             ['[x :- Double!] 'Double '(x)]
+             ['[x :- Float!] 'Double '(x)]
+             ['[x :- Double!] 'Float '(x)]
+             ['[x :- Float!] 'Float '(x)]
+             ['[x :- Double!] 'Double '((+ x 1.0))]
+             ['[x :- Double!] 'Double '((min x 1.0))]
+             ['[c :- Bool] 'Double '((if c 1.0 ##Inf))]]]
+      (let [m (check-msg 'bad-bang params (list* ':- ret body))]
+        (is (some? m) (str params " -> " ret " " body))
+        (is (re-find #"returns (Double|Float) but its body has type (Double!|Float!)" m) m))))
+  (testing "finite Float/Double widen to Float!/Double! and nonfinite literals fit Float!/Double!"
+    (doseq [[params ret body]
+            [['[] 'Double! '(##Inf)]
+             ['[] 'Double! '(##-Inf)]
+             ['[] 'Double! '(##NaN)]
+             ['[] 'Float! '(##Inf)]
+             ['[] 'Float! '(##NaN)]
+             ['[x :- Double] 'Double! '(x)]
+             ['[x :- Float] 'Double! '(x)]
+             ['[x :- Double] 'Float! '(x)]
+             ['[x :- Float] 'Float! '(x)]
+             ['[x :- Double!] 'Float! '(x)]
+             ['[x :- Float!] 'Double! '(x)]
+             ['[x :- Double!] 'Double! '((+ x 1.0))]
+             ['[c :- Bool] 'Double! '((if c 1.0 ##Inf))]]]
+      (is (w/check 'ok-bang params (list* ':- ret body)) (str params " -> " ret " " body)))))
+
+(deftest numeric-unions-with-integer-literals-preserve-unions
+  (doseq [[params body expected-re rejected-rets accepted-rets]
+          [['[x :- (Or 1 Double!)] '((min x 2.0)) #"has type \(Or Nat Double!\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Nat Double!) (Or Double! Nat) (Or Int Double!) (Or Nat Float!)]]
+           ['[x :- (Or 1 Double!)] '((min 2.0 x)) #"has type \(Or Nat Double!\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Nat Double!) (Or Double! Nat) (Or Int Double!)]]
+           ['[x :- (Or 1 Double!)] '((max x 2.0)) #"has type \(Or Nat Double!\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Nat Double!) (Or Int Double!)]]
+           ['[x :- (Or 1 Double!)] '((max 2.0 x)) #"has type \(Or Nat Double!\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Nat Double!) (Or Int Double!)]]
+           ['[x :- (Or -1 Double)] '((min x 2.0)) #"has type \(Or Int Double\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Int Double) (Or Double Int) (Or Int Float) (Or Int Double!)]]
+           ['[x :- (Or -1 Double)] '((min 2.0 x)) #"has type \(Or Int Double\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Int Double) (Or Double Int)]]
+           ['[x :- (Or -1 Double)] '((max x 2.0)) #"has type \(Or Int Double\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Int Double) (Or Double Int)]]
+           ['[x :- (Or -1 Double)] '((max 2.0 x)) #"has type \(Or Int Double\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Int Double) (Or Double Int)]]
+           ['[c :- Bool, x :- (Or 1 Double!)] '((if c x 2.0)) #"has type \(Or Nat Double!\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Nat Double!) (Or Int Double!)]]]]
+    (doseq [ret rejected-rets]
+      (let [m (check-msg 'bad-lit-union params (list* ':- ret body))]
+        (is (some? m) (str params " -> " ret " " body))
+        (is (re-find expected-re m) m)))
+    (doseq [ret accepted-rets]
+      (is (w/check 'ok-lit-union params (list* ':- ret body)) (str params " -> " ret " " body)))))
+
+(deftest integer-and-mixed-unions-in-arithmetic
+  (doseq [[params body expected-re rejected-rets accepted-rets]
+          [['[x :- (Or Nat Int)] '((+ x 1)) #"has type Int"
+            '[Nat Double Float Bool] '[Int (Or Int Double)]]
+           ['[x :- (Or Nat Int)] '((- x 1)) #"has type Int"
+            '[Nat Double Float Bool] '[Int]]
+           ['[x :- (Or Nat Int)] '((inc x)) #"has type Int"
+            '[Nat Double Float Bool] '[Int]]
+           ['[x :- (Or Nat Int)] '((abs x)) #"has type Nat"
+            '[Double Float Bool] '[Nat Int]]
+           ['[x :- (Or 1 2)] '((+ x 1)) #"has type Nat"
+            '[Double Float Bool] '[Nat Int]]
+           ['[x :- (Or 1 2)] '((* x 2)) #"has type Nat"
+            '[Double Float Bool] '[Nat Int]]
+           ['[x :- (Or 1 2)] '((- x 1)) #"has type Int"
+            '[Nat Double Float Bool] '[Int]]
+           ['[x :- (Or -1 2)] '((+ x 1)) #"has type Int"
+            '[Nat Double Float Bool] '[Int]]
+           ['[x :- (Or -1 2)] '((abs x)) #"has type Nat"
+            '[Double Float Bool] '[Nat Int]]
+           ['[x :- (Or 1 Double!)] '((+ x 1)) #"has type \(Or Nat Double!\)"
+            '[Bool Double Float Double! Nat Int (Or Nat Double)]
+            '[(Or Nat Double!) (Or Int Double!)]]
+           ['[x :- (Or 1 Double)] '((+ x 1)) #"has type \(Or Nat Double\)"
+            '[Bool Double Float Double! Nat Int]
+            '[(Or Nat Double) (Or Int Double)]]]]
+    (doseq [ret rejected-rets]
+      (let [m (check-msg 'bad-int-union params (list* ':- ret body))]
+        (is (some? m) (str params " -> " ret " " body))
+        (is (re-find expected-re m) m)))
+    (doseq [ret accepted-rets]
+      (is (w/check 'ok-int-union params (list* ':- ret body)) (str params " -> " ret " " body)))))
+
+(deftest constant-float-overflow-infers-double-bang
+  (let [huge (reduce * 1N (repeat 400 10N))]
+    (doseq [body ['((* 1.0e308 1.0e308))
+                  '((+ 1.0e308 1.0e308))
+                  '((- -1.0e308 1.0e308))
+                  '((/ 1.0 0.0))
+                  '((/ 0.0 0.0))
+                  '((/ 0.0))
+                  '((/ 1/2 0.0))
+                  (list (list '/ huge 1.0))
+                  (list (list '/ huge 1.0 huge))
+                  '((+ (* 1.0e308 1.0e308) 1.0))
+                  '((* (+ 1.0e308 0.0) 2.0))
+                  '((/ 1.0 (- 1.0 1.0)))
+                  '((/ 1.0 (- 1 1)))
+                  '((* (max 1.0e308 0.0) 2.0))
+                  '((* (min -1.0e308 0.0) 2.0))
+                  '((* (abs -1.0e308) 2.0))
+                  '((/ 1.0 (+ 1.0e308 1.0e308)))
+                  '((/ 1 2 (- 1.0 1.0)))]]
+      (doseq [ret '[Double Float]]
+        (let [m (check-msg 'bad-const-ovf [] (list* ':- ret body))]
+          (is (some? m) (str ret " " body))
+          (is (re-find #"returns (Double|Float) but its body has type Double!" m) m)))
+      (doseq [ret '[Double! Float!]]
+        (is (w/check 'ok-const-ovf [] (list* ':- ret body)) (str ret " " body))))
+    (testing "variadic exact intermediate division before a float stays finite Double and div-by-zero does not throw"
+      (doseq [body [(list (list '/ huge huge 1.0))
+                    '((/ 1/2 1/2 1.0))
+                    '((/ 1 2 1.0))
+                    '((/ 1 0 1.0))
+                    '((/ 1 (- 1 1) 1.0))]]
+        (doseq [ret '[Double Float Double! Float!]]
+          (is (w/check 'ok-exact-div [] (list* ':- ret body)) (str ret " " body)))
+        (doseq [ret '[Int Nat Bool]]
+          (let [m (check-msg 'bad-exact-div [] (list* ':- ret body))]
+            (is (some? m) (str ret " " body))
+            (is (re-find #"has type Double" m) m)))))
+    (testing "shadowed core ops are not constant-folded as clojure.core"
+      (is (w/check 'ok-param-shadow-plus
+                   '[+ :- (-> Double Double Double)]
+                   '(:- Double (* (+ 1.0e308 0.0) 2.0))))
+      (is (w/check 'ok-let-shadow-plus
+                   '[]
+                   '(:- Double
+                        (let [+ (fn [a b] 0.0)]
+                          (* (+ 1.0e308 0.0) 2.0)))))
+      (is (nil? (book-err '[(writ.defn/defn + [a :- Double, b :- Double] :- Double 0.0)
+                            (writ.defn/defn f [] :- Double (* (+ 1.0e308 0.0) 2.0))])))
+      (let [m (check-msg 'bad-qualified-core-plus
+                         '[+ :- (-> Double Double Double)]
+                         '(:- Double (* (clojure.core/+ 1.0e308 0.0) 2.0)))]
+        (is (some? m))
+        (is (re-find #"returns Double but its body has type Double!" m) m))
+      (is (w/check 'ok-qualified-core-plus
+                   '[+ :- (-> Double Double Double)]
+                   '(:- Double! (* (clojure.core/+ 1.0e308 0.0) 2.0))))
+      (testing "const-num-val catches arity errors and exact div-by-zero cleanly"
+        (is (nil? (#'writ.types/const-num-val {} {} {:op :invoke :fn {:op :ref :name '-} :args []})))
+        (is (nil? (#'writ.types/const-num-val {} {} {:op :invoke :fn {:op :ref :name 'max} :args []})))
+        (is (nil? (#'writ.types/const-num-val {} {}
+                    {:op :invoke :fn {:op :ref :name '/}
+                     :args [{:op :lit :val 1}
+                            {:op :invoke :fn {:op :ref :name '-}
+                             :args [{:op :lit :val 1} {:op :lit :val 1}]}]})))))))
+
+(deftest division-tracks-float-and-nonfinite-types
+  (doseq [[params body expected-re rejected-rets accepted-rets]
+          [['[x :- Double] '((/ x 1.0)) #"has type Double"
+            '[Int Nat Bool] '[Double Float Double! Float!]]
+           ['[x :- Double] '((/ x 2)) #"has type Double"
+            '[Int Nat Bool] '[Double Float Double! Float!]]
+           ['[x :- Double] '((/ x)) #"has type Double"
+            '[Int Nat Bool] '[Double Float Double! Float!]]
+           ['[x :- Double!] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Double!] '((/ 1.0 x)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Double!] '((/ x 2)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Double!] '((/ x)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Float!] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Any!] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Any!] '((/ 1.0 x)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Any!] '((+ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Any!] '((+ (+ x 1) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Any] '((+ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((+ 1.0 x)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((/ 1.0 x)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Any Double)] '((+ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Any Double)] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((+ (+ x 1) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((+ (/ x 2) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((+ (min x 1) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[c :- Bool, x :- Any] '((+ (if c x "s") 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Opt Any)] '((+ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Opt Any)] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Opt Any)] '((+ (+ x 1) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[c :- Bool, x :- (Opt Any)] '((+ (if c x "s") 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Nat (Opt Any))] '((+ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Nat (Opt Any))] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Nat (Opt Any))] '((+ (+ x 1) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[c :- Bool, x :- (Or Nat (Opt Any))] '((+ (if c x "s") 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Int Double!)] '((/ x 2)) #"has type Any!"
+            '[Double Float Double! Int Nat Bool (Or Int Double!)] '[Any! Any]]
+           ['[x :- (Or Int Double!)] '((+ (/ x 2) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]]]
+    (doseq [ret rejected-rets]
+      (let [m (check-msg 'bad-div params (list* ':- ret body))]
+        (is (some? m) (str params " -> " ret " " body))
+        (is (re-find expected-re m) m)))
+    (doseq [ret accepted-rets]
+      (is (w/check 'ok-div params (list* ':- ret body)) (str params " -> " ret " " body))))
+  (testing "unannotated operands in float arithmetic/division stay Double"
+    (is (w/check 'ok-unann-add '[x] '(:- Double (+ x 1.0))))
+    (is (w/check 'ok-unann-div '[x] '(:- Double (/ x 1.0)))))
+  (testing "exact integer/ratio division without definite float operands stays data (no false Int/Double/Double! narrowing)"
+    (is (= writ.types/data (#'writ.types/div-ret '[(Or Int Double) Nat])))
+    (is (= writ.types/data (#'writ.types/div-ret '[Int Int])))
+    (is (= 'Any! (#'writ.types/div-ret '[(Or Int Double!) Nat])))
+    (is (w/check 'ok-int-div '[a :- Int, b :- Int] '(:- Any (/ a b))))
+    (is (w/check 'ok-union-div '[x :- (Or Int Double)] '(:- Any (/ x 2))))))
+
+(deftest nested-branches-preserve-any-bang
+  (doseq [[params body expected-re rejected-rets accepted-rets]
+          [['[c :- Bool, d :- Bool] '((+ (if c (if d 1 ##Inf) "s") 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[c :- Bool, d :- Bool] '((+ (if c (if d 1 ##NaN) "s") 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[c :- Bool, d :- Bool] '((if c (if d 1 ##Inf) "s")) #"has type Any!"
+            '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]
+           ['[c :- Bool, x :- Any] '((if c x ##NaN)) #"has type Any!"
+            '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]
+           ['[c :- Bool, x :- Any] '((if c ##NaN x)) #"has type Any!"
+            '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]
+           ['[c :- Bool, x :- (Opt Any)] '((if c x ##NaN)) #"has type Any!"
+            '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]
+           ['[c :- Bool, x :- (Opt Any)] '((if c ##NaN x)) #"has type Any!"
+            '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]]]
+    (doseq [ret rejected-rets]
+      (let [m (check-msg 'bad-nested-nan params (list* ':- ret body))]
+        (is (some? m) (str params " -> " ret " " body))
+        (is (re-find expected-re m) m)))
+    (doseq [ret accepted-rets]
+      (is (w/check 'ok-nested-nan params (list* ':- ret body)) (str params " -> " ret " " body)))))
+
+(deftest min-max-with-any-bang-stays-any-bang
+  (doseq [body ['((min x 1.0))
+                '((min 1.0 x))
+                '((max x 1.0))
+                '((max 1.0 x))]]
+    (doseq [ret '[Double Float Double! Float!]]
+      (let [m (check-msg 'bad-minmax-any-bang '[x :- Any!] (list* ':- ret body))]
+        (is (some? m) (str ret " " body))
+        (is (re-find #"has type Any!" m) m)))
+    (doseq [ret '[Any! Any]]
+      (is (w/check 'ok-minmax-any-bang '[x :- Any!] (list* ':- ret body)) (str ret " " body))))
+  (is (some? (check-msg 'bad-minmax-dbl-bang '[x :- Double!] '(:- Double (min x 1.0)))))
+  (is (w/check 'ok-minmax-dbl-bang '[x :- Double!] '(:- Double! (min x 1.0)))))
+
+(deftest generic-instantiation-preserves-any-bang
+  (let [id '(writ.defn/defn id {:writ/forall [T]} [x :- T] :- T x)
+        pick '(writ.defn/defn pick {:writ/forall [T]} [x :- T, y :- T] :- T x)]
+    (testing "[T -> T] applied to Any! binds T to Any! and rejects float return types"
+      (doseq [ret '[Double Float Double! Float!]]
+        (let [m (book-err [id (list 'writ.defn/defn 'f '[x :- Any!] ':- ret '(id x))])]
+          (is (some? m) (str ret))
+          (is (re-find #"has type Any!" m) m)))
+      (doseq [ret '[Any! Any]]
+        (is (nil? (book-err [id (list 'writ.defn/defn 'f '[x :- Any!] ':- ret '(id x))]))
+            (str ret))))
+    (testing "[T T -> T] unifies (Any!, Double) and (Double, Any!) to Any!"
+      (doseq [call ['(pick x y) '(pick y x)]]
+        (doseq [ret '[Double Float Double! Float!]]
+          (let [m (book-err [pick (list 'writ.defn/defn 'f '[x :- Any!, y :- Double] ':- ret call)])]
+            (is (some? m) (str ret " " call))
+            (is (re-find #"has type Any!" m) m)))
+        (doseq [ret '[Any! Any]]
+          (is (nil? (book-err [pick (list 'writ.defn/defn 'f '[x :- Any!, y :- Double] ':- ret call)]))
+              (str ret " " call)))))))
+
+(deftest numeric-float-unions-check-both-positions
+  (testing "(Or Double Float!) in actual position accepts Double!/Float! and rejects finite Double/Float"
+    (doseq [ret '[Double Float Nat Int]]
+      (let [m (check-msg 'bad-union-act '[x :- (Or Double Float!)] (list ':- ret 'x))]
+        (is (some? m) (str ret))
+        (is (re-find #"has type \(Or Double Float!\)" m) m)))
+    (doseq [ret '[Double! Float! (Or Double Float!) Any! Any]]
+      (is (w/check 'ok-union-act '[x :- (Or Double Float!)] (list ':- ret 'x)) (str ret))))
+  (testing "(Or Double Float!) in expected position rejects integers/Any! and accepts finite and nonfinite floats"
+    (doseq [[params body]
+            [['[] '(1)]
+             ['[] '(-1)]
+             ['[x :- Nat] '(x)]
+             ['[x :- Any!] '(x)]]]
+      (let [m (check-msg 'bad-union-exp params (list* ':- '(Or Double Float!) body))]
+        (is (some? m) (str params " " body))))
+    (doseq [[params body]
+            [['[] '(1.0)]
+             ['[] '(##Inf)]
+             ['[] '(##NaN)]
+             ['[x :- Float] '(x)]
+             ['[x :- Float!] '(x)]
+             ['[x :- Double!] '(x)]]]
+      (is (w/check 'ok-union-exp params (list* ':- '(Or Double Float!) body))
+          (str params " " body))))
+  (testing "calling a fn expecting (Or Double Float!) rejects 1 and accepts 1.0 and ##Inf"
+    (let [take-u '(writ.defn/defn take-u [x :- (Or Double Float!)] :- Double! x)]
+      (is (some? (book-err [take-u '(writ.defn/defn bad [] :- Double! (take-u 1))])))
+      (is (nil? (book-err [take-u '(writ.defn/defn ok-d [] :- Double! (take-u 1.0))])))
+      (is (nil? (book-err [take-u '(writ.defn/defn ok-inf [] :- Double! (take-u ##Inf))]))))))
+
+(deftest tagged-constructor-type-var-widening
+  (let [pair '(data Pair [a] (MkPair a a))
+        tagged-err (fn [forms]
+                     (binding [writ.types/*tagged* true]
+                       (book-err forms)))]
+    (testing "both [:MkPair 1.0 ##Inf] and [:MkPair ##Inf 1.0] pass (Pair Double!) and fail (Pair Double)"
+      (doseq [expr ['[:MkPair 1.0 ##Inf] '[:MkPair ##Inf 1.0]]]
+        (is (nil? (tagged-err [pair (list 'defn (with-meta 'ok {:tag '(Pair Double!)}) [] expr)]))
+            (pr-str expr))
+        (let [m (tagged-err [pair (list 'defn (with-meta 'bad {:tag '(Pair Double)}) [] expr)])]
+          (is (some? m) (pr-str expr))
+          (is (re-find #"has type \(Pair Double!\)" m) m))))
+    (testing "widening with Any! and unknown types mirrors instantiate"
+      (doseq [expr ['[:MkPair 1.0 x] '[:MkPair x 1.0]]]
+        (is (nil? (tagged-err [pair (list 'defn (with-meta 'ok {:tag '(Pair Any!)})
+                                          [(with-meta 'x {:writ/type 'Any!})] expr)]))
+            (pr-str expr))
+        (doseq [ret ['(Pair Double) '(Pair Double!)]]
+          (let [m (tagged-err [pair (list 'defn (with-meta 'bad {:tag ret})
+                                          [(with-meta 'x {:writ/type 'Any!})] expr)])]
+            (is (some? m) (pr-str [ret expr]))
+            (is (re-find #"has type \(Pair Any!\)" m) m))))
+      (is (nil? (tagged-err [pair '(defn ^{:tag (Pair Double!)} ok [x] [:MkPair x ##Inf])])))
+      (let [m (tagged-err [pair '(defn ^{:tag (Pair Double)} bad [x] [:MkPair x ##Inf])])]
+        (is (some? m))
+        (is (re-find #"has type \(Pair Double!\)" m) m))
+      (is (nil? (tagged-err [pair '(defn ^{:tag (Pair Int)} ok [] [:MkPair 1 -1])])))
+      (is (some? (tagged-err [pair '(defn ^{:tag (Pair Nat)} bad [] [:MkPair 1 -1])]))))))

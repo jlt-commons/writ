@@ -2531,8 +2531,10 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   type and recorded explicitly in `:assumes` as `"total pure host
   signature(s): ..."`. For `Double`/`Float` parameters and returns, `boundary.clj`
   encodes values with `CljM.Num` (`nint Int | nflt Float`, covering both
-  `CljM.V.vlong` and `CljM.V.vdouble` to match runtime `number?` conformance,
-  refusing false claims like `(not (integer? (Math/round x)))`). Shared helpers
+  `CljM.V.vlong` and `CljM.V.vdouble` because assumed host members are not
+  wrapped by `writ.spec.instrument/wrap!` at runtime and may still return
+  integers unchecked, refusing false claims like
+  `(not (integer? (Math/round x)))`). Shared helpers
   `hosts/resolve-member` and `hosts/referenced-keys` run normal
   Clojure var and namespace-alias resolution before host resolution and match
   strictly by `[fully-qualified-class-name member-name]`. Unassumed host interop
@@ -2554,6 +2556,74 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
 `type_rep.clj` are repinned for these changes, and `built.clj` is new. The
 translator's destructuring and its reading of host members moved out of
 `translate.clj` unchanged, to `destructure.clj` and `hosts.clj`, pinned.
+
+Float/Double conformance aligned to floats only (#305):
+- `writ.type-rep` now checks `Float` and `Double` with finite floats only
+  (`(and (float? v) (Double/isFinite v))`), rejecting integers, BigInts,
+  ratios, `##NaN`, `##Inf`, and `##-Inf`, and checks `Float!` and `Double!`
+  with `float?` (any float, including `##NaN`, `##Inf`, and `##-Inf`, still
+  rejecting integers and ratios). The generators (`finite-double` for
+  `Float`/`Double`, `nan-double` for `Float!`/`Double!`) draw only 64-bit
+  doubles within the corresponding conformer and within `CljM.encFloat`'s
+  `vdouble` image, whereas runtime conformance also accepts 32-bit
+  `java.lang.Float` values that lie outside `CljM.encFloat`'s `vdouble`
+  image; `built.clj` therefore continues to exclude `Double`/`Float`/`Double!`/
+  `Float!` from `:build-base?`. In the kernel model (`laws.clj` `base-cases`
+  `:float`), all four float types quantify over unrestricted kernel `Float`
+  (64-bit IEEE `vdouble`, including `##NaN`, `##Inf`, `##-Inf`, and `-0.0`),
+  which is a sound overapproximation of generated 64-bit finite doubles for
+  `Float`/`Double` (though 32-bit `java.lang.Float` values remain outside
+  `vdouble`). `host-scalar` keeps `CljM.Num` for assumed host members because
+  host interop is not wrapped at runtime and may still return integers
+  unchecked (such as `Math/round`).
+- `writ.types` and `writ.spec.static` no longer widen `Nat` or `Int` to
+  `Float`/`Double`/`Float!`/`Double!`, normalize literal members through
+  `kind/literal-base` before numeric union classification (`join-numeric` and
+  `numeric-ret`) so mixed numeric unions such as `(Or 1 Double!)` preserve
+  `(Or Nat Double!)` rather than falling back to `data`, omit the float
+  alternative in `mixed-arith-ret` when a numeric union has integer members
+  only (so `(Or Nat Int)` and `(Or 1 2)` stay `Int`/`Nat`), classify
+  non-finite float literals (`##NaN`, `##Inf`, `##-Inf`) and constant core
+  numeric arithmetic (including nested expressions and `max`/`min`, respecting
+  local and book shadowing) that overflows or produces a non-finite float (such
+  as `(* 1.0e308 1.0e308)`, `(* (+ 1.0e308 0.0) 2.0)`, or
+  `(/ 1.0 (- 1.0 1.0))`) as `Double!` (while preserving exact intermediate `/`
+  division over integers, BigInts, and ratios until a float operand
+  participates, catching exact division-by-zero and arity errors cleanly), add
+  float-aware `/` inference (`div-ret`, inferring `Double`/`Double!` only
+  when a definite float operand participates, and otherwise keeping exact
+  integer/ratio `/` as `Any!` when any non-finite-capable operand is present or `data`),
+  keep `min`/`max` and non-definite-float arithmetic over non-numeric/unknown operands as `Any!` (when a
+  non-finite-capable operand is present) or `data` rather than narrowing to `Double!`,
+  preserve `Any!` (or `Any` when a non-NaN non-finite-capable operand such as `Any` or `(Opt Any)` is present) when `widen-literal` widens a heterogeneous `Or` or `join` joins branches,
+  keep `Any!` from passing as an arbitrary expected type
+  in `passes?`, exclude `Any!` from `unknown-type?` so generic instantiation
+  binds type variables to `Any!` rather than leaving them open, mirror
+  `instantiate`'s type-variable widening and `unknown-type?` handling in
+  parametric tagged-constructor inference (`built-type`, so `[:MkPair 1.0 ##Inf]`
+  widens `a` from `Double` to `Double!` just like `[:MkPair ##Inf 1.0]`),
+  preserve `Any!`,
+  `Float!`, and `Double!` through static checking (removing `unbang`,
+  preserving numeric `(Or ...)` unions with nested `Or` flattening in `erase`,
+  and keeping `Any!` when `erase` widens a mixed non-numeric `Or` containing a
+  NaN-bearing type), and allow widening from finite
+  `Float`/`Double` to unrestricted `Float!`/`Double!` but never vice versa. Non-constant float arithmetic and division over
+  finite `Float`/`Double` operands continue to infer `Double` (upgrading to
+  `Double!` whenever any operand carries `Float!`/`Double!`/`Any!`, or `Any`
+  — including through `Opt` and `Or` — which admits `##Inf`/`##-Inf`), because
+  existing finite-`Double` specs such as `writ.spec-demo.hypot-spec`
+  (`(Math/sqrt (+ (* x x) (* y y)))` with `(assume Math/sqrt [Double -> Double])`
+  and `[Coord Double -> Length]`) require arithmetic on finite `Double` values
+  to stay `Double`; runtime `Float`/`Double` conformance (`Double/isFinite`)
+  still rejects any non-constant overflow to `##Inf`/`##-Inf`/`##NaN`, and the
+  kernel model quantifies over unrestricted 64-bit IEEE `Float`.
+- `writ.prove.scheme` no longer maps `Float`/`Double` to `number?` in
+  `scalar-checks` (while keeping `Float`, `Double`, `Float!`, `Double!`
+  excluded from `type-var?`), preventing lemmas over any of the four float
+  types from instantiating at integer terms while keeping variables of the
+  declared float type eligible.
+`type_rep.clj`, `types.clj`, `spec/static.clj`, `boundary.clj`, `built.clj`,
+and `scheme.clj` are repinned for these changes.
 
 ## Below Writ
 

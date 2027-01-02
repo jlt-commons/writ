@@ -119,18 +119,25 @@
       (= data exp) (= data act)
       (= exp act)
       (not (known? exp tenv))
-      (= 'Any exp)
+      (contains? '#{Any Any!} exp)
       ;; Any is also what inference writes for a return it could not work
       ;; out (a local fn's), so as an actual it is unknown, and unknowns pass
       (= 'Any act)))
 
+(def ^:private finite-float-types '#{Float Double})
+(def ^:private bang-float-types '#{Float! Double!})
+(def ^:private float-types '#{Float Double Float! Double!})
+(def ^:private numeric-types '#{Nat Int Float Double Float! Double!})
+
 (defn- widens?
-  "Nat widens to Int, a String is a finite seq of chars, any number
-  widens to a float, and function types are not compared."
+  "Nat widens to Int, a String is a finite seq of chars, finite Float/Double
+  widen to each other and to Float!/Double! (never from ! back to finite),
+  and function types are not compared."
   [exp act]
   (or (and (= 'Int exp) (= 'Nat act))
       (and (= '(List Char) exp) (= 'String act))
-      (and (contains? '#{Float Double} exp) (contains? '#{Nat Int Float Double} act))
+      (and (contains? finite-float-types exp) (contains? finite-float-types act))
+      (and (contains? bang-float-types exp) (contains? float-types act))
       (and (kind/function-type? exp) (kind/function-type? act))))
 
 (defn- empty-map-compat?
@@ -190,7 +197,7 @@
 
 (defn compat?
   "May a value of type `act` stand where `exp` is expected?  Unknowns
-  pass; Nat widens to Int and any integer to a float.  A record fits one
+  pass; Nat widens to Int and Float/Double to each other.  A record fits one
   that asks for no more keys; nil fits an (Opt T), and so does a T."
   [exp act tenv]
   (cond
@@ -206,14 +213,30 @@
     (seq? exp) (applied-compat? exp act tenv)
     :else false))
 
+(defn- nonfinite-operand?
+  "Whether an operand type may carry a non-finite float: Any admits ##Inf/##-Inf
+  and nan-types also admit ##NaN; recurses through Opt and Or."
+  [t]
+  (cond
+    (kind/nan-type? t) true
+    (symbol? t) (= 'Any (symbol (name t)))
+    (and (seq? t) (symbol? (first t)) (contains? '#{Opt Or} (symbol (name (first t)))))
+    (boolean (some nonfinite-operand? (rest t)))
+    :else false))
+
 (defn- widen-literal
   "A literal as its base type; an (Or ...) of literals as theirs, when
-  they share one, else data."
+  they share one, else Any! if any member may be NaN, Any if any member
+  may carry a non-finite float, else data."
   [t]
   (cond
     (kind/literal-type? t) (kind/literal-base t)
     (or-type? t) (let [bs (distinct (map widen-literal (members t)))]
-                   (if (next bs) data (first bs)))
+                   (cond
+                     (not (next bs)) (first bs)
+                     (some kind/nan-type? bs) 'Any!
+                     (some nonfinite-operand? bs) 'Any
+                     :else data))
     :else t))
 
 (defn- unknown-type? [t]
@@ -228,19 +251,59 @@
         (map? t) (update-vals t #(subst-type % m))
         :else t))
 
-(defn- join [a b tenv]
+(defn- numeric-union
+  "Combine optional integer and float parts into a single type or (Or I F)."
+  [int-ty float-ty]
   (cond
-    (= a b) a
-    ;; branches of literals, or of choices of them: each one they may be
-    (and (some? a) (some? b) (every? kind/literal-type? (concat (members a) (members b))))
-    (let [ms (distinct (concat (members a) (members b)))]
-      (if (next ms) (apply list 'Or ms) (first ms)))
-    ;; a literal beside another type is a value of its base type
-    (some #(or (or-type? %) (kind/literal-type? %)) [a b])
-    (join (widen-literal a) (widen-literal b) tenv)
-    (and (contains? '#{Nat Int} a) (contains? '#{Nat Int} b)) 'Int
-    (and (data? a tenv) (data? b tenv)) data
-    :else nil))
+    (and int-ty float-ty) (list 'Or int-ty float-ty)
+    float-ty float-ty
+    int-ty int-ty
+    :else data))
+
+(defn- normalize-numeric-member
+  "Normalize literal members (integer literals via kind/literal-base, and
+  any float literal if present) before numeric classification."
+  [t]
+  (cond
+    (kind/literal-type? t) (kind/literal-base t)
+    (or (double? t) (float? t)) (if (Double/isFinite t) 'Double 'Double!)
+    :else t))
+
+(defn- numeric-members [ts]
+  (map normalize-numeric-member (mapcat members ts)))
+
+(defn- join-numeric
+  "Least upper bound of numeric types (including (Or ...) of them),
+  preserving mixed integer/float choices and keeping Float!/Double!
+  distinct from finite Float/Double. Returns nil if any member is not
+  a known numeric type."
+  [ts]
+  (let [ms (numeric-members ts)]
+    (when (and (seq ts) (seq ms) (every? #(contains? numeric-types %) ms))
+      (let [int-ty (cond (some #(= 'Int %) ms) 'Int
+                         (some #(= 'Nat %) ms) 'Nat
+                         :else nil)
+            flt-ty (cond (some #(contains? bang-float-types %) ms) 'Double!
+                         (some #(contains? finite-float-types %) ms) 'Double
+                         :else nil)]
+        (numeric-union int-ty flt-ty)))))
+
+(defn- join [a b tenv]
+  (let [nj (when (and (some? a) (some? b)) (join-numeric [a b]))]
+    (cond
+      (= a b) a
+      ;; branches of literals, or of choices of them: each one they may be
+      (and (some? a) (some? b) (every? kind/literal-type? (concat (members a) (members b))))
+      (let [ms (distinct (concat (members a) (members b)))]
+        (if (next ms) (apply list 'Or ms) (first ms)))
+      nj nj
+      ;; a literal beside another type is a value of its base type
+      (some #(or (or-type? %) (kind/literal-type? %)) [a b])
+      (join (widen-literal a) (widen-literal b) tenv)
+      (or (kind/nan-type? a) (kind/nan-type? b)) 'Any!
+      (and (data? a tenv) (data? b tenv)) data
+      (or (nonfinite-operand? a) (nonfinite-operand? b)) 'Any
+      :else nil)))
 
 ;; --- core fns ------------------------------------------------------------
 
@@ -279,15 +342,97 @@
       (contains? '#{iterate cycle} f)
       (and (contains? lazy-transforms f) (some #(= infinite %) args))))
 
+(defn- definite-float? [t]
+  (let [ms (numeric-members [t])]
+    (and (seq ms) (every? #(contains? float-types %) ms))))
+
+(defn- mixed-arith-ret [f args ms]
+  (let [int-ty (if (or (and (= 'abs f) (= 1 (count args)))
+                       (and (contains? numeric-nat f) (not-any? #(= 'Int %) ms)))
+                 'Nat
+                 'Int)
+        flt-ty (cond
+                 (some #(contains? bang-float-types %) ms) 'Double!
+                 (some #(contains? finite-float-types %) ms) 'Double
+                 :else nil)]
+    (numeric-union int-ty flt-ty)))
+
 (defn- numeric-ret [f args]
-  (cond
-    (some #(contains? '#{Float Double} %) args) 'Double
-    ;; integers are exact (they promote), so an integer's abs is a Nat
-    (and (= 'abs f) (= 1 (count args)) (contains? '#{Nat Int} (first args))) 'Nat
-    (and (contains? numeric-nat f) (seq args) (every? #(= 'Nat %) args)) 'Nat
-    (every? #(contains? '#{Nat Int} %) args) 'Int
-    ;; a number either way (or a throw): Data, width unknown
-    :else data))
+  (if (contains? '#{max min} f)
+    (or (join-numeric args)
+        (if (some nonfinite-operand? (numeric-members args)) 'Any! data))
+    (let [ms (numeric-members args)]
+      (cond
+        (some definite-float? args)
+        (if (some nonfinite-operand? ms) 'Double! 'Double)
+        (empty? args) 'Int
+        (and (seq ms) (every? #(contains? numeric-types %) ms)) (mixed-arith-ret f args ms)
+        (some nonfinite-operand? ms) 'Any!
+        ;; a number either way (or a throw): Data, width unknown
+        :else data))))
+
+(defn- div-ret [args]
+  (let [ms (numeric-members args)]
+    (cond
+      (some definite-float? args)
+      (if (some nonfinite-operand? ms) 'Double! 'Double)
+      (some nonfinite-operand? ms) 'Any!
+      :else data)))
+
+(defn- const-div-step [a b]
+  (if (or (double? a) (float? a) (double? b) (float? b))
+    (/ (double a) (double b))
+    (/ a b)))
+
+(defn- const-div
+  ([a] (if (or (double? a) (float? a)) (/ 1.0 (double a)) (/ a)))
+  ([a b] (const-div-step a b))
+  ([a b & more] (reduce const-div-step (const-div-step a b) more)))
+
+(def ^:private const-float-ops
+  {'+ + '- - '* * '/ const-div 'inc inc 'dec dec 'abs abs
+   'quot quot 'rem rem 'mod mod 'max max 'min min})
+
+(defn- unshadowed-core-sym? [ctx env s]
+  (and (symbol? s)
+       (not (contains? env s))
+       (not (get (:sigs ctx) s))
+       (or (and (nil? (namespace s)) (not (contains? (:shadow ctx) s)))
+           (= "clojure.core" (namespace s)))))
+
+(defn- const-op [ctx env ast]
+  (let [f (:fn ast)]
+    (when (and (map? f) (= :ref (:op f)) (unshadowed-core-sym? ctx env (:name f)))
+      (get const-float-ops (symbol (name (:name f)))))))
+
+(defn- eval-const-op [op operands]
+  (try (let [v (apply op operands)]
+         (when (number? v) v))
+       (catch Exception _ nil)))
+
+(defn- const-num-val
+  "Evaluate a constant core numeric AST expression to its numeric value,
+  or nil when any subexpression is non-constant, shadowed, or throws."
+  [ctx env ast]
+  (case (:op ast)
+    :lit (when (number? (:val ast)) (:val ast))
+    :invoke (when-let [op (const-op ctx env ast)]
+              (when-let [operands (reduce (fn [acc a]
+                                            (if-some [v (const-num-val ctx env a)]
+                                              (conj acc v)
+                                              (reduced nil)))
+                                          [] (:args ast))]
+                (eval-const-op op operands)))
+    nil))
+
+(defn- const-float-ret
+  "When a core arithmetic expression evaluates over constants to a non-finite
+  float (e.g. (* (+ 1.0e308 0.0) 2.0) -> ##Inf, (/ 1.0 (- 1.0 1.0)) -> ##Inf),
+  infer Double!. Finite results return nil so core-ret runs normally."
+  [ctx env ast]
+  (let [v (const-num-val ctx env ast)]
+    (when (and (or (double? v) (float? v)) (not (Double/isFinite v)))
+      'Double!)))
 
 (defn- seq-ret [args tenv]
   (let [c (first args)]
@@ -314,6 +459,7 @@
   (cond
     (infinite-ret? f args) infinite
     (and (= 'take f) (some #(= infinite %) args)) data
+    (= '/ f) (div-ret args)
     (contains? numeric f) (numeric-ret f args)
     (contains? predicates f) 'Bool
     (= 'count f) 'Nat
@@ -333,7 +479,7 @@
 (defn lit-type [v]
   (cond
     (integer? v) (if (neg? v) 'Int 'Nat)
-    (or (double? v) (float? v)) 'Double
+    (or (double? v) (float? v)) (if (Double/isFinite v) 'Double 'Double!)
     (string? v) 'String
     (char? v) 'Char
     (boolean? v) 'Bool
@@ -349,7 +495,7 @@
   '#{first second last nth nthnext nthrest rest next seq peek get ffirst
      fnext nnext subvec count})
 
-(def ^:private not-callable '#{Nat Int Bool String Char Float Double Unit})
+(def ^:private not-callable '#{Nat Int Bool String Char Float Double Float! Double! Unit})
 
 (defn- check-reusable! [nm b t tenv]
   (when (and (= :w (ann/quantity-of b)) (not (temp? b)))
@@ -566,7 +712,8 @@
 (defn- built-type
   "The type of a literal [:Ctor field ...].  Its field count must match,
   and each field whose type is known must fit: a type parameter is
-  instantiated by the first field that is exactly that parameter, and
+  instantiated by the first field that is exactly that parameter, widened
+  when a later field's type is wider (Double then Double! is Double!), and
   must agree everywhere after.  Only a provable mismatch fails; unknown
   types pass.  The value is typed (T args) when every parameter was
   instantiated, else as some data."
@@ -582,13 +729,14 @@
                    (if (contains? params f)
                      (let [[prev from] (get m f)]
                        (cond
-                         (nil? t) m
+                         (unknown-type? t) m
                          (nil? prev) (assoc m f [t (inc i)])
-                         (and (not (compat? prev t tenv)) (not (compat? t prev tenv)))
+                         (compat? prev t tenv) m
+                         (compat? t prev tenv) (assoc m f [t (inc i)])
+                         :else
                          (fail! "`" nm "`: field " (inc i) " of " k " expects " f
                                 ", which field " from " made " (show prev)
-                                ", but is given " (show t))
-                         :else m))
+                                ", but is given " (show t))))
                      m))
                  {} (map vector (range) fs ts))
           sub (fn sub [x] (cond (symbol? x) (if-let [[t] (get inst x)] t x)
@@ -951,11 +1099,10 @@
 
       (record-op? ctx s ast ats) (record-op ctx s ast ats)
 
-      (and (nil? (namespace s)) (not (contains? (:shadow ctx) s)))
-      (core-ret s ats tenv)
-
-      (= "clojure.core" (namespace s))
-      (core-ret (symbol (name s)) ats tenv)
+      (or (and (nil? (namespace s)) (not (contains? (:shadow ctx) s)))
+          (= "clojure.core" (namespace s)))
+      (let [f (symbol (name s))]
+        (or (const-float-ret ctx env ast) (core-ret f ats tenv)))
 
       :else nil)))
 

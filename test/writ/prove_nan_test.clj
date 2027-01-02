@@ -270,3 +270,32 @@
         (is (not (sym/prove {:types '{p {:name String}} :generalized? true} []
                             [:call '= [:call 'assoc 'p [:lit :name] [:call 'get 'p [:lit :name]]] 'p]))
             "a generalised goal's variable")))))
+
+(deftest float-lemmas-do-not-instantiate-at-integer-terms
+  (let [float-tys '[Float Double Float! Double!]
+        recs (sc/recognizers {} float-tys)]
+    (doseq [ty float-tys]
+      (testing (str "recognizers and rewriter for " ty)
+        (is (nil? (get-in recs [:checks ty])) (str ty " has no broad number? recognizer"))
+        (let [rule {:name 'flt-rule :vars '#{?a} :types {'?a ty} :lhs [:app 'ext/f '?a] :rhs [:lit 1]}
+              rw* (fn [types u]
+                    (rw/normalize (rw/context {:types types :lemmas [rule]
+                                               :defs (:defs recs) :recognizers recs})
+                                  [:app 'ext/f u]))]
+          (is (not= [:lit 1] (rw* {} [:lit 0])))
+          (is (not= [:lit 1] (rw* {} [:lit 3])))
+          (is (not= [:lit 1] (rw* {} [:lit -1])))
+          (is (not= [:lit 1] (rw* '{n Nat} 'n)))
+          (is (not= [:lit 1] (rw* '{i Int} 'i)))
+          (is (not= [:lit 1] (rw* '{i Int} [:call '+ 'i [:lit 1]])))
+          (is (= [:lit 1] (rw* {'x ty} 'x)) "a variable of the declared float type remains eligible")))
+      (testing (str "prove-law lemma instantiation for " ty)
+        (let [lemma {:name 'flt-lemma :prop (list 'forall ['x ty] '(= (str x) "flt"))}
+              prove* (fn [prop]
+                       (boolean (:proved (prover/prove-law {:prop prop :defs {} :tenv {} :target 'none :own {}
+                                                            :lemmas [lemma] :allow-vacuous true}))))]
+          (is (not (prove* '(= (str 1) "flt"))))
+          (is (not (prove* '(forall [n Nat] (= (str n) "flt")))))
+          (is (not (prove* '(forall [i Int] (= (str i) "flt")))))
+          (is (not (prove* '(forall [i Int] (= (str (+ i 1)) "flt")))))
+          (is (prove* (list 'forall ['y ty] '(= (str y) "flt")))))))))

@@ -150,7 +150,7 @@
        (m/vm 'v '(Option (Prod α β)) (none-t '(Prod α β)) (seq-arms '(Prod α β) (fn [it] (list 'let ['c it] pair)))))
      '(writ.lean.core/defn CljM.encFloat [f :- Float] CljM.V (CljM.V.vdouble f))
      (m/defm 'CljM.decFloat '[[v CljM.V]] '(Option Float) (m/vm 'v '(Option Float) (none-t 'Float) {'vdouble [['f] '(Option.some f)]}))
-     ;; Double/Float conformance at runtime is `number?`, covering both integers and doubles
+     ;; Assumed host members with Double/Float signatures are unchecked at runtime and may return integers or doubles
      '(writ.lean.core/inductive CljM.Num [] (nint [i Int]) (nflt [f Float]))
      '(writ.lean.core/defn CljM.encNum [n :- CljM.Num] CljM.V
         (match-as n CljM.Num CljM.V (nint [i] (CljM.V.vlong i)) (nflt [f] (CljM.V.vdouble f))))

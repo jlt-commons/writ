@@ -105,6 +105,11 @@
 
 ;; ── Base type-representation table ──────────────────────────────────────────────────────
 
+(defn- finite-float?
+  "True for finite IEEE floats/doubles; rejects integers, ratios, BigDecimals, NaN and infinities."
+  [v]
+  (and (float? v) (Double/isFinite v)))
+
 (def ^:private float-codec-spec
   {:enc "CljM.encFloat" :dec "CljM.decFloat" :default 0.0})
 
@@ -185,29 +190,29 @@
              :case-kind :scalar :fresh "symbol"}
    'Float   {:reps [:double]
              :gen finite-double
-             :conformer number?
-             :conformer-form (fn [v] (list 'number? v))
+             :conformer finite-float?
+             :conformer-form (fn [v] (list 'and (list 'float? v) (list 'Double/isFinite v)))
              :kernel-type 'Float
              :codec float-codec-spec
              :case-kind :float :fresh "d"}
    'Double  {:reps [:double]
              :gen finite-double
-             :conformer number?
-             :conformer-form (fn [v] (list 'number? v))
+             :conformer finite-float?
+             :conformer-form (fn [v] (list 'and (list 'float? v) (list 'Double/isFinite v)))
              :kernel-type 'Float
              :codec float-codec-spec
              :case-kind :float :fresh "d"}
    'Float!  {:reps [:double :nan :inf]
              :gen nan-double
-             :conformer number?
-             :conformer-form (fn [v] (list 'number? v))
+             :conformer float?
+             :conformer-form (fn [v] (list 'float? v))
              :kernel-type 'Float
              :codec float-codec-spec
              :case-kind :float :fresh "d"}
    'Double! {:reps [:double :nan :inf]
              :gen nan-double
-             :conformer number?
-             :conformer-form (fn [v] (list 'number? v))
+             :conformer float?
+             :conformer-form (fn [v] (list 'float? v))
              :kernel-type 'Float
              :codec float-codec-spec
              :case-kind :float :fresh "d"}
@@ -476,8 +481,8 @@
 
 (defn host-scalar
   "[kernel-type codec] of base type `t` in the signature of an assumed host member, or nil: a
-  scalar's own, and for a float type the numbers its runtime conformer (`number?`) takes,
-  integers and doubles (`CljM.Num`)."
+  scalar's own, and for a float type `CljM.Num` (integers and doubles), because assumed host
+  members are not wrapped at runtime and may return integers unchecked (e.g. `Math/round`)."
   [t]
   (cond (float-type? t) ['CljM.Num {:enc "CljM.encNum" :dec "CljM.decNum" :default '(CljM.Num.nflt 0.0)}]
         (fn-scalar? t) [(kernel-type-of t) (codec-of t)]))

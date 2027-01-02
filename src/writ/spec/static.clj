@@ -2,7 +2,6 @@
   "The target's source: reading it, giving its defns the spec's
   signatures, writ's static check over it, and `scan`."
   (:require [writ.spec.env-graph :as env]
-            [clojure.walk :as walk]
             [clojure.string :as str]
             [writ.arity :as arity]
             [writ.multi :as multi]
@@ -151,13 +150,11 @@
                            (loop/terminates? f (get anns (second f)))))]
           (second f))))
 
-(declare unbang)
-
 (defn- static-extra-sigs
   "The signatures the spec assumes, by the qualified name an alias
   resolves to, and by a name the target refers."
   [e nsf refs]
-  (let [sig-of #(unbang (erase (get (:assumes e) %) refs))
+  (let [sig-of #(erase (get (:assumes e) %) refs)
         {:keys [refers] :as names} (some-> (first nsf) ns-names)]
     (merge (into {} (for [q (keys (:assumes e))] [q (sig-of q)]))
            ;; a core fn by its plain name, where the
@@ -258,10 +255,10 @@
                             (into {} (for [[k sig] anns] [k (to-brands (dissoc sig :clauses))]))
                             brands
                             (map to-brands data)))
-          ;; to the type checker a ! type is its plain type: NaN is a Double
-          anns (into {} (map (fn [[k sig]] [k (unbang (erase sig refs))])) anns)
+          ;; preserve Any!, Float!, Double! so static checking catches NaN-bearing arithmetic
+          anns (into {} (map (fn [[k sig]] [k (erase sig refs)])) anns)
           own-names (set (map second data))
-          data (mapv #(unbang (erase-data % refs))
+          data (mapv #(erase-data % refs)
                      (concat data (remove #(contains? own-names (second %)) (:writ.spec/uses-data e))))]
       (when (seq missing)
         (fail! "the spec gives `" (first missing) "` a signature, but `" target
@@ -430,6 +427,15 @@
                    r)))]
     (into {} (for [[k r] m] [k (said r #{k})]))))
 
+(def ^:private numeric-base-types
+  '#{Nat Int Float Double Float! Double!})
+
+(defn- flatten-or [xs]
+  (mapcat #(if (and (seq? %) (= 'Or (first %))) (flatten-or (rest %)) [%]) xs))
+
+(defn- numeric-base? [t]
+  (and (symbol? t) (contains? numeric-base-types (symbol (name t)))))
+
 (defn erase
   "A type (or a signature, or a data form) with each refinement replaced
   by its base type."
@@ -439,12 +445,14 @@
     (erase (:base (get refines (symbol (name t)))) refines)
     ;; one of several types: their base when they share one, else unknown
     (and (seq? t) (= 'Or (first t)))
-    (let [bs (distinct (map #(erase % refines) (rest t)))
+    (let [bs (distinct (flatten-or (map #(erase % refines) (rest t))))
           bases (distinct (map #(if (kind/literal-type? %) (kind/literal-base %) %) bs))]
       (cond (= 1 (count bs)) (first bs)
             ;; a choice of literals stays one, so a value outside it is caught
-            (every? kind/literal-type? bs) (apply list 'Or bs)
+            (and (seq bs) (every? kind/literal-type? bs)) (apply list 'Or bs)
             (= 1 (count bases)) (first bases)
+            (and (seq bases) (every? numeric-base? bases)) (apply list 'Or bs)
+            (some kind/nan-type? bs) 'Any!
             :else 'Any))
     (seq? t) (apply list (map #(erase % refines) t))
     (vector? t) (mapv #(erase % refines) t)
@@ -468,11 +476,6 @@
       (vector? t) (mapv er t)
       (map? t) (into {} (map (fn [[k v]] [k (er v)])) t)
       :else t)))
-
-(defn- unbang
-  "t with each ! type as the type it adds NaN to."
-  [t]
-  (walk/postwalk #(get '{Any! Any Double! Double Float! Float} % %) t))
 
 (defn erase-data
   "A data form with refinements in its field types erased; the type's and
