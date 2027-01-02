@@ -165,24 +165,30 @@
         (= (Option CljM.V) (CljM.numberQ (CljM.encNum n)) (Option.some (CljM.V.vbool true)))
         (cases n) (all_goals (rfl)))]))
 
+(def ^:dynamic *define-codecs?*
+  "When false, codec lookups compute codec names and types without installing Lean forms."
+  true)
+
 (defn- install-poly! []
-  (install-codecs!)
-  (config/off-the-clock
-   (fn []
-     (locking #'install-codecs!
-       (when-not (installed-const? "CljM.numberQ_encNum")
-         (m/eval-forms! poly-forms))))))
+  (when *define-codecs?*
+    (install-codecs!)
+    (config/off-the-clock
+     (fn []
+       (locking #'install-codecs!
+         (when-not (installed-const? "CljM.numberQ_encNum")
+           (m/eval-forms! poly-forms)))))))
 
 (defn- mangle [ty]
   (cond (seq? ty) (str/join "_" (map mangle ty))
         :else (str/replace (str ty) #"[^A-Za-z0-9]" "_")))
 
 (defn- define-codec! [enc forms]
-  (config/off-the-clock
-   (fn []
-     (locking #'install-codecs!
-       (when-not (installed-const? enc)
-         (m/eval-forms! forms))))))
+  (when *define-codecs?*
+    (config/off-the-clock
+     (fn []
+       (locking #'install-codecs!
+         (when-not (installed-const? enc)
+           (m/eval-forms! forms)))))))
 
 (def keyword-codec
   "A keyword as the String of its full name, `CljM.V.vkw s`. Every String is taken, so a
@@ -316,12 +322,13 @@
      (defn* 'CljM.encAny '[x :- CljM.AnyV] 'CljM.V '(match-as x CljM.AnyV CljM.V (mk [v] (CljM.wfAny 0 v))))]))
 
 (defn- install-value-poly! []
-  (install-poly!)
-  (config/off-the-clock
-   (fn []
-     (locking #'install-codecs!
-       (when-not (installed-const? "CljM.encAny")
-         (m/eval-forms! value-poly-forms))))))
+  (when *define-codecs?*
+    (install-poly!)
+    (config/off-the-clock
+     (fn []
+       (locking #'install-codecs!
+         (when-not (installed-const? "CljM.encAny")
+           (m/eval-forms! value-poly-forms)))))))
 
 (defn float-codec
   "The codec of a Float, CljM.encFloat installed (with the other polymorphic codecs) on first
@@ -353,23 +360,24 @@
         self? #(= [:self] %)
         fty (fn [d] (if (self? d) ty (:ty (value-codec d))))
         fenc (fn [d x] (if (self? d) (list (symbol enc) x) (enc-app (value-codec d) x)))]
-    (config/off-the-clock
-     (fn []
-       (locking #'install-codecs!
-         (when-not (installed-const? enc)
-           (m/eval-forms!
-            [(list* 'writ.lean.core/inductive ty []
-                    (for [[c ds] ctors]
-                      (list* (symbol c) (map-indexed (fn [i d] [(symbol (str "f" i)) (fty d)]) ds))))
-             (list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V
-                   (list* 'match-as 'x ty 'CljM.V
-                          (for [[c ds] ctors
-                                :let [fs (mapv #(symbol (str "f" %)) (range (count ds)))]]
-                            (if (empty? ds)
-                              (list (symbol c) (list 'CljM.V.vvec (chain-form [(list 'CljM.V.vkw (str c))])))
-                              (list (symbol c) fs
-                                    (list 'CljM.V.vvec (chain-form (into [(list 'CljM.V.vkw (str c))]
-                                                                         (map fenc ds fs)))))))))])))))
+    (when *define-codecs?*
+      (config/off-the-clock
+       (fn []
+         (locking #'install-codecs!
+           (when-not (installed-const? enc)
+             (m/eval-forms!
+              [(list* 'writ.lean.core/inductive ty []
+                      (for [[c ds] ctors]
+                        (list* (symbol c) (map-indexed (fn [i d] [(symbol (str "f" i)) (fty d)]) ds))))
+               (list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V
+                     (list* 'match-as 'x ty 'CljM.V
+                            (for [[c ds] ctors
+                                  :let [fs (mapv #(symbol (str "f" %)) (range (count ds)))]]
+                              (if (empty? ds)
+                                (list (symbol c) (list 'CljM.V.vvec (chain-form [(list 'CljM.V.vkw (str c))])))
+                                (list (symbol c) fs
+                                      (list 'CljM.V.vvec (chain-form (into [(list 'CljM.V.vkw (str c))]
+                                                                           (map fenc ds fs)))))))))]))))))
     {:ty ty :enc enc}))
 
 ;; Each kind of value descriptor: (codec d define!) its codec, define! (fn [ty body]) defining
@@ -449,7 +457,8 @@
 (defn- keyed-lemmas!
   "The lemmas `=` on encodings of key descriptor d answers by (writ.lean.clj-model.keyed)."
   [d]
-  (config/off-the-clock #(keyed/install! proof/simp-set d value-codec)))
+  (when *define-codecs?*
+    (config/off-the-clock #(keyed/install! proof/simp-set d value-codec))))
 
 (defn- set-codec [d define!]
   (let [c (value-codec (second d))
@@ -492,19 +501,20 @@
   (let [ls (second d)
         ty (symbol (str "CljM.W" (subs (writ.hash/sha256 (writ.hash/pr-full d)) 0 16)))
         ctors (mapv #(symbol (str "l" %)) (range (count ls)))]
-    (config/off-the-clock
-     (fn []
-       (locking #'install-codecs!
-         (when-not (installed-const? enc)
-           (m/eval-forms!
-            [(list* 'writ.lean.core/inductive ty [] (map list ctors))
-             (list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V
-                   (list* 'match-as 'x ty 'CljM.V (map (fn [c l] (list c (m/encode l))) ctors ls)))
-             (list 'writ.lean.core/defn (symbol (str enc "_eq")) ['a :- ty 'b :- ty] 'Bool
-                   (list* 'match-as 'a ty 'Bool
-                          (map (fn [c] (list c (list* 'match-as 'b ty 'Bool
-                                                      (map (fn [c2] (list c2 (= c c2))) ctors))))
-                               ctors)))])))))
+    (when *define-codecs?*
+      (config/off-the-clock
+       (fn []
+         (locking #'install-codecs!
+           (when-not (installed-const? enc)
+             (m/eval-forms!
+              [(list* 'writ.lean.core/inductive ty [] (map list ctors))
+               (list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V
+                     (list* 'match-as 'x ty 'CljM.V (map (fn [c l] (list c (m/encode l))) ctors ls)))
+               (list 'writ.lean.core/defn (symbol (str enc "_eq")) ['a :- ty 'b :- ty] 'Bool
+                     (list* 'match-as 'a ty 'Bool
+                            (map (fn [c] (list c (list* 'match-as 'b ty 'Bool
+                                                        (map (fn [c2] (list c2 (= c c2))) ctors))))
+                                 ctors)))]))))))
     {:ty ty :enc enc :eq (list 'fn ['a :- ty] (list 'fn ['b :- ty] (list (symbol (str enc "_eq")) 'a 'b)))}))
 
 (defn- wrapped-codec

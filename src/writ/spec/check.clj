@@ -20,7 +20,8 @@
             [writ.spec.static :refer [erase-data record-ctors refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
-            [writ.spec.fakes :refer [check-shell-with-evidence]]
+            [writ.spec.fakes :refer [check-shell-with-evidence shell-law-expectations
+                                     validate-shell-law-names!]]
             [writ.spec.recorded :refer [check-recorded]]
             [writ.spec.values :refer [check-runners]]
             [writ.spec.adequacy :refer [*named-only* *target-originals* adequacy mutants named-wrong]]
@@ -433,6 +434,7 @@
         deferred (generated/termination-laws e static)
         laws (all-laws spec-ns e deferred laws refs opts)
         _ (validate-law-names! laws)
+        _ (validate-shell-law-names! (:shell-laws e))
         _ (reserved-law-names! e (into (vec (:lemmas proof-e)) (:laws e)))
         publics (set (keys (ns-publics (the-ns target))))]
     (doto (assoc st :refs refs :deferred deferred :laws laws :publics publics
@@ -621,7 +623,7 @@
          ;; evidence to be held to
          :certificates (into (model-check/certificate-shapes spec-ns e)
                              ((requiring-resolve 'writ.spec.action-model/certificate-shapes) spec-ns e))
-         :shell-laws (mapv :name (:shell-laws e))
+         :shell-laws (shell-law-expectations e spec-ns (:tenv st))
          ;; what the prover is given, for the laws' replay arguments (replay-args)
          :prover-in (assoc (prover-inputs st (uses-tenv (:uses e)))
                            :opts {:cache false

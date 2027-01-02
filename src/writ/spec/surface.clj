@@ -238,7 +238,7 @@
   "Registry kinds that each append the value to a vector of the entry."
   {:calls :calls :flow :flows :value-graph :value-graphs :state-rule :state-rules :state-at :state-ats
    :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects
-   :effects :effects :fake :fakes :store :stores :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners
+   :effects :effects :fake :fakes :store :stores :fault :faults :recorded :recordings :runner :runners
    :outcomes :behaviour-outcomes :step-law :behaviour-step-laws :pattern :behaviour-patterns
    :type-step :type-steps :step-map :behaviour-step-maps :step-state :behaviour-step-states
    :passes :behaviour-passes :on :behaviour-ons :invariant-decl :behaviour-invariants
@@ -328,6 +328,9 @@
                     (when (contains? (:recommends e) f)
                       (fail! "duplicate `recommends` declaration for `" f "`"))
                     (assoc-in e [:recommends f] opts))
+      :shell-law (do (when (some #(= (:name v) (:name %)) (:shell-laws e))
+                       (fail! "duplicate `shell-law` declaration for `" (:name v) "`"))
+                     (update e :shell-laws (fnil conj []) v))
       :assume-fn (assoc-in e [:assumes (first v)] (second v))
       :clause (register-clause e v)
       :behaviour-joins (assoc e :behaviour-joins v)

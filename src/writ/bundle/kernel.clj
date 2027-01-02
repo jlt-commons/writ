@@ -354,6 +354,15 @@
                laws)
        (or (empty? laws) (apply distinct? (map :law laws)))))
 
+(defn- admit-export [export]
+  (try (admit @init-env/env export)
+       (catch Exception ex
+         (refuse :kernel-rejected {:message (ex-message ex)
+                                   :kernel/error (:kernel/error (ex-data ex))}))))
+
+(defn- assumes-map [laws]
+  (into {} (keep (fn [{:keys [law assumes]}] (when (string? assumes) [law assumes]))) laws))
+
 (defn- check-section
   "Admit export on top of Init and check each law entry's theorems (and optional certificates)
   against allowed-laws."
@@ -366,10 +375,7 @@
     (refuse :kernel-unknown-law {:laws (vec (remove allowed-laws (map :law laws)))})
 
     :else
-    (let [admitted (try (admit @init-env/env export)
-                        (catch Exception ex
-                          (refuse :kernel-rejected {:message (ex-message ex)
-                                                    :kernel/error (:kernel/error (ex-data ex))})))]
+    (let [admitted (admit-export export)]
       (if-not (:ok admitted)
         admitted
         (or (some (fn [{:keys [law theorems]}]
@@ -379,17 +385,176 @@
               (check-certificates (:env admitted) (:declared admitted) laws certificates))
             (cond-> {:ok true :checked (mapv :law laws)}
               (seq certificates) (assoc :certificates (mapv #(select-keys % [:invariant :property :system]) certificates))
-              (some :assumes laws) (assoc :assumes (into {} (keep (fn [{:keys [law assumes]}]
-                                                                    (when (string? assumes) [law assumes])))
-                                                         laws))))))))
+              (some :assumes laws) (assoc :assumes (assumes-map laws))))))))
+
+;; --- shell law binding (spec-derived expectations) ----------------------------------------
+
+(defn- expected-param-type
+  "Kernel type Expr for a surface parameter type from writ.lean.clj-model.describe/describe-law."
+  [ty]
+  (cond
+    (symbol? ty) (c (str ty))
+    (seq? ty) (case (first ty)
+                List (some->> (expected-param-type (second ty)) (e/app (c "List" l/zero)))
+                Option (some->> (expected-param-type (second ty)) (e/app (c "Option" l/zero)))
+                Prod (when-let [a (expected-param-type (nth ty 1))]
+                       (when-let [b (expected-param-type (nth ty 2))]
+                         (apps (c "Prod" l/zero l/zero) a b)))
+                => (when-let [a (expected-param-type (nth ty 1))]
+                     (when-let [b (expected-param-type (nth ty 2))]
+                       (e/pi "_" a b :default)))
+                nil)
+    :else nil))
+
+(defn- expr-consts! [x ^IdentityHashMap seen ^java.util.HashSet out]
+  (when-not (.containsKey seen x)
+    (.put seen x true)
+    (cond
+      (e/const? x) (.add out (e/const-name x))
+      (e/app? x) (do (expr-consts! (e/app-fn x) seen out) (expr-consts! (e/app-arg x) seen out))
+      (or (e/lam? x) (e/pi? x)) (do (expr-consts! (e/binder-type x) seen out) (expr-consts! (e/binder-body x) seen out))
+      (e/let? x) (do (expr-consts! (e/let-type x) seen out) (expr-consts! (e/let-value x) seen out) (expr-consts! (e/let-body x) seen out))
+      (e/mdata? x) (expr-consts! (e/mdata-expr x) seen out)
+      (e/proj? x) (expr-consts! (e/proj-struct x) seen out))))
+
+(defn- reachable-value-consts
+  "Constant Names reachable from root's definition value, traversing declared :def values."
+  [env declared root]
+  (let [visited (java.util.HashSet.)
+        exprs (IdentityHashMap.)
+        found (java.util.HashSet.)]
+    (letfn [(walk-def [x]
+              (when (.add visited x)
+                (when-let [v (:value (env/lookup env x))]
+                  (let [direct (java.util.HashSet.)]
+                    (expr-consts! v exprs direct)
+                    (doseq [d direct]
+                      (.add found d)
+                      (when (and (contains? declared d) (= :def (:kind (env/lookup env d))))
+                        (walk-def d)))))))]
+      (walk-def root)
+      (set found))))
+
+(defn- callee-type-ok? [env cname arity variadic? throw?]
+  (let [ci (env/lookup env cname)
+        v (c "CljM.V")
+        ret (if throw? (c "CljM.R") (e/app (c "Option" l/zero) v))
+        k (if variadic? (inc arity) arity)]
+    (and (= :def (:kind ci))
+         (empty? (:level-params ci))
+         (loop [t (:type ci) i k]
+           (if (zero? i)
+             (= t ret)
+             (and (e/pi? t) (= v (e/binder-type t)) (recur (e/binder-body t) (dec i))))))))
+
+(defn- callee-pattern [base suffix]
+  (re-pattern (str "^" (java.util.regex.Pattern/quote base) "(?:_[2-9][0-9]*)?" suffix "$")))
+
+(defn- match-callee [env clj-defs {:keys [base arity variadic?]} throw?]
+  (let [tag (if throw? (if variadic? "\\.tv" "\\.t") (if variadic? "\\.v" "\\.a"))
+        pat (callee-pattern base (str tag arity))]
+    (first (for [cn clj-defs
+                 :when (and (re-matches pat (str cn))
+                            (callee-type-ok? env cn arity variadic? throw?))]
+             cn))))
+
+(defn- functional-for-bases? [s bases throw?]
+  (let [tag (if throw? "\\.TF" "\\.F")]
+    (boolean (some #(re-matches (callee-pattern % tag) s) bases))))
+
+(defn- mode-matches? [env declared model-nm {:keys [mode callees bases edges]}]
+  (let [throw? (= :throw mode)
+        reach (reachable-value-consts env declared model-nm)
+        clj-defs (filter #(and (contains? declared %) (str/starts-with? (str %) "clj.")) reach)
+        matched (into {} (for [c callees] [c (match-callee env clj-defs c throw?)]))
+        matched-set (set (vals matched))]
+    (and (every? some? (vals matched))
+         (or (not throw?) (contains? reach (nm "CljM.R.toOpt")))
+         (every? #(or (contains? matched-set %) (functional-for-bases? (str %) bases throw?)) clj-defs)
+         (every? (fn [[a b]]
+                   (contains? (reachable-value-consts env declared (matched a)) (matched b)))
+                 edges))))
+
+(defn- shell-names-match? [prefix i {:keys [name model]}]
+  (let [pat (re-pattern (str "^(" (java.util.regex.Pattern/quote prefix) i "_[1-9][0-9]*)\\.clj$"))]
+    (when-let [[_ base] (and (string? model) (string? name) (re-matches pat model))]
+      (= name (str base ".conforms")))))
+
+(defn- shell-domains-match? [env model codecs param-types]
+  (let [st (expected-statement env (nm model) (mapv nm codecs))
+        want (mapv expected-param-type param-types)]
+    (and st (= (count want) (count (:doms st)))
+         (every? some? want)
+         (every? true? (map #(e/equal? %1 %2 false) (:doms st) want)))))
+
+(defn- check-shell-case [env declared law prefix i t {:keys [codecs param-types modes]}]
+  (let [why (fn [s] (refuse :kernel-statement-rejected {:law law :theorem (:name t) :why s}))]
+    (or (check-theorem env declared law t)
+        (cond
+          (not (shell-names-match? prefix i t))
+          (why "the theorem or model name does not match the shell law")
+
+          (not= codecs (:codecs t))
+          (why "the theorem's codecs do not match the shell law")
+
+          (not (shell-domains-match? env (:model t) (:codecs t) param-types))
+          (why "the theorem's parameter domains do not match the shell law")
+
+          (not-any? #(mode-matches? env declared (nm (:model t)) %) modes)
+          (why "the model's callees do not match the shell law with its fakes")))))
+
+(defn- check-shell-law [env declared {:keys [checkable why prefix cases assumes-allowed]} {:keys [law theorems assumes]}]
+  (cond
+    (not checkable)
+    (refuse :kernel-statement-rejected {:law law :why (str "shell law is not kernel-checkable: " why)})
+
+    (not (contains? assumes-allowed assumes))
+    (refuse :kernel-statement-rejected {:law law :why "shell law assumptions do not match the spec"})
+
+    (not= (count theorems) (count cases))
+    (refuse :kernel-statement-rejected {:law law :why (str "expected " (count cases) " theorem case(s), had " (count theorems))})
+
+    :else
+    (some identity (map-indexed (fn [i [t c]] (check-shell-case env declared law prefix i t c))
+                                (map vector theorems cases)))))
+
+(defn- normalize-shell-specs [shell-laws]
+  (cond
+    (map? shell-laws) shell-laws
+    (and (set? shell-laws) (empty? shell-laws)) {}
+    :else nil))
+
+(defn- valid-shell-spec? [s]
+  (and (map? s) (boolean? (:checkable s))
+       (or (not (:checkable s))
+           (and (string? (:prefix s)) (vector? (:cases s)) (seq (:cases s)) (set? (:assumes-allowed s))))))
 
 (defn- check-shell-section
-  "Check an optional :shell section ({:export s :laws [...]}) on top of Init against shell-laws."
+  "Check an optional :shell section ({:export s :laws [...]}) on top of Init, binding each
+  shell law entry to its spec-derived expectation in shell-laws ({law-name spec})."
   [shell shell-laws]
-  (cond
-    (nil? shell) {:ok true}
-    (or (not (map? shell)) (some? (:certificates shell))) (refuse :invalid-kernel-section {})
-    :else (check-section shell shell-laws)))
+  (if (nil? shell)
+    {:ok true}
+    (let [specs (normalize-shell-specs shell-laws)
+          {:keys [export laws certificates]} (when (map? shell) shell)]
+      (cond
+        (or (not (map? shell)) (some? certificates) (nil? specs)
+            (not (and (string? export) (valid-law-entries? laws) (seq laws))))
+        (refuse :invalid-kernel-section {})
+
+        (not-every? #(contains? specs (:law %)) laws)
+        (refuse :kernel-unknown-law {:laws (vec (remove #(contains? specs %) (map :law laws)))})
+
+        (not-every? #(valid-shell-spec? (get specs (:law %))) laws)
+        (refuse :invalid-kernel-section {})
+
+        :else
+        (let [admitted (admit-export export)]
+          (if-not (:ok admitted)
+            admitted
+            (or (some #(check-shell-law (:env admitted) (:declared admitted) (get specs (:law %)) %) laws)
+                (cond-> {:ok true :checked (mapv :law laws)}
+                  (some :assumes laws) (assoc :assumes (assumes-map laws))))))))))
 
 (defn- combine-sections
   "Combine verified regular and shell sections into verify's result map."
@@ -413,13 +578,13 @@
 (defn verify
   "Check a bundle's :kernel section on top of Init. {:ok true :kernel-checked [law …]} or
   {:ok false :error k :detail d}. bundle-laws is the set of the bundle's law names, and
-  shell-laws (default #{}) the spec's shell law names when the section carries :shell
-  evidence ({:export s :laws [...]}). A law whose entry says what its check assumed (:assumes,
-  a string: writ.lean.clj-model.laws checks a law over an open record's other entries taken
-  plain) is in :kernel-assumes {law text} (or :kernel-shell-assumes for shell laws): its
-  model states the assumption as a hypothesis, which, like the rest of the model, this does
-  not check against the law."
-  ([section bundle-laws] (verify section bundle-laws #{}))
+  shell-laws (default {}) the spec-derived expectations map {law-name spec} when the section
+  carries :shell evidence ({:export s :laws [...]}). A law whose entry says what its check
+  assumed (:assumes, a string: writ.lean.clj-model.laws checks a law over an open record's
+  other entries taken plain) is in :kernel-assumes {law text} (or :kernel-shell-assumes for
+  shell laws): its model states the assumption as a hypothesis, which, like the rest of the
+  model, this does not check against the law."
+  ([section bundle-laws] (verify section bundle-laws {}))
   ([{:keys [export laws certificates shell] :as section} bundle-laws shell-laws]
    (if (or (not (valid-law-entries? laws))
            (and (empty? laws) (or (nil? shell) (some? export) (some? certificates))))

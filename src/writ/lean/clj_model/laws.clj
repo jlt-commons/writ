@@ -720,7 +720,7 @@
         (set? f) (set (map throws-free f))
         :else f))
 
-(defn- says-throws? [prop]
+(defn says-throws? [prop]
   (let [[bs body] (leading-foralls prop)]
     (boolean (some writ-throws? (tree-seq coll? seq (mark-throws body (map first bs)))))))
 
@@ -842,9 +842,13 @@
   from Init each time, so its names are the same whatever ran before), else the process's."
   nil)
 
+(defn- law-mangle [s] (str/replace (str s) #"[^A-Za-z0-9]" "_"))
+
+(defn law-prefix [spec-ns law]
+  (str "law." (law-mangle spec-ns) "." (law-mangle law) "."))
+
 (defn- kname [spec-ns law i]
-  (let [m #(str/replace (str %) #"[^A-Za-z0-9]" "_")]
-    (str "law." (m spec-ns) "." (m law) "." i "_" (swap! (or *names* counter) inc))))
+  (str (law-prefix spec-ns law) i "_" (swap! (or *names* counter) inc)))
 
 (defn- outcome [kind detail] {:kernel :not-checked :reason kind :detail detail})
 
@@ -956,7 +960,7 @@
              :else (split-or-script! n))
            (catch Throwable t (retry-case! n mode t)))))
 
-(defn- state-override
+(defn state-override
   "The callees source override for a law case's declared vars (`law-fn`'s :state): each fn
    that touches them modelled by its state-passing source (writ.lean.clj-model.state), any
    other as `outer` models it."
@@ -1008,7 +1012,7 @@
 
 (def ^:private same-names '#{writ.spec/same writ.spec.surface/same writ.prove.term/same})
 
-(defn- uses-same? [prop]
+(defn uses-same? [prop]
   (boolean (some same-names (tree-seq coll? seq prop))))
 
 (def plain-rest-assumption

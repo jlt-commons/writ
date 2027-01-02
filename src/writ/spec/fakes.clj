@@ -11,7 +11,8 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [writ.spec.effects :refer [default-forms-of effects-of]]
-            [writ.spec.gen :refer [draw]]))
+            [writ.spec.gen :refer [draw]]
+            [writ.spec.surface :refer [fail!]]))
 
 (def ^:dynamic *log*
   "The calls of faked fns in the run under way, an atom, or nil."
@@ -217,11 +218,45 @@
        :evidence evidence})
     {:by-law {}}))
 
+(defn validate-shell-law-names!
+  "Fail when `shell-laws` declares any shell law name more than once."
+  [shell-laws]
+  (doseq [[nm entries] (group-by :name shell-laws)
+          :when (< 1 (count entries))]
+    (fail! "shell law `" nm "` is defined more than once; shell law names must be unique"))
+  nil)
+
+(defn shell-law-expectations
+  "{law-name expectation} for every shell law of spec entry `e` (in namespace `spec-ns` with
+  type environment `tenv`), re-derived from the spec's shell declarations and fakes for
+  `writ.bundle.kernel/verify` to hold shell kernel evidence to."
+  [e spec-ns tenv]
+  (validate-shell-law-names! (:shell-laws e))
+  (if (empty? (:shell-laws e))
+    {}
+    (let [sns (the-ns spec-ns)
+          stop (set (map first (:fakes e)))
+          stores (:stores e)
+          fakes (fake-sources e spec-ns)
+          describe (requiring-resolve 'writ.lean.clj-model.describe/describe-law)
+          forget! (requiring-resolve 'writ.lean.clj-model.laws/forget-sources!)]
+      (forget!)
+      (with-bindings {(requiring-resolve 'writ.lean.clj-model.state/*fakes*) fakes}
+        (into {}
+              (for [{:keys [name binders body]} (:shell-laws e)
+                    :let [what (str "shell law `" name "`")
+                          static-err (or (reach-error what sns body stop)
+                                         (first (store-errors what sns stores binders body)))]]
+                [name (if static-err
+                        {:checkable false :why static-err}
+                        (describe spec-ns name (list 'forall binders body) tenv))]))))))
+
 (defn check-shell-with-evidence
   "Each shell law and fault of the spec, run against its fakes; each
   shell law that holds on every run, when opts ask for the kernel, taken
   to it too (:kernel). Returns {:results [...] :kernel-evidence ev}."
   [{:keys [e] :as st}]
+  (validate-shell-law-names! (:shell-laws e))
   (let [sns (the-ns (:writ.spec/ns e))
         fakes (into {} (map (juxt first second)) (:fakes e))
         stop (set (keys fakes))
