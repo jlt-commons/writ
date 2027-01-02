@@ -2038,10 +2038,16 @@ entry, and `:require` is judged on writ's status alone. What a
   part of that charged to the safety stop, without work off the clock. A spec's
   composition (the systems of `writ.lean.reachable`, `.temporal`, `.action` and
   `.action-live`) is built and checked the same way
-  (`writ.lean.reachable/budgeted!`): under the `:kernel` options' limits, as
-  one build, its shared libraries off the clock, and past them `:not-checked`
-  with reason `:budget` or `:timeout`, none of its declarations kept. Neither
-  limit makes a check pass: they only ever stop one.
+  (`writ.spec.behaviour-induction/system-check` over
+  `writ.lean.reachable/budgeted!`): in a session of its own from `base-env` with
+  the shared composition libraries installed once off the clock
+  (`writ.lean.clj-model.laws/in-composition-session`, locking `base-env` and
+  binding `*declaration-scope*`, as `check-laws` does), under the `:kernel`
+  options' limits, as one build, and dropped afterwards so earlier systems never
+  inflate a later composition's heartbeats or leak declarations into the
+  process's session; past the limits it is `:not-checked` with reason `:budget`
+  or `:timeout`, none of its declarations kept. Neither limit makes a check
+  pass: they only ever stop one.
 - The pinned changes that came with counting a traversal's size (writ-3b9): the
   heartbeat budget and the safety stop moved from `writ.kernel.reduce` to
   `writ.kernel.budget` (pinned), which `writ.kernel.expr` needs and

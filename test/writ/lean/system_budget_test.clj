@@ -14,12 +14,15 @@
             [writ.lean.env :as env]
             [writ.lean.name :as name]
             [writ.lean.reachable :as rch]
-            [writ.lean.temporal :as tl]))
+            [writ.lean.temporal :as tl]
+            [writ.spec.behaviour-induction :as induction]))
 
 (use-fixtures :once core-support/isolated-session)
 
 (def ^:private ps '[a b :done])
 (def ^:private ts [{:from 'a :to 'b} {:from 'b :to 'a} {:from 'b :to :done}])
+(def ^:private ps2 '[x y z :end])
+(def ^:private ts2 [{:from 'x :to 'y} {:from 'y :to 'z} {:from 'z :to 'x} {:from 'z :to :end}])
 
 (defn- declared? [n] (some? (env/lookup (a/env) (name/from-string (str n)))))
 
@@ -67,10 +70,49 @@
     (is (not (declared? (str @G ".Theory"))))))
 
 (deftest work-off-the-clock-is-not-charged
-  (laws/ensure-session!)
   (let [install tl/install-library!
+        build! #(tl/spec-system! 'budget-off ps ts #{0} :leads-to false false)
+        plain (induction/system-check {} build!)
         r (with-redefs [tl/install-library! (fn [] (Thread/sleep 400) (install))]
-            (rch/budgeted! config/*max-heartbeats* config/*timeout-ms* #(tl/spec-system! 'budget-off ps ts #{0} :leads-to false false)))]
-    (is (some? (:value r)) (pr-str r))
-    (is (>= (- (:ms r) (:charged-ms r)) 400) (pr-str (dissoc r :value)))
-    (is (pos? (:heartbeats r)) (pr-str (dissoc r :value)))))
+            (induction/system-check {} build!))]
+    (is (= :kernel-checked (:status r)) (pr-str r))
+    (is (>= (- (:ms r) (:charged-ms r)) 400) (pr-str r))
+    (is (pos? (:heartbeats r)) (pr-str r))
+    (is (= (:heartbeats plain) (:heartbeats r)) (pr-str [plain r]))))
+
+(deftest a-composition's-heartbeats-are-history-independent
+  ;; writ-49w (#272): each composition runs in a session of its own from base-env (as
+  ;; check-laws does), so its heartbeats are identical across runs and independent of
+  ;; earlier compositions, and none of its declarations leaks into the process's session.
+  (laws/ensure-session!)
+  (let [before-env (a/env)
+        base @@#'laws/base-env]
+    (doseq [[label build-a build-b]
+            [["reachable" #(rch/spec-system! 'iso-a ps ts)
+              #(rch/spec-system! 'iso-b ps2 ts2)]
+             ["temporal" #(tl/spec-system! 'iso-a ps ts #{0 2} :eventually false false)
+              #(tl/spec-system! 'iso-b ps2 ts2 #{1 3} :leads-to true true)]
+             ["action" #(act/spec-system! 'iso-a ps ts false)
+              #(act/spec-system! 'iso-b ps2 ts2 true)]
+             ["action-live" #(al/recurrent-system! 'iso-a ps ts #{0} false false)
+              #(al/recurrent-system! 'iso-b ps2 ts2 #{1} true true)]]]
+      (testing label
+        ;; A then B vs B then A
+        (let [a1 (induction/system-check {} build-a)
+              b1 (induction/system-check {} build-b)
+              b2 (induction/system-check {} build-b)
+              a2 (induction/system-check {} build-a)
+              n (:heartbeats a1)]
+          (is (every? #(= :kernel-checked (:status %)) [a1 b1 b2 a2]) (pr-str [a1 b1 b2 a2]))
+          (is (pos? n))
+          (is (= (:heartbeats a1) (:heartbeats a2)) "A spends the same heartbeats before and after B")
+          (is (= (:heartbeats b1) (:heartbeats b2)) "B spends the same heartbeats after A and before A")
+          (testing "a budget of exactly those checks it, one fewer stops with :budget"
+            (is (= :kernel-checked (:status (induction/system-check {:max-heartbeats n} build-a))))
+            (is (= [:not-checked :budget]
+                   ((juxt :status :reason) (induction/system-check {:max-heartbeats (dec n)} build-a)))))
+          (testing "nothing leaks into the process's session or mutates base-env"
+            (is (not (declared? (:theorem a1))))
+            (is (not (declared? (:theorem b1))))
+            (is (identical? before-env (a/env)))
+            (is (identical? base @@#'laws/base-env))))))))

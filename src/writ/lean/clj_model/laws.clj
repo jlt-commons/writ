@@ -1128,6 +1128,16 @@
   ;; starts from what an earlier one added
   (atom nil))
 
+(defonce ^:private base-structs
+  ;; ingest/structure-registry as built with base-env
+  (atom {}))
+
+(defonce ^:private composition-env
+  ;; {:base base-env :env e :structs s}: base-env with the composition libraries
+  ;; (reachable, temporal, action, action-live) installed off the clock, once per base-env.
+  ;; Fixed once built, so no composition starts from what an earlier one added
+  (atom nil))
+
 (defonce ^:private lemma-env
   ;; model-env with the lemmas of the model's ops the checks so far needed (proof/*shared*):
   ;; made once, and taken from here into a check's own env only for the ops it uses. No
@@ -1143,17 +1153,18 @@
    call takes a half-built session for a ready one (ensure-session! knows one by the model's
    CljM.decSym)."
   []
-  (let [e (config/off-the-clock
-           #(a/atomically
-             (fn []
-               (a/init!)
-               (binding [a/*verbose* false]
-                 (m/install-model!)
-                 (b/install-codecs!)
-                 (proof/install-library!))
-               @state/lean-env)))]
+  (let [[e structs] (config/off-the-clock
+                     #(a/atomically
+                       (fn []
+                         (a/init!)
+                         (binding [a/*verbose* false]
+                           (m/install-model!)
+                           (b/install-codecs!)
+                           (proof/install-library!))
+                         [@state/lean-env @ingest/structure-registry])))]
     (reset! model-env e)
     (reset! lemma-env e)
+    (reset! base-structs structs)
     (reset! base-env e)))
 
 (defn- model-session? [e] (boolean (and e (env/lookup e (name/from-string "CljM.decSym")))))
@@ -1171,17 +1182,19 @@
     :ready))
 
 (defn- in-own-session
-  "f's value, f run in a session of its own that starts from env `e`: its env and structure
-   registry are private, so none of f's declarations reaches the process's session, and no
-   build another thread commits there meanwhile is lost or seen."
-  [e f]
-  (let [env (atom e)
-        structs (atom @ingest/structure-registry)]
-    (binding [state/lean-env env
-              a/ansatz-env env
-              ingest/structure-registry structs
-              a/structure-registry structs]
-      (f))))
+  "f's value, f run in a session of its own that starts from env `e` (and structure registry
+   `structs`, default the current one): its env and structure registry are private, so none
+   of f's declarations reaches the process's session, and no build another thread commits
+   there meanwhile is lost or seen."
+  ([e f] (in-own-session e @ingest/structure-registry f))
+  ([e structs f]
+   (let [env (atom e)
+         structs (atom structs)]
+     (binding [state/lean-env env
+               a/ansatz-env env
+               ingest/structure-registry structs
+               a/structure-registry structs]
+       (f)))))
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────
 
@@ -1396,13 +1409,48 @@
       (seq certs) (assoc :certificates certs))))
 
 (defn- shared-declaration?
-  "Is ci a declaration every check shares, base-env's or lemma-env's, not one a check made
-  for itself? collect-axioms keeps only these process-wide (writ.lean.core/*declaration-scope*):
-  a check's own models and theorems go with it (writ-c7d.164)."
+  "Is ci a declaration every check shares, base-env's, lemma-env's or composition-env's, not
+  one a check made for itself? collect-axioms keeps only these process-wide
+  (writ.lean.core/*declaration-scope*): a check's own models, systems and theorems go with
+  it (writ-c7d.164)."
   [ci]
   (let [n (:name ci)]
     (boolean (or (identical? ci (some-> @base-env (env/lookup n)))
-                 (identical? ci (some-> @lemma-env (env/lookup n)))))))
+                 (identical? ci (some-> @lemma-env (env/lookup n)))
+                 (identical? ci (some-> @composition-env :env (env/lookup n)))))))
+
+(defn- ensure-composition-base!
+  "The composition libraries (reachable, temporal, action, action-live) installed once off
+   the clock on top of base-env: {:base base-env :env e :structs s}."
+  []
+  (when-not @base-env (in-own-session nil {} build-session!))
+  (let [b @base-env
+        c @composition-env]
+    (if (and c (identical? b (:base c)))
+      c
+      (let [built (config/off-the-clock
+                   #(in-own-session b @base-structs
+                      (fn []
+                        (reach/install-library!)
+                        ((requiring-resolve 'writ.lean.temporal/install-library!))
+                        ((requiring-resolve 'writ.lean.action/install-library!))
+                        ((requiring-resolve 'writ.lean.action-live/install-library!))
+                        {:base b :env @state/lean-env :structs @ingest/structure-registry})))]
+        (reset! composition-env built)
+        built))))
+
+(defn in-composition-session
+  "f's value, f run in a session of its own starting from the session's base with the
+   composition libraries installed (built once per base-env, off the clock) and dropped
+   after it, as check-laws runs a check: no system an earlier composition built reaches this
+   one or changes its heartbeats, nothing f declares reaches the process's session, and
+   collect-axioms keeps only shared declarations process-wide."
+  [f]
+  (locking base-env
+    (let [{:keys [env structs]} (ensure-composition-base!)]
+      (in-own-session env structs
+                      #(binding [a/*declaration-scope* (a/declaration-scope shared-declaration?)]
+                         (f))))))
 
 (defn check-laws
   "writ's law results of spec `spec-ns` (each with its qualified :prop and :status), each
@@ -1429,8 +1477,8 @@
   ;; check needs them, kept in lemma-env (proof/*shared*), and copied from there into a check's
   ;; env for the ops it uses, the same whichever check made them.  The base stays as built.
   (locking base-env
-    (when-not @base-env (in-own-session nil build-session!))
-    (in-own-session @base-env
+    (when-not @base-env (in-own-session nil {} build-session!))
+    (in-own-session @base-env @base-structs
                     #(binding [*names* (atom 0)
                                proof/*shared* lemma-env
                                a/*declaration-scope* (a/declaration-scope shared-declaration?)]

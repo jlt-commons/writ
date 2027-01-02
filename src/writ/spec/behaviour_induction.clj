@@ -692,8 +692,11 @@
 
 (defn system-check
   "The kernel's check of a spec's composition: build!, its system built and checked (a
-  writ.lean.*/spec-system!), once the model's session is ready, under kernel options kopts'
-  :max-heartbeats and :timeout-ms (writ.lean.config/limits, as a law's) and as one build
+  writ.lean.*/spec-system!), in a session of its own from the session's base
+  (writ.lean.clj-model.laws/in-composition-session, as check-laws runs a check) so its
+  heartbeats and outcome do not depend on what ran earlier in the process and none of its
+  declarations stays in the process's session; under kernel options kopts' :max-heartbeats
+  and :timeout-ms (writ.lean.config/limits, as a law's) and as one build
   (writ.lean.reachable/budgeted!). {:status :kernel-checked :theorem .. :axioms ..} or
   {:status :not-checked :reason ..}, the reason :budget, as a law's, when the heartbeats ran
   out and :timeout when the safety stop did (:detail its message), else the error's message;
@@ -702,15 +705,16 @@
   [kopts build!]
   (let [[max-beats timeout-ms] ((requiring-resolve 'writ.lean.config/limits) kopts)]
     (try
-      ((requiring-resolve 'writ.lean.clj-model.laws/ensure-session!))
-      (let [{:keys [value thrown limit ms charged-ms heartbeats]}
-            ((requiring-resolve 'writ.lean.reachable/budgeted!) max-beats timeout-ms build!)
-            timing {:ms ms :charged-ms charged-ms :heartbeats heartbeats}]
-        (cond (not thrown) (merge value {:status :kernel-checked} timing)
-              limit (merge {:status :not-checked :reason (if (= :heartbeats limit) :budget :timeout)
-                            :detail (ex-message thrown)}
-                           timing)
-              :else (merge {:status :not-checked :reason (ex-message thrown)} timing)))
+      ((requiring-resolve 'writ.lean.clj-model.laws/in-composition-session)
+       (fn []
+         (let [{:keys [value thrown limit ms charged-ms heartbeats]}
+               ((requiring-resolve 'writ.lean.reachable/budgeted!) max-beats timeout-ms build!)
+               timing {:ms ms :charged-ms charged-ms :heartbeats heartbeats}]
+           (cond (not thrown) (merge value {:status :kernel-checked} timing)
+                 limit (merge {:status :not-checked :reason (if (= :heartbeats limit) :budget :timeout)
+                               :detail (ex-message thrown)}
+                              timing)
+                 :else (merge {:status :not-checked :reason (ex-message thrown)} timing)))))
       (catch Throwable t {:status :not-checked :reason (ex-message t)}))))
 
 (defn kernel-reason
