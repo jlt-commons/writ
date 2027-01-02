@@ -33,7 +33,7 @@
     (or (and (t/int-lit? d) (not= [:lit 0] d))
         (true-at? ctx [:call 'not [:call '= d [:lit 0]]]))))
 
-(defn- readable-type?
+(defn readable-type?
   "Is a value of ty a collection, a tuple, a value of a data type or a
   string: what seq takes?"
   [ctx ty]
@@ -533,6 +533,16 @@
            (contains? '#{String None} (second tys)))
     false))
 
+(defn- eq-returns?
+  "Does =, not=, or writ.prove.term/same return at 2 arguments?  Comparing a
+  scalar against any value never invokes sorted-collection comparators;
+  otherwise both operands must be equality-safe."
+  [{:keys [ctx args tys]}]
+  (and (= 2 (count args))
+       (let [[a b] args, [ta tb] tys]
+         (or (ty/scalar? ta) (ty/scalar? tb) (= 'None ta) (= 'None tb)
+             (and (term-eq-safe? ctx a ta) (term-eq-safe? ctx b tb))))))
+
 (defn- entries
   "A table giving each of fs the entry."
   [fs entry]
@@ -546,7 +556,7 @@
     (entries '[not nil? some? true? false? boolean boolean? keyword? symbol? string? char? number?
                integer? map? vector? sequential? set? fn? identity complement]
              (arity 1))
-    (entries '[= not= writ.prove.term/same] (arity 2))
+    (entries '[= not= writ.prove.term/same] eq-returns?)
     (entries '[pos? neg? zero? even? odd? abs inc dec] (both (arity 1) integers?))
     (entries '[+ *] integers?)
     (entries '[- < <= > >= min max] (both some-argument? integers?))

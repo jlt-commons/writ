@@ -268,6 +268,8 @@
                   (= 'Unit ty) [:call '= e t/tnil]
                   (contains? scalar-checks ty) [:call (scalar-checks ty) e]
                   (type-var? tenv ty) [:lit true]
+                  (and (seq? ty) (= 'Vec (first ty)))
+                  (when-let [n (rec ty)] [:if [:call 'vector? e] [:app n e] [:lit false]])
                   :else (when-let [n (rec ty)] [:app n e]))))
             (rec [ty]
               (let [known (:names @out)]
@@ -342,7 +344,8 @@
                                             c (cond (type-var? tenv ty) :any
                                                     (contains? '#{Nat Int} ty) nil
                                                     :else (let [c (check ty rec-var)]
-                                                            (when-not (and (= :app (head c)) (contains? @bad (second c)))
+                                                            (when-not (some #(and (= :app (head %)) (contains? @bad (second %)))
+                                                                            (t/subterms c))
                                                               c)))]
                                       :when c]
                                   [ty c])))))))
@@ -552,13 +555,17 @@
   (boolean (and (:guarded opts) (seq (:ih opts)))))
 
 (defn- those-that-returned
-  "Of induction hypotheses ihs, those that return wherever goal g does:
-  the law may throw at the smaller value, where it says nothing.  Read
-  without the lemmas, whose right sides g may not have run, and with the
-  hypotheses' calls held folded, for g to hold them as they are."
+  "Of induction hypotheses ihs, those that return wherever goal g and its
+  ran facts do: the law may throw at the smaller value, where it says
+  nothing.  Read without the lemmas, whose right sides g may not have
+  run, and with the hypotheses' calls held folded, for g to hold them as
+  they are."
   [ctx ihs g]
   (let [ctx (reduce rw/hold-calls! (check/contracts-only ctx) (mapcat (juxt :law :lhs) ihs))
-        calls (returns/ran (rw/normalize ctx g))]
+        facts (remove (or (:unran-facts ctx) #{}) (keys (:facts ctx)))
+        calls (into (returns/ran (rw/normalize ctx g))
+                    (mapcat #(returns/ran (rw/normalize ctx %)))
+                    facts)]
     (filterv (fn [{:keys [vars law]}] (and (empty? vars) (check/goal-returns? ctx calls law))) ihs)))
 
 (defn- under-ih

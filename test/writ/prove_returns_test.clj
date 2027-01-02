@@ -448,7 +448,7 @@
       (is (not (ok? '(get-in m x)))))))
 
 (deftest map-and-set-updates-require-unsorted-eq-safe-collections
-  (let [{:keys [ok? ty-of]} (make-core-fn-env)]
+  (let [{:keys [ctx lower ok? ty-of]} (make-core-fn-env)]
     (testing "assoc, dissoc, and merge require unsorted mappings with eq-safe keys"
       (is (ok? '(assoc {} :a 1)))
       (is (ok? '(assoc {:a 1} :b 2)))
@@ -593,6 +593,24 @@
       (is (ok? '(into)))
       (is (ok? '(into n)))
       (is (ok? '(into (list) v)))
+      (is (ok? '(into [] v)))
+      (is (ok? '(into [] m)))
+      (is (ok? '(into [] st)))
+      (is (ok? '(into [] s)))
+      (is (ok? '(into [] tup)))
+      (is (ok? '(into [] nil)))
+      (is (ok? '(into (vec v) m)))
+      (is (ok? '(into (vec v) st)))
+      (is (= (list 'Vec (list ::ty/Entry 'Keyword 'Nat)) (ty-of '(into [] m))))
+      (is (= '(Vec Nat) (ty-of '(into [] st))))
+      (is (not (ok? '(into [] n))) "integer is not readable by :elems")
+      (is (not (ok? '(into [] x))) "Any is not readable by :elems")
+      (is (not= [:call 'nth 'm [:lit 0]] (rw/normalize ctx (lower '(nth (into [] m) 0))))
+          "nth-rule must not drop [:elems m] on maps")
+      (is (not= [:call 'nth 'm [:lit 0]] (rw/normalize ctx (lower '(nth (vec m) 0))))
+          "nth-rule must not drop [:elems m] on maps")
+      (is (not= [:call 'nth 'st [:lit 0]] (rw/normalize ctx (lower '(nth (into [] st) 0))))
+          "nth-rule must not drop [:elems st] on sets")
       (is (ok? '(into #{} v)))
       (is (ok? '(into (hash-set) v)))
       (is (ok? '(into (set v) v)))
@@ -630,12 +648,18 @@
       (is (ok? '(merge-with +)))
       (is (ok? '(merge-with + m)))
       (is (ok? '(merge-with + {:a 1} {:a 2})))
+      (is (ok? '(merge-with = {:a 1} {:a m})) "scalar-vs-sorted-map equality never invokes comparators")
+      (is (ok? '(merge-with = {:a {1 2}} {:a {3 4}})) "eq-safe unsorted maps compare safely")
+      (is (ok? '(merge-with not= {:a 1} {:a 2})))
       (is (ok? '(merge-with + (hash-map :a 1) (hash-map :b 2))))
       (is (ok? '(merge-with + {} {:a 1})))
       (is (ok? '(merge-with 0 {} {:a 1})))
       (is (ok? '(merge-with 0 nil {:a 1})))
       (is (ok? '(merge-with + nil {:a 1})))
       (is (not (ok? '(merge-with))))
+      (is (not (ok? '(merge-with = {:a {1 2}} {:a m}))) "map equality against bare Map may invoke sorted-map comparator")
+      (is (not (ok? '(merge-with not= {:a {1 2}} {:a m}))) "not= against bare Map may invoke sorted-map comparator")
+      (is (not (ok? '(merge-with (fn [a b] (writ.prove.term/same a b)) {:a {1 2}} {:a m}))) "same against bare Map may invoke sorted-map comparator")
       (is (not (ok? '(merge-with + (hash-map {:a 1} 0) (hash-map m 1)))) "merged map key may throw on =")
       (is (not (ok? '(merge-with 0 {} ma))) "sorted Map Any Int may collide hash-equal distinct keys")
       (is (not (ok? '(merge-with 0 {} m))) "bare Map Keyword Nat may be a custom-comparator sorted-map")
@@ -658,6 +682,29 @@
 
 (deftest map-and-set-constructors-and-distinct-require-eq-safe-keys-and-elements
   (let [{:keys [ok?]} (make-core-fn-env)]
+    (testing "=, not=, and writ.prove.term/same require scalar or eq-safe operands"
+      (is (ok? '(= 1 m)))
+      (is (ok? '(= m :a)))
+      (is (ok? '(= nil m)))
+      (is (ok? '(= "a" x)))
+      (is (ok? '(not= 1 m)))
+      (is (ok? '(not= :a x)))
+      (is (ok? '(writ.prove.term/same 1 m)))
+      (is (ok? '(writ.prove.term/same nil ma)))
+      (is (ok? '(= [1 2] v)))
+      (is (ok? '(= {:a 1} {:b 2})))
+      (is (ok? '(not= {:a 1} (hash-map :b 2))))
+      (is (ok? '(writ.prove.term/same {:a 1} {:b 2})))
+      (is (ok? '(= #{1} #{2})))
+      (is (not (ok? '(= {:a 1} m))) "bare Map may be a sorted-map")
+      (is (not (ok? '(= {1 2} m))) "bare Map may be a sorted-map")
+      (is (not (ok? '(= m {:a 1}))) "bare Map may be a sorted-map")
+      (is (not (ok? '(not= {:a 1} m))) "bare Map may be a sorted-map")
+      (is (not (ok? '(not= m m))) "two bare Maps may invoke comparator")
+      (is (not (ok? '(writ.prove.term/same {:a 1} m))) "same calls contains? on bare Map")
+      (is (not (ok? '(writ.prove.term/same #{1} st))) "same calls contains? on bare Set")
+      (is (not (ok? '(= [{:a 1}] [m]))) "nested bare Map may throw on =")
+      (is (not (ok? '(= x x))) "Any operands may hold sorted collections"))
     (testing "hash-map, array-map, hash-set, zipmap, set, and distinct"
       (is (ok? '(hash-map :a 1 :b m)) "non-eq-safe values are allowed when keys are eq-safe")
       (is (ok? '(array-map {:a 1} 0 {:b 2} 1)))
@@ -700,7 +747,24 @@
         (is (not (ty/eq-safe? tenv '(Set Nat))))
         (is (not (ty/eq-safe? tenv '{:a Nat})))
         (is (not (ty/eq-safe? tenv 'Any)))
-        (is (not (ty/eq-safe? tenv (list ::ty/HashMap 'Keyword '(Map Keyword Nat)))))))))
+        (is (not (ty/eq-safe? tenv (list ::ty/HashMap 'Keyword '(Map Keyword Nat)))))))
+    (testing "whole-type? accepts strict types and rejects potentially lazy ones"
+      (let [tenv '{Scan {:arity 0 :params [] :ctors {Take {:fields [Nat]} None {:fields [Nat]}}}
+                   Tree {:arity 0 :params [] :ctors {leaf {:fields [Int]} node {:fields [Tree Tree]}}}
+                   LazyTree {:arity 0 :params [] :ctors {lleaf {:fields [(List Int)]}}}}]
+        (is (ty/whole-type? tenv 'Nat))
+        (is (ty/whole-type? tenv 'Nil))
+        (is (ty/whole-type? tenv 'Scan))
+        (is (ty/whole-type? tenv 'Tree))
+        (is (ty/whole-type? tenv '(Vec Int)))
+        (is (ty/whole-type? tenv '(Map Keyword Nat)))
+        (is (ty/whole-type? tenv '(Set Nat)))
+        (is (not (ty/whole-type? tenv 'Any)))
+        (is (not (ty/whole-type? tenv '(List Int))))
+        (is (not (ty/whole-type? tenv '(Vec Any))))
+        (is (not (ty/whole-type? tenv '(Tuple Nat Keyword))))
+        (is (not (ty/whole-type? tenv '{:a Nat})))
+        (is (not (ty/whole-type? tenv 'LazyTree)))))))
 
 (deftest sequence-and-collection-core-fns-return-check
   (let [{:keys [ok?]} (make-core-fn-env)]
@@ -794,7 +858,7 @@
                     (if (vector? w) 1 0)
                     (if (vector? w) 1 (vec-flag (rest w)))))]
         [defs own] (prover/definitions [['h.vec-lem forms]])
-        recs (sc/recognizers {} '[(Vec Int) (List Int)])
+        recs (sc/recognizers {} '[(Vec Int) (List Int) (Vec (Vec Int)) (Tuple (Vec Int) Int)])
         rules (sc/lemma-rules {:name 'vec-only
                                :prop '(forall [w (Vec Int)] (= (h.vec-lem/vec-flag w) 1))}
                               defs {} own)
@@ -809,24 +873,44 @@
                          :return-cache (atom [])})]
     (is (= 1 (count rules)))
     (testing "form-has-type? / has-type? rejects non-vectors for (Vec Int) while keeping (List Int)"
+      (is (not (rw-known/has-type? ctx '(Vec Int) (lower '()))))
+      (is (not (rw-known/has-type? ctx '(Vec Int) (lower '(list)))))
+      (is (not (rw-known/has-type? ctx '(Vec Int) (lower '(list 1 2)))))
       (is (not (rw-known/has-type? ctx '(Vec Int) (lower '(rest xs)))))
       (is (not (rw-known/has-type? ctx '(Vec Int) (lower '(rest v)))))
       (is (not (rw-known/has-type? ctx '(Vec Int) (lower '(filter pos? v)))))
       (is (not (rw-known/has-type? ctx '(Vec Int) (lower '(map inc v)))))
       (is (not (rw-known/has-type? ctx '(Vec Int) [:sq 'tail])))
+      (is (rw-known/has-type? ctx '(List Int) (lower '())))
+      (is (rw-known/has-type? ctx '(List Int) (lower '(list 1 2))))
       (is (rw-known/has-type? ctx '(List Int) (lower '(rest xs))))
       (is (rw-known/has-type? ctx '(List Int) [:sq 'tail]))
       (is (rw-known/has-type? ctx '(Vec Int) 'v))
+      (is (rw-known/has-type? ctx '(Vec Int) (lower '[])))
       (is (rw-known/has-type? ctx '(Vec Int) (lower '[1 2])))
       (is (rw-known/has-type? ctx '(Vec Int) (lower '(vec xs))))
       (is (rw-known/has-type? ctx '(Vec Int) [:sq 'tail :vector])))
-    (testing "(Vec Int)-typed lemma does not instantiate on (rest xs) or a non-vector symbolic tail"
+    (testing "nested (Vec Int) inside compound recognizers rejects non-vector elements"
+      (is (not (rw-known/has-type? ctx '(Vec (Vec Int)) (lower '[()]))))
+      (is (not (rw-known/has-type? ctx '(Vec (Vec Int)) (lower '[(list 1 2)]))))
+      (is (not (rw-known/has-type? ctx '(Tuple (Vec Int) Int) (lower '[() 1]))))
+      (is (not (rw-known/has-type? ctx '(Tuple (Vec Int) Int) (lower '[(list 1 2) 1]))))
+      (is (rw-known/has-type? ctx '(Vec (Vec Int)) (lower '[[]])))
+      (is (rw-known/has-type? ctx '(Vec (Vec Int)) (lower '[[1 2]])))
+      (is (rw-known/has-type? ctx '(Vec (Vec Int)) (lower '[v])))
+      (is (rw-known/has-type? ctx '(Tuple (Vec Int) Int) (lower '[[] 1])))
+      (is (rw-known/has-type? ctx '(Tuple (Vec Int) Int) (lower '[[1 2] 1])))
+      (is (rw-known/has-type? ctx '(Tuple (Vec Int) Int) (lower '[v 1]))))
+    (testing "(Vec Int)-typed lemma does not instantiate on concrete lists, (rest xs), or non-vector tails"
+      (is (nil? (rw-known/lemma-rewrite ctx (lower '(h.vec-lem/vec-flag ())))))
+      (is (nil? (rw-known/lemma-rewrite ctx (lower '(h.vec-lem/vec-flag (list 1 2))))))
       (is (nil? (rw-known/lemma-rewrite ctx (lower '(h.vec-lem/vec-flag (rest xs))))))
       (is (nil? (rw-known/lemma-rewrite ctx (lower '(h.vec-lem/vec-flag (rest v))))))
       (is (nil? (rw-known/lemma-rewrite ctx (lower '(h.vec-lem/vec-flag (filter pos? v))))))
       (is (nil? (rw-known/lemma-rewrite ctx [:app 'h.vec-lem/vec-flag [:sq 'tail]]))))
     (testing "(Vec Int)-typed lemma still instantiates on proven vectors"
       (is (= [:lit 1] (rw-known/lemma-rewrite ctx (lower '(h.vec-lem/vec-flag v)))))
+      (is (= [:lit 1] (rw-known/lemma-rewrite ctx (lower '(h.vec-lem/vec-flag [])))))
       (is (= [:lit 1] (rw-known/lemma-rewrite ctx (lower '(h.vec-lem/vec-flag [1 2])))))
       (is (= [:lit 1] (rw-known/lemma-rewrite ctx (lower '(h.vec-lem/vec-flag (vec xs))))))
       (is (= [:lit 1] (rw-known/lemma-rewrite ctx [:app 'h.vec-lem/vec-flag [:sq 'tail :vector]]))))))

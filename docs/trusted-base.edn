@@ -160,27 +160,27 @@
   {:path "src/writ/proposition.clj"
    :sha256 "001b415952ad4dc687a42830c30f59ae70a78292de5304df1dc000dcf0a7f8b1"}
   {:path "src/writ/prove.clj"
-   :sha256 "8f4160e56be1e7091b813d4133330a355b7ea1f7b24a170d988458009ff8a1fe"}
+   :sha256 "0772da31f72943976d11e4076cf469ea4c4c1ba60409eb1edd97dc84afe95454"}
   {:path "src/writ/prove/check.clj"
    :sha256 "be96aade479cd8a6df226f03c40864da92a7b5dd7ddaa6622352c124631c9e71"}
   {:path "src/writ/prove/ends.clj"
    :sha256 "c481475b9d27502582356f7009c8b1fca1f2e6761c3905dcd510cf000e53121e"}
   {:path "src/writ/prove/returns.clj"
-   :sha256 "ad8cf459ec933c54eb5ec28a124ba91f35b3fb8ec53a7c941a8d4a589b2c53be"}
+   :sha256 "179b5f69237b5cf082fc293a851402fd7ac3dc4a3e759f5d128841927d9a7097"}
   {:path "src/writ/prove/returns/asking.clj"
    :sha256 "91819da36743d661d8cc548dac66cf903b2f6333e2ac9382bd6cf7a33712fdd9"}
   {:path "src/writ/prove/returns/check.clj"
-   :sha256 "29cd2cb979ad21e23cc67231bf1df026318a506777e81817a00af611c64f31e2"}
+   :sha256 "b3b54cf873fcd1448b1314dd6cab8bb636dcd154cca02328e5ee494dff9821de"}
   {:path "src/writ/prove/returns/core.clj"
-   :sha256 "eb8acfe733277361b525bd31e1f4ec9c6ff89c341ad9de7f033653be1410f2f5"}
+   :sha256 "0cee01d126207537c742f56f2fbc8b2ff8dfe3e7332ce2a39b633f21dbb8ca65"}
   {:path "src/writ/prove/returns/infer.clj"
    :sha256 "10588cbb156bf24d5b9c7257cb7f806084a059edd816a83194b4dc88d21ad8fa"}
   {:path "src/writ/prove/returns/types.clj"
-   :sha256 "4f16d10c842371a8ea5949274ce0c4e4eabb8f49210c2fe852c3b16cc5d25318"}
+   :sha256 "d582334f5e66961203901c7fa723c1faa1f9673aecb3de81c7d22397fc7b9472"}
   {:path "src/writ/prove/rewrite.clj"
-   :sha256 "69d0283c51275514b754f238dd202691c45683e2c265d1de94fb2fb945658cd3"}
+   :sha256 "e1f5cafd05e81bd3955d1ef2ed03bf62032e8e4d324d22606c0a248caead9d69"}
   {:path "src/writ/prove/rewrite/known.clj"
-   :sha256 "a898702a42179409879a06479202c0cd80cf18029681667e59ed07a498c8f708"}
+   :sha256 "870da9911c9c8b02226daf2adb581aa376990c26ebfaa511d21942cda4aad18b"}
   {:path "src/writ/prove/rewrite/lazy.clj"
    :sha256 "49edd05a334f663e502010b7e041219b15388f05791ab032ef83f8606cc15984"}
   {:path "src/writ/prove/rewrite/linear.clj"
@@ -190,7 +190,7 @@
   {:path "src/writ/prove/rewrite/rules.clj"
    :sha256 "6a7e10d1b999cba7373a4c6ab210cda577686ff229113dfb30ad3bf55dcad7e7"}
   {:path "src/writ/prove/scheme.clj"
-   :sha256 "a9f9c8dacba2c318e9fc87cec6061d93c28c0ad2ffe63958de32f084c0f9eeee"}
+   :sha256 "76edbb5ed000ee843e33343cdc23f625ad2a2cd143f7aaa06e581b2ca10a8425"}
   {:path "src/writ/prove/smt.clj"
    :sha256 "001a68b29fd630abc912beeb3413416736a7c9f25fce3fb35bfb4b436eef1393"}
   {:path "src/writ/prove/symbolic.clj"

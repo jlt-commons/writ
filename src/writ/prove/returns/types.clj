@@ -187,6 +187,22 @@
         (seq? ty) (apply list (map #(subst-type sub %) ty))
         :else ty))
 
+(defn- data-fields-ok?
+  "Does every constructor field of data type b satisfy pred under tenv?"
+  [tenv b seen pred]
+  (let [h (if (seq? b) (first b) b)
+        args (when (seq? b) (rest b))
+        d (when (symbol? h) (get tenv h))]
+    (boolean
+      (and (:ctors d)
+           (= (count (:params d)) (count args))
+           (let [sub (zipmap (:params d) args)
+                 seen' (conj seen b)]
+             (every? (fn [[_ info]]
+                       (every? #(pred tenv (subst-type sub %) seen')
+                               (:fields info)))
+                     (:ctors d)))))))
+
 (defn eq-safe?
   "Is every value of ty guaranteed never to throw when compared with =
   (recursively free of sorted collections, bare Map/Set/record/Any)?"
@@ -200,19 +216,22 @@
            (tuple-type? b) (every? #(eq-safe? tenv % seen) (rest b))
            (contains? seen b) true
            (> (count seen) 16) false
-           :else
-           (let [h (if (seq? b) (first b) b)
-                 args (when (seq? b) (rest b))
-                 d (when (symbol? h) (get tenv h))]
-             (boolean
-               (and (:ctors d)
-                    (= (count (:params d)) (count args))
-                    (let [sub (zipmap (:params d) args)
-                          seen' (conj seen b)]
-                      (every? (fn [[_ info]]
-                                (every? #(eq-safe? tenv (subst-type sub %) seen')
-                                        (:fields info)))
-                              (:ctors d))))))))))
+           :else (data-fields-ok? tenv b seen eq-safe?)))))
+
+(defn whole-type?
+  "Is every value of ty strict (never holding an unrealized lazy sequence),
+  so that once a call of type ty has returned, all its value holds has
+  returned too?"
+  ([tenv ty] (whole-type? tenv ty #{}))
+  ([tenv ty seen]
+   (let [b (bare ty)]
+     (cond (or (contains? '#{Nil None} b) (scalar? b)) true
+           (or (vec-type? b) (set-of? b)) (whole-type? tenv (second b) seen)
+           (or (map-of? b) (entry-of? b)) (and (whole-type? tenv (nth b 1) seen)
+                                               (whole-type? tenv (nth b 2) seen))
+           (contains? seen b) true
+           (> (count seen) 16) false
+           :else (data-fields-ok? tenv b seen whole-type?)))))
 
 (defn elem
   "The type of the elements of a value of ty."
