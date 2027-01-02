@@ -88,10 +88,13 @@
       (let [[a b] args]
         (cond
           (#{"CljM.eq" "CljM.eqS" "CljM.numEq"} hn)
-          (cond (bvar-at? a depth) (closed-vlong b)
-                (bvar-at? b depth) (closed-vlong a))
+          (cond
+            (bvar-at? a depth) (closed-vlong b)
+            (bvar-at? b depth) (closed-vlong a)
+            :else nil)
           (#{"CljM.eqLong" "CljM.numEqL"} hn)
-          (when (and (bvar-at? b depth) (not (e/has-loose-bvars? a))) a))))))
+          (when (and (bvar-at? b depth) (not (e/has-loose-bvars? a))) a)
+          :else nil)))))
 
 (defn- find-vlong-cmp [x depth]
   (or (match-vlong-cmp x depth)
@@ -476,7 +479,8 @@
     (let [[_ _ _ _ a b] (const-app? x "HAdd.hAdd" 6)]
       (cond
         (= a base) (int-lit-val b)
-        (= b base) (int-lit-val a)))
+        (= b base) (int-lit-val a)
+        :else nil))
     (const-app? x "HSub.hSub" 6)
     (let [[_ _ _ _ a b] (const-app? x "HSub.hSub" 6)]
       (when (= a base) (some-> (int-lit-val b) -')))
@@ -493,7 +497,8 @@
       (let [[_ _ _ _ a b] (const-app? x "HAdd.hAdd" 6)]
         (cond
           (e/fvar? a) (int-lit-val b)
-          (e/fvar? b) (int-lit-val a)))
+          (e/fvar? b) (int-lit-val a)
+          :else nil))
       (const-app? x "HSub.hSub" 6)
       (let [[_ _ _ _ a b] (const-app? x "HSub.hSub" 6)]
         (when (e/fvar? a) (some-> (int-lit-val b) -')))

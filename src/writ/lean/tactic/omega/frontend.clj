@@ -830,7 +830,9 @@
             ;; stuck brecOn blob and lose the quotient. Def-eq, so the proof still checks.
             (and (e/const? head) (not (contains? arithmetic-heads head-name)))
             (when-let [unfolded (delta-to-arithmetic st expr)]
-              (reify-term st table unfolded)))))
+              (reify-term st table unfolded))
+
+            :else nil)))
       (let [expr-whnf (tc/cached-whnf st expr)
             N (:nat-name omega-names)]
         (cond
