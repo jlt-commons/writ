@@ -2605,9 +2605,10 @@ Float/Double conformance aligned to floats only (#305):
   preserving numeric `(Or ...)` unions with nested `Or` flattening in `erase`,
   and keeping `Any!` when `erase` widens a mixed non-numeric `Or` containing a
   NaN-bearing type), and allow widening from finite
-  `Float`/`Double` to unrestricted `Float!`/`Double!` but never vice versa. Non-constant float arithmetic over
-  finite `Float`/`Double` operands continues to infer `Double` (upgrading to
-  `Double!` whenever any operand carries `Float!`/`Double!`/`Any!`), because
+  `Float`/`Double` to unrestricted `Float!`/`Double!` but never vice versa. Non-constant float arithmetic and division over
+  finite `Float`/`Double` operands continue to infer `Double` (upgrading to
+  `Double!` whenever any operand carries `Float!`/`Double!`/`Any!`, or `Any`
+  which admits `##Inf`/`##-Inf`), because
   existing finite-`Double` specs such as `writ.spec-demo.hypot-spec`
   (`(Math/sqrt (+ (* x x) (* y y)))` with `(assume Math/sqrt [Double -> Double])`
   and `[Coord Double -> Length]`) require arithmetic on finite `Double` values

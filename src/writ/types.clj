@@ -340,6 +340,12 @@
                  (some #(contains? finite-float-types %) ms) 'Double)]
     (numeric-union int-ty flt-ty)))
 
+(defn- nonfinite-operand?
+  "Whether an operand type may carry a non-finite float: Any admits ##Inf/##-Inf
+  and nan-types also admit ##NaN."
+  [t]
+  (or (kind/nan-type? t) (= 'Any t)))
+
 (defn- numeric-ret [f args]
   (if (contains? '#{max min} f)
     (or (join-numeric args)
@@ -347,7 +353,7 @@
     (let [ms (numeric-members args)]
       (cond
         (some definite-float? args)
-        (if (some kind/nan-type? ms) 'Double! 'Double)
+        (if (some nonfinite-operand? ms) 'Double! 'Double)
         (empty? args) 'Int
         (and (seq ms) (every? #(contains? numeric-types %) ms)) (mixed-arith-ret f args ms)
         (some kind/nan-type? ms) 'Any!
@@ -358,7 +364,7 @@
   (let [ms (numeric-members args)]
     (cond
       (some definite-float? args)
-      (if (some kind/nan-type? ms) 'Double! 'Double)
+      (if (some nonfinite-operand? ms) 'Double! 'Double)
       (some kind/nan-type? ms) 'Any!
       :else data)))
 

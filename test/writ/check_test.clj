@@ -573,6 +573,18 @@
             '[Double Float Int Nat Bool] '[Double! Float!]]
            ['[x :- Any!] '((+ (+ x 1) 1.0)) #"has type Double!"
             '[Double Float Int Nat Bool] '[Double! Float!]]
+           ['[x :- Any] '((+ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((+ 1.0 x)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((/ 1.0 x)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Any Double)] '((+ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Any Double)] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
            ['[x :- (Or Int Double!)] '((/ x 2)) #"has type Any!"
             '[Double Float Double! Int Nat Bool (Or Int Double!)] '[Any! Any]]
            ['[x :- (Or Int Double!)] '((+ (/ x 2) 1.0)) #"has type Double!"
@@ -583,6 +595,9 @@
         (is (re-find expected-re m) m)))
     (doseq [ret accepted-rets]
       (is (w/check 'ok-div params (list* ':- ret body)) (str params " -> " ret " " body))))
+  (testing "unannotated operands in float arithmetic/division stay Double"
+    (is (w/check 'ok-unann-add '[x] '(:- Double (+ x 1.0))))
+    (is (w/check 'ok-unann-div '[x] '(:- Double (/ x 1.0)))))
   (testing "exact integer/ratio division without definite float operands stays data (no false Int/Double/Double! narrowing)"
     (is (= writ.types/data (#'writ.types/div-ret '[(Or Int Double) Nat])))
     (is (= writ.types/data (#'writ.types/div-ret '[Int Int])))
