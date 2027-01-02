@@ -140,3 +140,65 @@
     (is (= 5 (count (filter :recursive? (vals shown)))))
     (doseq [[q d] defs :let [d2 (get shown (symbol "shown.types" (name q)))] :when (:recursive? d2)]
       (is (= '[Any] (:ends d) (:ends d2)) (str q)))))
+
+(deftest large-literal-bounds-do-not-exhaust-memory
+  (let [forms '[(ns ends.big)
+                (defn big-long [n] (if (> n 9223372036854775800) (big-long (dec n)) 0))
+                (defn big-int [n] (if (> n 100000000000000000000N) (big-int (dec n)) 0))]
+        [defs] (prover/definitions [['ends.big forms]])]
+    (is (= '[Any] (:ends (defs 'ends.big/big-long))))
+    (is (= '[Any] (:ends (defs 'ends.big/big-int))))))
+
+(deftest breaking-a-nat-invariant-rejects-zero-guarded-descent
+  (let [forms '[(ns ends.nat)
+                (defn breaks-nat [j i]
+                  (if (pos? j)
+                    (breaks-nat (dec j) -1)
+                    (if (zero? i) 0 (breaks-nat j (dec i)))))
+                (defn breaks-coll-nat [v n]
+                  (if (empty? v)
+                    (if (= n 0) 0 (breaks-coll-nat v (dec n)))
+                    (breaks-coll-nat (rest v) (dec n))))
+                (defn breaks-loop-nat [n]
+                  (loop [j n i 0]
+                    (if (pos? j)
+                      (recur (dec j) -1)
+                      (if (zero? i) 0 (recur j (dec i))))))
+                (defn breaks-nested-nat [n]
+                  (loop [a n b 0]
+                    (if (pos? a)
+                      (recur (dec a) -1)
+                      (loop [c b]
+                        (if (zero? c) 0 (recur (dec c)))))))
+                (defn valid-loop-dec [v]
+                  (loop [xs v n 0]
+                    (if (empty? xs) n (recur (rest xs) (dec n)))))]
+        [defs own] (prover/definitions [['ends.nat forms]])
+        ctx {:defs defs :own own :tenv {} :target 'ends.nat :allow-vacuous true}
+        ret? (fn [types form]
+               (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                 (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+    (is (nil? (:ends (defs 'ends.nat/breaks-nat))))
+    (is (nil? (:ends (defs 'ends.nat/breaks-coll-nat))))
+    (is (not (ret? '{n Nat} '(ends.nat/breaks-loop-nat n))))
+    (is (not (ret? '{n Nat} '(ends.nat/breaks-nested-nat n))))
+    (is (ret? '{v (Vec Int)} '(ends.nat/valid-loop-dec v)))))
+
+(deftest mutual-recursion-propagates-and-preserves-nat-invariants
+  (let [forms '[(ns ends.mutual-nat)
+                (declare mg mg2)
+                (defn mf [n] (mg n))
+                (defn mg [n] (if (zero? n) 0 (mf (dec n))))
+                (defn mf2 [a b] (if (pos? a) (mg2 (dec a) -1) 0))
+                (defn mg2 [x y] (if (zero? y) 0 (if (pos? x) (mf2 (dec x) y) (mg2 x (dec y)))))]
+        [defs own] (prover/definitions [['ends.mutual-nat forms]])
+        ctx {:defs defs :own own :tenv {} :target 'ends.mutual-nat :allow-vacuous true}
+        ret? (fn [types form]
+               (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                 (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+    (is (= '[Nat] (:ends (defs 'ends.mutual-nat/mf))))
+    (is (= '[Nat] (:ends (defs 'ends.mutual-nat/mg))))
+    (is (ret? '{n Nat} '(ends.mutual-nat/mf n)))
+    (is (not (ret? '{n Int} '(ends.mutual-nat/mf n))))
+    (is (nil? (:ends (defs 'ends.mutual-nat/mf2))))
+    (is (nil? (:ends (defs 'ends.mutual-nat/mg2))))))

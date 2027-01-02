@@ -35,7 +35,9 @@
             [writ.check.ast :refer [fail! qname-of ast-children walk-ast ref?
                                     display gensym? named-fns]]
             [writ.check.descent :refer [test-facts case-clause-facts
-                                        check-descent! term-info]]))
+                                        check-descent! term-info
+                                        group-call-entry group-terminates?
+                                        check-nat-preservation!]]))
 
 (def ^:dynamic *affine*
   "When false, the quantity rules (affinity, erasure, reuse, captures and
@@ -463,43 +465,17 @@
   (and (ref? t) (nil? (namespace (:name t))) (not= (qname-of (:name t)) (qname-of self))
        (contains? (get *groups* (qname-of self)) (qname-of (:name t)))))
 
-(defn- descends-at?
-  "Would a call of nm passing arg as parameter i, every other parameter
-  unchanged, descend?"
-  [nm params arg i facts info]
-  (try (check-descent! nm (assoc (mapv (fn [p] {:op :ref :name p}) params) i arg)
-                       (mapv qname-of params) facts info)
-       true
-       (catch clojure.lang.ExceptionInfo _ false)))
-
 (defn- note-group-call!
   "Note a call, at ast, from self to a fn of its group (itself too): how
   each argument stands to each of self's parameters."
   [ast ctx facts]
   (let [{:keys [self self-params info marked?]} ctx
-        callee (qname-of (:name (:fn ast)))
-        params (vec (filter some? self-params))
-        args (vec (:args ast))]
+        callee (qname-of (:name (:fn ast)))]
     (when-not marked?
       (fail! "`" self "` and `" callee "` call each other: mark them ^{:writ/descend true} so "
              "every call between them is checked to descend"))
     (swap! *group-calls* conj
-           {:from (qname-of self) :to callee
-            :matrix (into {} (for [i (range (count params)), j (range (count args))
-                                   :let [a (nth args j), p (nth params i)
-                                         k (cond (and (ref? a) (= (qname-of (:name a)) (qname-of p))) :equal
-                                                 (descends-at? self params a i facts info) :strict)]
-                                   :when k]
-                               [[i j] k]))})))
-
-(defn- acyclic?
-  "Has the graph of edges [from to] no cycle?"
-  [edges]
-  (let [succ (reduce (fn [m [a b]] (update m a (fnil conj #{}) b)) {} edges)]
-    (letfn [(cyclic-from? [n path]
-              (or (contains? path n)
-                  (some #(cyclic-from? % (conj path n)) (get succ n))))]
-      (not-any? #(cyclic-from? % #{}) (keys succ)))))
+           (group-call-entry self callee (vec (filter some? self-params)) (vec (:args ast)) facts info))))
 
 (defn check-groups!
   "Each mutually recursive group of a book terminates: some choice of one
@@ -512,16 +488,8 @@
   [groups calls nparams]
   (doseq [g (distinct (vals groups))]
     (let [members (vec (sort-by str g))
-          es (filter #(contains? g (:from %)) calls)
-          space (reduce * 1 (map #(nparams % 0) members))
-          choices (reduce (fn [acc m] (for [c acc, i (range (nparams m 0))] (assoc c m i)))
-                          [{}] members)
-          ok? (fn [d]
-                (and (every? (fn [{:keys [from to matrix]}] (contains? matrix [(d from) (d to)])) es)
-                     (acyclic? (for [{:keys [from to matrix]} es
-                                     :when (and (not= from to) (= :equal (get matrix [(d from) (d to)])))]
-                                 [from to]))))]
-      (when (or (> space 4096) (not-any? ok? choices))
+          es (filter #(contains? g (:from %)) calls)]
+      (when-not (group-terminates? members es nparams)
         (fail! "`" (first members) "` and `" (second members) "` call each other"
                (when (> (count members) 2) (str ", with `" (clojure.string/join "`, `" (drop 2 members)) "`"))
                ", and no parameter of each never grows on a call between them while shrinking "
@@ -679,7 +647,8 @@
 
 (defn- check-termination*
   [nm params body-ast {:keys [marked? shadow tenv measures requires]}]
-  (let [info (term-info params body-ast shadow tenv)
+  (let [info (assoc (term-info params body-ast shadow tenv)
+                    :nat-used (atom #{}) :nat-calls (atom []))
         ;; a measure outside the linear fragment becomes proof-required
         ;; laws when a spec is there to prove them
         via? (or (contains? *decreases-via* nm)
@@ -694,15 +663,18 @@
                 :measures measures :requires requires :path [] :decreases-via? via?
                 :loop-spec-ast (when (contains? *loop-spec-fns* nm) body-ast)}
                true 0 #{})
+    (check-nat-preservation! info)
     ;; a named local fn owns its recursion the same way: BendTT 2.5 runs the
     ;; descent test at every self-reference, and an fn carries no marker to
     ;; opt out, so its self-calls must descend unconditionally
     (doseq [f (named-fns body-ast)]
-      (let [finfo (term-info (:params f) (:body f) shadow tenv)]
+      (let [finfo (assoc (term-info (:params f) (:body f) shadow tenv)
+                         :nat-used (atom #{}) :nat-calls (atom []))]
         (walk-term (:body f) [(assoc (frame (filter some? (:params f))) :tries 0)]
                    {:nm (qname-of (:name f)) :self (:name f) :self-params (:params f)
                     :marked? true :info finfo}
-                   true 0 #{})))))
+                   true 0 #{})
+        (check-nat-preservation! finfo)))))
 
 (defn ends?
   "Whether each call of fns, a fn that calls itself or loops, or the fns

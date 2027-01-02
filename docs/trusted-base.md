@@ -1368,12 +1368,31 @@ The manifest covers these parts of an end-to-end code claim:
   then in both.
 
   `test/writ/prove_ends_test.clj` holds fns that loop, in each way the check
-  could miss, `prove_returns_test.clj` laws that are false where a hypothesis
-  or a lemma throws, and `prove_returns_cache_test.clj` fns redefined under
-  one cache. `prove_returns_fuzz_test.clj` draws terms from fixed seeds, runs
+  could miss, `prove_ends_fuzz_test.clj` draws seeded recursive definitions
+  and groups (direct integer, direct collection, 2- and 3-fn mutual recursion,
+  `loop`/`recur`, and higher-order callbacks) and runs every accepted fn and
+  call under a step budget across concrete sample inputs, `prove_returns_test.clj`
+  laws that are false where a hypothesis or a lemma throws, and
+  `prove_returns_cache_test.clj` fns redefined under one cache.
+  `prove_returns_fuzz_test.clj` draws terms from fixed seeds, runs
   those said to return, holds each value to its type, and fails unless each
   core fn in the table was accepted in some of them. The fuzz found the
   wrong entries of the first versions; it cannot show there are none left.
+  Termination fuzzing (#313) also uncovered three bugs in the descent and
+  `:ends` checks, fixed in `writ.check.descent`, `writ.check`, and
+  `writ.prove.ends` (all repinned): (1) `descent/at-least` now records a
+  compact `[:at-least c bound]` fact instead of materializing `(range m)`
+  tuples, preventing O(m) hangs/OOMs on large or BigInt literal bounds;
+  (2) `descent/check-nat-preservation!` verifies by greatest fixpoint that any
+  `Nat` parameter or loop binder relied on by a `zero?`-guarded descent stays
+  nonnegative across every loop init and recursive call/recur (closing a
+  soundness bug where a branch shrinking an earlier column passed a negative
+  or unguarded `(dec n)` to a `Nat` column); and (3) `check/check-groups!`
+  checks the same `Nat`-preservation fixpoint across mutually recursive calls
+  while `prove.ends/group-counted` propagates counted parameters across
+  in-group calls, preventing an unguarded passthrough caller from receiving
+  `:ends [Any]` when its mutual callee relies on `Nat` (which previously let
+  `goal-returns?` accept a looping `Int` call).
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

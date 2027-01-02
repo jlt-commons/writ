@@ -239,8 +239,9 @@
 (defn test-facts
   "[then else]: the facts a branch test proves about columns, as sets of
   [:pos c k] / [:nonzero c k] (c minus k is positive / nonzero),
-  [:nonempty place], [:nonnil place], [:eq c v] and [:below c refs] (c is
-  below an integer bound made of the names refs)."
+  [:at-least c bound] (c is at least bound, so c minus j is positive for
+  every j below bound), [:nonempty place], [:nonnil place], [:eq c v] and
+  [:below c refs] (c is below an integer bound made of the names refs)."
   [test info stop]
   (let [h (core-head test info)
         [a b] (:args test)
@@ -283,10 +284,11 @@
 (defn- col-of [e info stop] (place-of (origin e info stop)))
 
 (defn- at-least
-  "e >= m: each depth below m is positive."
+  "e >= m: column c is at least (+ k m), so c minus j is positive for
+  every j below (+ k m)."
   [e m info stop]
-  (if-let [[c k] (num-place e info stop)]
-    (into #{} (for [j (range m)] [:pos c (+ k j)]))
+  (if-let [[c k] (when (pos? m) (num-place e info stop))]
+    #{[:at-least c (+ k m)]}
     #{}))
 
 (def ^:private no-facts [#{} #{}])
@@ -312,7 +314,7 @@
   "test-facts* for a comparison with an integer literal, which bounds the
   other side."
   [h test info stop]
-  (let [int-lit (fn [x] (let [v (lit-val x)] (when (int? v) v)))
+  (let [int-lit (fn [x] (let [v (lit-val x)] (when (integer? v) v)))
         ka (int-lit (first (:args test)))
         kb (int-lit (second (:args test)))
         [a b] (:args test)]
@@ -386,7 +388,12 @@
   (if (num-need? need)
     (let [k (second need)]
       (or (contains? facts [:pos c k])
-          (and (contains? (:nat info) c) (contains? facts [:nonzero c k]))))
+          (some (fn [[kind fc bound]]
+                  (and (= :at-least kind) (= c fc) (< k bound)))
+                facts)
+          (when (and (contains? (:nat info) c) (contains? facts [:nonzero c k]))
+            (when-let [u (:nat-used info)] (swap! u conj c))
+            true)))
     (let [[p need] (if (vector? need) [(second need) (nth need 2)] [[] need])]
       (case need
         :empty (place-proven? #{:nonempty} c p facts)
@@ -394,6 +401,162 @@
         ;; below the column, only reads that keep a collection finite
         :finite (and (contains? (:finite info) c)
                      (every? #(contains? finite-reads (first %)) p))))))
+
+(declare nat-expr?)
+
+(defn- nat-invoke? [t facts info nats]
+  (let [h (core-head t info)
+        args (:args t)]
+    (case h
+      count (= 1 (count args))
+      inc (and (= 1 (count args)) (nat-expr? (first args) facts info nats))
+      (+ * min max) (and (seq args) (every? #(nat-expr? % facts info nats) args))
+      (dec -) (when-let [o (origin t info nats)]
+                (and (numeric-only? o)
+                     (contains? nats (:col o))
+                     (let [pinfo (assoc (dissoc info :nat-used) :nat nats)]
+                       (every? #(proven? % (:col o) facts pinfo) (:needs o)))))
+      false)))
+
+(defn nat-expr?
+  "Whether AST node `t` is guaranteed to evaluate to a nonnegative integer,
+  assuming every name in `nats` holds one and `facts` hold."
+  [t facts info nats]
+  (let [v (lit-val t)]
+    (cond
+      (and (integer? v) (>= v 0)) true
+      (ref? t) (let [n (:name t)]
+                 (or (contains? nats n)
+                     (when-let [init (and (not (contains? (:loops info) n))
+                                          (get (:binds info) n))]
+                       (nat-expr? init facts info nats))))
+      (= :invoke (:op t)) (nat-invoke? t facts info nats)
+      (= :if (:op t))
+      (let [[ft fe] (test-facts (:test t) info nats)]
+        (and (nat-expr? (:then t) (into facts ft) info nats)
+             (nat-expr? (:else t) (into facts fe) info nats)))
+      :else false)))
+
+(defn preserved-nats
+  "The subset of (:nat info) that stays nonnegative across every loop init
+  and every recorded recursive call or recur in (:nat-calls info)."
+  [info]
+  (let [calls (some-> (:nat-calls info) deref)
+        loop-inits (:loop-inits info)]
+    (loop [nats (:nat info)]
+      (let [drop-init (keep (fn [[b init]]
+                              (when (and (contains? nats b)
+                                         (not (nat-expr? init #{} info nats)))
+                                b))
+                            loop-inits)
+            drop-call (for [{:keys [names args idx facts]} calls
+                            j (range (inc idx) (count args))
+                            :let [c (nth names j nil)]
+                            :when (and c (contains? nats c)
+                                       (not (nat-expr? (nth args j) facts info nats)))]
+                        c)
+            bad (into (set drop-init) drop-call)]
+        (if (empty? bad) nats (recur (reduce disj nats bad)))))))
+
+(defn check-nat-preservation!
+  "Every column whose Nat type was relied on for a zero-test descent must
+  stay nonnegative across every loop init and every recursive call or recur."
+  [info]
+  (let [used (some-> (:nat-used info) deref)]
+    (when (seq used)
+      (let [good (preserved-nats info)]
+        (doseq [c (sort-by str used)]
+          (when-not (contains? good c)
+            (fail! "recursive call does not preserve Nat `" (display c)
+                   "`, which another call relies on with a zero test")))))))
+
+(declare check-descent!)
+
+(defn strict-descent
+  "Returns :nat if arg descends at param i relying on Nat, :plain if it
+  descends without Nat, or nil if it does not descend."
+  [nm params arg i facts info]
+  (let [used (atom #{})
+        dinfo (assoc (dissoc info :nat-calls) :nat-used used)
+        args (assoc (mapv (fn [p] {:op :ref :name p}) params) i arg)]
+    (when (try (check-descent! nm args (mapv qname-of params) facts dinfo) true
+               (catch clojure.lang.ExceptionInfo _ false))
+      (if (contains? @used (qname-of (nth params i))) :nat :plain))))
+
+(defn- group-good-nats
+  "Greatest fixpoint of #{[fn-name param-idx]} that stay nonnegative across
+  all calls in es."
+  [fn-infos es]
+  (let [init (into #{} (for [[m {:keys [params info]}] fn-infos
+                             [i p] (map-indexed vector params)
+                             :when (contains? (:nat info) p)]
+                         [m i]))]
+    (loop [nats init]
+      (let [bad (into #{}
+                      (for [{:keys [from to from-params args facts info]} es
+                            :let [dropped (keep-indexed #(when-not (contains? nats [from %1]) %2) from-params)
+                                  local-nats (preserved-nats (update info :nat #(reduce disj % dropped)))]
+                            [j a] (map-indexed vector args)
+                            :when (and (contains? nats [to j])
+                                       (not (nat-expr? a facts info local-nats)))]
+                        [to j]))]
+        (if (empty? bad) nats (recur (reduce disj nats bad)))))))
+
+(defn check-group-nats!
+  "Compute the greatest fixpoint of #{[fn-name param-idx]} preserved as Nat
+  across all calls in es, verify each member's own zero-test descents under
+  that restriction, and return the preserved set."
+  [es]
+  (let [fn-infos (into {} (map (fn [e] [(:from e) {:params (:from-params e) :info (:info e)}])) es)
+        good-nats (group-good-nats fn-infos es)]
+    (doseq [[m {:keys [params info]}] fn-infos
+            :let [dropped (keep-indexed #(when-not (contains? good-nats [m %1]) %2) params)]]
+      (check-nat-preservation! (update info :nat #(reduce disj % dropped))))
+    good-nats))
+
+(defn group-call-entry
+  "Build a *group-calls* entry for a call from `self` to `callee`."
+  [self callee params args facts info]
+  (let [entries (for [i (range (count params)), j (range (count args))
+                      :let [a (nth args j), p (nth params i)
+                            k (if (and (ref? a) (= (qname-of (:name a)) (qname-of p)))
+                                :equal
+                                (strict-descent self params a i facts info))]
+                      :when k]
+                  [[i j] k])]
+    {:from (qname-of self) :to callee
+     :from-params (mapv qname-of params) :args args :facts facts :info info
+     :strict-nat (into #{} (keep (fn [[ij k]] (when (= :nat k) ij))) entries)
+     :matrix (into {} (map (fn [[ij k]] [ij (if (= :equal k) :equal :strict)])) entries)}))
+
+(defn- acyclic?
+  "Has the graph of edges [from to] no cycle?"
+  [edges]
+  (let [succ (reduce (fn [m [a b]] (update m a (fnil conj #{}) b)) {} edges)]
+    (letfn [(cyclic-from? [n path]
+              (or (contains? path n)
+                  (some #(cyclic-from? % (conj path n)) (get succ n))))]
+      (not-any? #(cyclic-from? % #{}) (keys succ)))))
+
+(defn group-terminates?
+  "Whether a mutually recursive group `members` with calls `es` and parameter
+  counts `nparams` admits a valid choice of one parameter per member."
+  [members es nparams]
+  (let [good-nats (check-group-nats! es)
+        space (reduce * 1 (map #(nparams % 0) members))
+        choices (reduce (fn [acc m] (for [c acc, i (range (nparams m 0))] (assoc c m i)))
+                        [{}] members)
+        ok? (fn [d]
+              (and (every? (fn [{:keys [from to matrix strict-nat]}]
+                             (let [ij [(d from) (d to)]]
+                               (and (contains? matrix ij)
+                                    (or (not (contains? strict-nat ij))
+                                        (contains? good-nats [from (d from)])))))
+                           es)
+                   (acyclic? (for [{:keys [from to matrix]} es
+                                   :when (and (not= from to) (= :equal (get matrix [(d from) (d to)])))]
+                               [from to]))))]
+    (and (<= space 4096) (boolean (some ok? choices)))))
 
 (defn- literal-smaller? [a c facts]
   (let [v (lit-val a)]
@@ -482,7 +645,9 @@
                " before the shrinking one must be passed unchanged; put `"
                (display (nth names idx)) "` first in the " where)))
     (when-not (or (literal-smaller? (nth args idx) (nth names idx) facts) (climbs-at? idx))
-      (check-needs! what idx (nth names idx) (:needs (nth os idx)) facts info))))
+      (check-needs! what idx (nth names idx) (:needs (nth os idx)) facts info))
+    (when-let [cs (:nat-calls info)]
+      (swap! cs conj {:what what :names names :args args :idx idx :facts facts}))))
 
 (defn- finite-type?
   "Whether a value of type t is a finite collection.  A record's fields
@@ -554,9 +719,10 @@
 
 (defn- note-loop!
   "Record a loop's bindings in the term-info atoms in st."
-  [{:keys [loops sources nat finite]} n tenv]
+  [{:keys [loops loop-inits sources nat finite]} n tenv]
   (doseq [[b init] (:bindings n)]
     (swap! loops conj b)
+    (swap! loop-inits assoc b init)
     (when (gensym? b)
       (when-let [src (loop-source init)] (swap! sources assoc b src)))
     (when (or (nat-init? b init tenv @nat)
@@ -574,6 +740,7 @@
   (let [tenv (or tenv {})
         st {:binds (atom {})
             :loops (atom #{})
+            :loop-inits (atom {})
             :sources (atom {})
             :nat (atom (into #{} (comp (filter #(= 'Nat (ty/binder-type % tenv)))
                                        (map qname-of))
@@ -589,6 +756,7 @@
           nil)))
     {:binds @(:binds st)
      :loops @(:loops st)
+     :loop-inits @(:loop-inits st)
      :sources @(:sources st)
      :param-types (into {} (map (fn [p] [(qname-of p) (ty/binder-type p tenv)])
                                 (remove #{'&} params)))
