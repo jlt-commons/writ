@@ -47,6 +47,7 @@
             [writ.lean.meta.fvar-subst :as subst]
             [writ.lean.name :as name]
             [writ.lean.tc :as tc]
+            [writ.lean.clj-model.recursion-dep :as rdep]
             [writ.lean.clj-model.recursion-gen :as rgen]
             [writ.lean.tactic.basic :as basic]
             [writ.lean.tactic.extract :as extract]
@@ -753,7 +754,7 @@
           (map-indexed vector templates)))
 
 (defn- next-round-templates [templates entries plan]
-  (let [new-tms (mapv #(if plan (rgen/generalize-template fresh-id (:tm %) plan) (:tm %)) entries)
+  (let [new-tms (mapv #(if plan (rgen/generalize-template fresh-id (:tm %) plan (:from-tm %)) (:tm %)) entries)
         known (set (map template-key templates))
         added (rgen/distinct-templates (remove #(known (template-key %)) new-tms))]
     [new-tms added]))
@@ -825,7 +826,7 @@
         ps (if (seq ctx) (basic/intros ps (mapv second ctx)) ps)]
     (boolean (when-let [ps2 (attempt ps '(omega))] (empty? (:goals ps2))))))
 
-(defn- commit-group! [grp induct mu templates steps env cname]
+(defn- commit-group! [{:keys [grp induct mu templates steps env cname]}]
   (let [k (:k grp)
         gname (str cname ".step")
         env (prove-glue env grp mu templates steps gname)
@@ -840,7 +841,7 @@
 (defn- prove-under-measures
   "The steps of `templates` under the first of `mus` they decrease by, `opts` ({:plan} or
    {:exact? true}) as prove-steps takes it: its success with the measure as :mu, or nil."
-  [grp mus cname unfold opts templates split-keys]
+  [{:keys [grp mus cname unfold opts]} templates split-keys]
   (loop [mus mus templates templates split-keys split-keys]
     (when-let [mu (first mus)]
       (let [res (prove-steps (assoc opts :grp grp :mu mu :cname cname :unfold unfold) templates split-keys)]
@@ -849,22 +850,26 @@
           (seq (:measure res)) (recur (rest mus) (:templates res) (:split-keys res))
           :else nil)))))
 
-(defn- try-generalized-plans [grp init-templates mus res cname unfold]
+(defn- try-generalized-plans [{:keys [grp init-templates mus res cname unfold]}]
   (let [env @state/lean-env]
     (some (fn [{:keys [templates split-keys plan]}]
-            (prove-under-measures grp mus cname unfold {:plan plan}
-                                  (rgen/apply-plan-to-templates fresh-id templates plan) split-keys))
-          (rgen/candidate-plans #(ctx-nonneg? env (:ctx grp) %) (:ctx grp) init-templates res))))
+            (let [mus' (if-let [p-cnt (get-in plan [:quot-rel :p-cnt])]
+                         (let [pref (filter #(= p-cnt (:pos %)) mus)]
+                           (vec (concat pref (remove (set pref) mus))))
+                         mus)]
+              (prove-under-measures {:grp grp :mus mus' :cname cname :unfold unfold :opts {:plan plan}}
+                                    (rgen/apply-plan-to-templates fresh-id templates plan) split-keys)))
+          (rgen/candidate-plans #(ctx-nonneg? env (:ctx grp) %) grp init-templates res))))
 
 (defn- prove-exact-fallback
   "When divergence detection cut exact template discovery short and all generalised plans
    failed, resume exact template discovery without divergence cutoffs so finite scalar
    transitions (e.g. `0 → 1 → 1`) still close."
-  [grp mus res cname unfold]
+  [{:keys [grp mus res cname unfold]}]
   (when (:diverged res)
     (let [[_ added] (next-round-templates (:templates res) (:entries res) nil)]
       (when (seq added)
-        (prove-under-measures grp mus cname unfold {:exact? true}
+        (prove-under-measures {:grp grp :mus mus :cname cname :unfold unfold :opts {:exact? true}}
                               (into (vec (:templates res)) added) (or (:split-keys res) #{}))))))
 
 (defn prove-group!
@@ -885,21 +890,26 @@
         (let [res (prove-steps {:grp grp :mu mu :cname cname :unfold unfold} templates split-keys)]
           (cond
             (:env res)
-            (commit-group! grp induct mu (:templates res) (:steps res) (:env res) cname)
+            (commit-group! {:grp grp :induct induct :mu mu :templates (:templates res)
+                            :steps (:steps res) :env (:env res) :cname cname})
 
             (seq (:measure res))
             (recur (rest mus) (:templates res) (:split-keys res) res)
 
             :else
-            (if-let [g (or (try-generalized-plans grp init-templates mus res cname unfold)
-                           (prove-exact-fallback grp mus res cname unfold))]
-              (commit-group! grp induct (:mu g) (:templates g) (:steps g) (:env g) cname)
-              (if (:failed res)
-                (throw (ex-info (str "clj-model: a recursive call is not closed by the template invariant:\n"
-                                     (str/join "\n" (map pr-str (:failed res))))
-                                {:kind :clj-model/recursion-unproved :goals (:failed res)}))
-                (throw (ex-info "clj-model: the recursive calls' arguments do not close under the templates"
-                                {:kind :clj-model/recursion-unproved :templates (:templates res) :calls (:calls res)}))))))
+            (let [ctx {:grp grp :init-templates init-templates :mus mus :res res :cname cname :unfold unfold}]
+              (if-let [g (or (try-generalized-plans ctx)
+                             (prove-exact-fallback ctx))]
+                (commit-group! {:grp grp :induct induct :mu (:mu g) :templates (:templates g)
+                                :steps (:steps g) :env (:env g) :cname cname})
+                (if-let [dep (and (:failed res) (rdep/prove-dep-group! grp init-templates cname unfold))]
+                  dep
+                  (if (:failed res)
+                    (throw (ex-info (str "clj-model: a recursive call is not closed by the template invariant:\n"
+                                         (str/join "\n" (map pr-str (:failed res))))
+                                    {:kind :clj-model/recursion-unproved :goals (:failed res)}))
+                    (throw (ex-info "clj-model: the recursive calls' arguments do not close under the templates"
+                                    {:kind :clj-model/recursion-unproved :templates (:templates res) :calls (:calls res)}))))))))
         (throw (ex-info (str "clj-model: no measure decreases on every recursive call:\n"
                              (str/join "\n" (map pr-str (:measure last-res))))
                         {:kind :clj-model/recursion-unproved :goals (:measure last-res)}))))))
@@ -943,45 +953,52 @@
    each group is proved once (`prove-group!`, theorems `<base>.rec<i>`), and the script applies
    it, then shows the entry's arguments in the invariant (`clj_model_inv`) and `μ a… < e`
    (simp, omega). Throws when a goal enters no group or a group is not proved."
-  [params prop compute unfold base]
-  (let [env (a/env)
-        pairs (a/parse-params params)
-        goal (:type-ansatz (a/elab-signature env pairs prop))
-        [ps _] (tp/start-proof env goal)
-        ps (basic/intros ps (mapv (comp str first) pairs))
-        ps (reduce run ps compute)
-        found (map (fn [g] (assoc (group-of g) :goal g)) (tp/goals ps))
-        _ (when-let [bad (seq (remove :grp found))]
-            (throw (ex-info (str "clj-model: the default script leaves goals outside a recursive group:\n"
-                                 (str/join "\n" (map (comp pr-str :type :goal) bad)))
-                            {:kind :clj-model/recursion-unproved :goals (map (comp :type :goal) bad)})))
-        groups (reduce (fn [acc {:keys [grp args goal]}]
-                         (let [gk (group-key grp)
-                               tm (template (:lctx goal) (:ctx grp) args)]
-                           (if-let [i (first (keep-indexed (fn [i x] (when (= gk (:key x)) i)) acc))]
-                             (update-in acc [i :templates] conj tm)
-                             (conj acc {:key gk :grp grp :templates [tm]}))))
-                       [] found)
-        fresh-name (fn [] (first (remove #(env/lookup @state/lean-env (nm %))
-                                         (map #(str base ".rec" %) (range)))))
-        names (mapv (fn [{:keys [grp templates]}]
-                      (:name (prove-group! grp (rgen/distinct-templates templates) (fresh-name) unfold)))
-                    groups)
-        key->name (zipmap (map :key groups) names)
-        goal-names (mapv #(get key->name (group-key (:grp %))) found)
-        s (symbol "clj_model")]
-    (vec (concat compute
-                 (cond
-                   (empty? names) nil
-                   (= 1 (count names))
-                   [(list 'all_goals (list 'try (list 'apply (symbol (first names)))))
-                    '(all_goals (try (clj_model_inv)))
-                    (list 'all_goals (list 'try (list 'simp [s])))
-                    '(all_goals (try (omega)))]
-                   :else
-                   (mapcat (fn [n]
-                             [(list 'apply (symbol n))
-                              '(clj_model_inv)
-                              (list 'try (list 'simp [s]))
-                              '(try (omega))])
-                           goal-names))))))
+  ([{:keys [params prop compute unfold base]}]
+   (let [env (a/env)
+         pairs (a/parse-params params)
+         goal (:type-ansatz (a/elab-signature env pairs prop))
+         [ps _] (tp/start-proof env goal)
+         ps (basic/intros ps (mapv (comp str first) pairs))
+         ps (reduce run ps compute)
+         found (map (fn [g] (assoc (group-of g) :goal g)) (tp/goals ps))
+         _ (when-let [bad (seq (remove :grp found))]
+             (throw (ex-info (str "clj-model: the default script leaves goals outside a recursive group:\n"
+                                  (str/join "\n" (map (comp pr-str :type :goal) bad)))
+                             {:kind :clj-model/recursion-unproved :goals (map (comp :type :goal) bad)})))
+         groups (reduce (fn [acc {:keys [grp args goal]}]
+                          (let [gk (group-key grp)
+                                tm (template (:lctx goal) (:ctx grp) args)]
+                            (if-let [i (first (keep-indexed (fn [i x] (when (= gk (:key x)) i)) acc))]
+                              (update-in acc [i :templates] conj tm)
+                              (conj acc {:key gk :grp grp :templates [tm]}))))
+                        [] found)
+         fresh-name (fn [] (first (remove #(env/lookup @state/lean-env (nm %))
+                                          (map #(str base ".rec" %) (range)))))
+         proved (mapv (fn [{:keys [grp templates]}]
+                        (prove-group! grp (rgen/distinct-templates templates) (fresh-name) unfold))
+                      groups)
+         key->proved (zipmap (map :key groups) proved)
+         goal-proved (mapv #(get key->proved (group-key (:grp %))) found)
+         s (symbol "clj_model")
+         close-one (fn [{theorem-name :name :keys [dep?]}]
+                     (if dep?
+                       [(list 'rw [(symbol theorem-name)])
+                        (list 'all_goals (list 'try (list 'simp [s])))
+                        '(all_goals (try (omega)))]
+                       [(list 'apply (symbol theorem-name))
+                        '(clj_model_inv)
+                        (list 'try (list 'simp [s]))
+                        '(try (omega))]))]
+     (vec (concat compute
+                  (cond
+                    (empty? proved) nil
+                    (and (= 1 (count proved)) (not (:dep? (first proved))))
+                    [(list 'all_goals (list 'try (list 'apply (symbol (:name (first proved))))))
+                     '(all_goals (try (clj_model_inv)))
+                     (list 'all_goals (list 'try (list 'simp [s])))
+                     '(all_goals (try (omega)))]
+                    :else
+                    (mapcat close-one goal-proved))))))
+  ([params prop compute unfold base]
+   ;; Compatibility arity for pinned caller `writ.lean.clj-model.boundary/conformance-script`.
+   (recursive-script {:params params :prop prop :compute compute :unfold unfold :base base})))

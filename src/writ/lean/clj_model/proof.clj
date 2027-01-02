@@ -37,6 +37,7 @@
             [writ.lean.clj-model.lists :as lists]
             [writ.lean.clj-model.maps :as maps]
             [writ.lean.clj-model.open :as open]
+            [writ.lean.clj-model.tdiv :as tdiv]
             [writ.lean.clj-model.total :as total]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
@@ -541,6 +542,7 @@
        (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
        (lists/install! simp-set)
        (maps/install! simp-set)
+       (tdiv/install! simp-set)
        (let [env @state/lean-env]
          (add-lemmas! (concat (spelling-lemmas env) (init-lemmas env))))))))
 

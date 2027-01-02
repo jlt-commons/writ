@@ -14,10 +14,16 @@
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees :refer [defmodel]]
             [writ.lean.clj-model.laws :as kl]
+            [writ.lean.clj-model.recursion-dep :as rdep]
             [writ.lean.clj-model.recursion-gen :as rgen]
             [writ.lean.clj-model.translate :as tr]
+            [writ.lean.expr :as e]
+            [writ.lean.level :as lvl]
             [writ.lean.clj-model-support :as s :refer [proves?]]
-            [writ.spec-demo.kernel-rec-lit]))
+            [writ.spec-demo.kernel-rec-lit]
+            [writ.spec-demo.loop-arms]
+            [writ.spec-demo.loop-states]
+            [writ.spec-demo.nat-chain]))
 
 ;; loop/recur over a vector
 (defmodel sum-loop [xs]
@@ -80,6 +86,10 @@
   (if (seq xs) (two-acc (next xs) (inc a) (dec b)) (- a b)))
 (defmodel latch [xs flag]
   (if (seq xs) (latch (next xs) 1) flag))
+(defmodel down2-acc [n acc]
+  (if (>= n 2) (recur (- n 2) (inc acc)) acc))
+(defmodel down2-plus-big [n acc]
+  (if (>= n 2) (recur (- n 2) (inc acc)) (+ 50000000000000000000N acc)))
 
 (def ^:private this-ns 'writ.lean.clj-model-rec-test)
 
@@ -330,3 +340,148 @@
              nil
              (catch clojure.lang.ExceptionInfo caught caught)))
           (ex-message ex)))))
+
+(deftest recursive-quot-laws-check-and-false-twins-are-refused
+  (let [std-axioms #{"Classical.choice" "Quot.sound" "propext"}]
+    (kl/ensure-session!)
+    (testing "non-tail-recursive and tail-recursive quot demo laws check with Init axioms only"
+      (doseq [[sp nm prop]
+              [['writ.spec-demo.nat-chain-spec 'half-halves
+                '(forall [n Nat] (= (writ.spec-demo.nat-chain/half n) (quot n 2)))]
+               ['writ.spec-demo.nat-chain-spec 'half-by-two-halves
+                '(forall [n Nat] (= (writ.spec-demo.nat-chain/half-by-two n) (quot n 2)))]
+               ['writ.spec-demo.nat-chain-spec 'thirds-divides
+                '(forall [n Nat] (= (writ.spec-demo.nat-chain/thirds n) (quot n 3)))]
+               ['writ.spec-demo.loop-arms-spec 'pairs-halves
+                '(forall [n Nat] (= (writ.spec-demo.loop-arms/pairs n) (quot (inc n) 2)))]
+               ['writ.spec-demo.loop-states-spec 'busy-trips-halves
+                '(forall [n Nat] (= (writ.spec-demo.loop-states/busy-trips n) (quot n 2)))]]]
+        (let [r (kl/check-law sp nm prop {} {})]
+          (is (= :checked (:kernel r)) (str nm ": " (pr-str r)))
+          (is (every? std-axioms (:axioms r)) (str nm " axioms: " (pr-str (:axioms r)))))))
+    (testing "false recursive quot twins are refused"
+      (doseq [[sp nm prop]
+              [['writ.spec-demo.nat-chain-spec 'trap-half-3
+                '(forall [n Nat] (= (writ.spec-demo.nat-chain/half n) (quot n 3)))]
+               ['writ.spec-demo.loop-arms-spec 'trap-pairs-bad
+                '(forall [n Nat] (= (writ.spec-demo.loop-arms/pairs n) (quot n 2)))]
+               ['writ.spec-demo.loop-states-spec 'trap-busy-bad
+                '(forall [n Nat] (= (writ.spec-demo.loop-states/busy-trips n) (quot (inc n) 2)))]]]
+        (let [r (kl/check-law sp nm prop {} {})]
+          (is (= :not-checked (:kernel r)) (str nm ": " (pr-str r))))))))
+
+(deftest guarded-non-tail-recursion-drops-dependent-context-cleanly
+  (let [std-axioms #{"Classical.choice" "Quot.sound" "propext"}]
+    (kl/ensure-session!)
+    (testing "guarded non-tail recursion checks cleanly without unbound fvar errors"
+      (let [r (kl/check-law 'writ.spec-demo.nat-chain-spec 'half-guarded-1000
+                            '(forall [n Nat] (=> (< n 1000)
+                                                 (= (writ.spec-demo.nat-chain/half n) (quot n 2))))
+                            {} {})]
+        (is (= :checked (:kernel r)) (pr-str r))
+        (is (every? std-axioms (:axioms r)) (pr-str (:axioms r)))))
+    (testing "guarded non-tail law false without its guard fails cleanly without unbound-fvar kernel errors"
+      (let [r (kl/check-law 'writ.spec-demo.nat-chain-spec 'half-guarded-lt2
+                            '(forall [n Nat] (=> (< n 2)
+                                                 (= (writ.spec-demo.nat-chain/half n) 0)))
+                            {} {})]
+        (is (= :not-checked (:kernel r)) (pr-str r))
+        (is (not= :kernel (:reason r)) (pr-str r))
+        (is (not (str/includes? (str (:detail r)) "fvar")) (pr-str r)))
+      (assert-refuses-modelled!
+       'half-guarded-false-without-guard '[n :- Nat] 'Bool
+       '(fn [n] (if (< n 2)
+                  (if (= (writ.spec-demo.nat-chain/half n) 0) true (throw (ex-info "fail" {})))
+                  true))
+       "guarded non-tail law false without its guard must fail cleanly without an unbound-fvar exception"))
+    (testing "dep-spec-info transitively drops context entries depending on nid and rejects dangling targets"
+      (let [dep-spec-info #'rdep/dep-spec-info
+            nid 101
+            cid 102
+            h1 103
+            h2 104
+            h3 105
+            rid 106
+            nfv (e/fvar nid)
+            cfv (e/fvar cid)
+            ctx [[nid "n" rgen/NatT]
+                 [cid "c" rgen/IntT]
+                 [h1 "h1" (e/app (rgen/c "P1") nfv)]
+                 [h2 "h2" (e/app (rgen/c "P2") (e/fvar h1))]
+                 [h3 "h3" (e/app (rgen/c "P3") cfv)]]
+            mk-q (fn [target]
+                   (e/app* (rgen/c "Option.bind") (e/fvar rid)
+                           (e/lam "v" rgen/V
+                                  (e/app* (rgen/c "CljM.eq") (e/bvar 0)
+                                          (e/app (rgen/c "CljM.V.vlong") target))
+                                  :default)))
+            init-tm {:args [(e/app (rgen/c "CljM.V.vlong") (rgen/int-of-nat nfv))]}
+            base-grp {:k 1 :F (rgen/c "F") :tag (e/lit-nat 0) :r-id rid :ctx ctx}
+            ok (dep-spec-info (assoc base-grp :q-body (mk-q (rgen/int-add (rgen/int-of-nat nfv) cfv)))
+                              [init-tm])
+            bad-target (dep-spec-info (assoc base-grp :q-body (mk-q (e/app (rgen/c "G") (e/fvar h2))))
+                                      [init-tm])
+            bad-F (dep-spec-info (assoc base-grp :F (e/app (rgen/c "F") (e/fvar h1))
+                                        :q-body (mk-q (rgen/int-of-nat nfv)))
+                                 [init-tm])]
+        (is (= [cid h3] (mapv first (:other-ctx ok))))
+        (is (nil? bad-target))
+        (is (nil? bad-F))))))
+
+(deftest int-lit-and-quot-offset-handle-long-min-and-bigint
+  (testing "int-lit and int-lit-val roundtrip Long/MIN_VALUE and BigInt literals without overflow"
+    (let [neg-min (-' Long/MIN_VALUE)
+          big-pos 100000000000000000000N
+          big-neg -100000000000000000000N
+          of-nat-big (e/app* (e/const' (rgen/nm "OfNat.ofNat") [lvl/zero])
+                             rgen/IntT (e/lit-nat big-pos) (rgen/c "inst"))
+          neg-expr (fn [inner]
+                     (e/app* (e/const' (rgen/nm "Neg.neg") [lvl/zero])
+                             rgen/IntT (rgen/c "Int.instNeg") inner))]
+      (doseq [v [0 1 -1 Long/MAX_VALUE Long/MIN_VALUE neg-min big-pos big-neg]]
+        (is (== v (rgen/int-lit-val (rgen/int-lit v))) (str "roundtrip " v)))
+      (is (== big-pos (rgen/int-lit-val of-nat-big)))
+      (is (== neg-min (rgen/int-lit-val (neg-expr (rgen/int-lit Long/MIN_VALUE)))))
+      (is (== big-neg (rgen/int-lit-val (neg-expr (rgen/int-lit big-pos)))))))
+  (testing "quotient offset synthesis handles Long/MIN_VALUE and BigInt offsets/divisors"
+    (let [big-d 100000000000000000000N
+          fresh (atom 9000)
+          fresh-id #(swap! fresh inc)
+          cnt-fv (e/fvar 1)
+          acc-fv (e/fvar 2)
+          mk-vlong #(e/app (rgen/c "CljM.V.vlong") %)
+          qspec {:p-cnt 0 :p-acc 1 :c0 Long/MIN_VALUE :d big-d
+                 :denom (rgen/int-lit big-d)
+                 :rhs (e/app* (rgen/c "Int.tdiv") cnt-fv (rgen/int-lit big-d))
+                 :e-acc rgen/int-zero}
+          plan {:gen-from 0
+                :scalar {0 {:ctor "CljM.V.vlong" :type rgen/IntT :guard-fn nil}
+                         1 {:ctor "CljM.V.vlong" :type rgen/IntT :guard-fn nil}}
+                :quot-rel qspec}
+          root-tm (rgen/generalize-template fresh-id
+                                            {:vars [[1 "n" rgen/IntT] [2 "a" rgen/IntT]]
+                                             :args [(mk-vlong cnt-fv) (mk-vlong acc-fv)]
+                                             :guards []}
+                                            plan)
+          step-tm {:vars [[1 "n" rgen/IntT] [2 "a" rgen/IntT]]
+                   :args [(mk-vlong (rgen/int-sub cnt-fv (rgen/int-lit Long/MIN_VALUE)))
+                          (mk-vlong (rgen/int-add acc-fv rgen/int-one))]
+                   :guards []}
+          child-tm (rgen/generalize-template fresh-id step-tm plan root-tm)]
+      (is (== Long/MIN_VALUE (:quot-c root-tm)))
+      (is (= 1 (count (:guards root-tm))))
+      (is (== (-' Long/MIN_VALUE (-' Long/MIN_VALUE) big-d) (:quot-c child-tm)))
+      (is (= 1 (count (:guards child-tm))))))
+  (testing "recursive quot laws with BigInt offset and Long/MIN_VALUE do not overflow"
+    (assert-proves-modelled!
+     'down2-plus-big-quot '[n :- Nat] 'Bool
+     '(fn [n] (if (= (down2-plus-big n 0) (quot (+ 100000000000000000000N n) 2)) true (throw (ex-info "fail" {})))))
+    (let [r (kl/check-law 'writ.spec-demo.nat-chain-spec 'half-guarded-long-min
+                          '(forall [n Nat] (=> (< -9223372036854775808 n)
+                                               (= (writ.spec-demo.nat-chain/half n) (quot n 2))))
+                          {} {})]
+      (is (= :checked (:kernel r)) (pr-str r)))
+    (assert-refuses-modelled!
+     'down2-min-offset-false '[n :- Nat] 'Bool
+     '(fn [n] (if (= (down2-acc n 0) (quot (+ n -9223372036854775808) 2)) true (throw (ex-info "fail" {}))))
+     "Long/MIN_VALUE offset must fail cleanly as a proof refusal without overflowing")))

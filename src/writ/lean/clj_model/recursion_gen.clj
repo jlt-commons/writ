@@ -58,6 +58,76 @@
   (let [[h args] (e/get-app-fn-args x)]
     (when (and (e/const? h) (= s (name/->string (e/const-name h))) (= n (count args))) args)))
 
+(defn int-lit [n]
+  (if (neg? n)
+    (e/app (c "Int.negSucc") (e/lit-nat (dec' (-' n))))
+    (e/app (c "Int.ofNat") (e/lit-nat n))))
+
+(defn int-lit-val
+  "Integer value of an `Int` literal (`Int.ofNat k`, `OfNat.ofNat Int k _`, `Int.negSucc k`,
+   or `Neg.neg Int _ l`), or nil."
+  [x]
+  (or (when-let [[n] (const-app? x "Int.ofNat" 1)] (when (e/lit-nat? n) (e/lit-nat-val n)))
+      (when-let [[n] (const-app? x "Int.negSucc" 1)] (when (e/lit-nat? n) (-' -1 (e/lit-nat-val n))))
+      (when-let [[ty n _] (const-app? x "OfNat.ofNat" 3)]
+        (when (and (= ty IntT) (e/lit-nat? n)) (e/lit-nat-val n)))
+      (when-let [[ty _ inner] (const-app? x "Neg.neg" 3)]
+        (when (= ty IntT) (some-> (int-lit-val inner) -')))))
+
+(defn- closed-vlong [x]
+  (when-let [[e] (const-app? x "CljM.V.vlong" 1)]
+    (when-not (e/has-loose-bvars? e) e)))
+
+(defn- bvar-at? [x depth]
+  (and (e/bvar? x) (= depth (e/bvar-idx x))))
+
+(defn- match-vlong-cmp [x depth]
+  (let [[h args] (e/get-app-fn-args x)
+        hn (when (e/const? h) (name/->string (e/const-name h)))]
+    (when (= 2 (count args))
+      (let [[a b] args]
+        (cond
+          (#{"CljM.eq" "CljM.eqS" "CljM.numEq"} hn)
+          (cond
+            (bvar-at? a depth) (closed-vlong b)
+            (bvar-at? b depth) (closed-vlong a)
+            :else nil)
+          (#{"CljM.eqLong" "CljM.numEqL"} hn)
+          (when (and (bvar-at? b depth) (not (e/has-loose-bvars? a))) a)
+          :else nil)))))
+
+(defn- find-vlong-cmp [x depth]
+  (or (match-vlong-cmp x depth)
+      (case (e/tag x)
+        :app (or (find-vlong-cmp (e/app-fn x) depth) (find-vlong-cmp (e/app-arg x) depth))
+        :lam (or (find-vlong-cmp (e/lam-type x) depth) (find-vlong-cmp (e/lam-body x) (inc depth)))
+        :forall (or (find-vlong-cmp (e/forall-type x) depth) (find-vlong-cmp (e/forall-body x) (inc depth)))
+        nil)))
+
+(defn- bind-cont-for [x r-id]
+  (let [[h args] (e/get-app-fn-args x)]
+    (when (and (e/const? h) (= "Option.bind" (name/->string (e/const-name h))) (>= (count args) 2))
+      (let [scrut (nth args (- (count args) 2))
+            cont (peek args)]
+        (when (and (e/fvar? scrut) (= r-id (e/fvar-id scrut)) (e/lam? cont))
+          (e/lam-body cont))))))
+
+(defn extract-vlong-eq-target
+  "If `q-body` binds `r-id` (`Option.bind (fvar r-id) (fun v => …)`) and compares `v` with a
+   closed `CljM.V.vlong E` via `CljM.eq`/`CljM.eqS`/`CljM.numEq`/`CljM.eqLong`/`CljM.numEqL`,
+   return `E`; else nil."
+  [q-body r-id]
+  (if-let [body (bind-cont-for q-body r-id)]
+    (find-vlong-cmp body 0)
+    (case (e/tag q-body)
+      :app (or (extract-vlong-eq-target (e/app-fn q-body) r-id)
+               (extract-vlong-eq-target (e/app-arg q-body) r-id))
+      :lam (or (extract-vlong-eq-target (e/lam-type q-body) r-id)
+               (extract-vlong-eq-target (e/lam-body q-body) r-id))
+      :forall (or (extract-vlong-eq-target (e/forall-type q-body) r-id)
+                  (extract-vlong-eq-target (e/forall-body q-body) r-id))
+      nil)))
+
 (defn nat-to-int-arg
   "If `x` is `Int.ofNat n` or `@Nat.cast Int instNatCastInt n`, return `n`; else nil."
   [x]
@@ -400,11 +470,89 @@
         :scalar {p-acc {:ctor "CljM.V.vlong" :type IntT :guard-fn nil}}
         :rel-guard-fn rel-fn}))))
 
+(defn- linear-offset
+  "If `x` equals `base + c` (or `base - (-c)` or `base`), return `c`; else nil."
+  [x base]
+  (cond
+    (= x base) 0
+    (const-app? x "HAdd.hAdd" 6)
+    (let [[_ _ _ _ a b] (const-app? x "HAdd.hAdd" 6)]
+      (cond
+        (= a base) (int-lit-val b)
+        (= b base) (int-lit-val a)
+        :else nil))
+    (const-app? x "HSub.hSub" 6)
+    (let [[_ _ _ _ a b] (const-app? x "HSub.hSub" 6)]
+      (when (= a base) (some-> (int-lit-val b) -')))
+    :else nil))
+
+(defn- int-delta
+  "Syntactic constant shift of a `vlong` step argument (`fvar` -> 0, `fvar + k` -> k,
+   `fvar - k` -> -k), or nil."
+  [arg]
+  (when-let [[x] (const-app? arg "CljM.V.vlong" 1)]
+    (cond
+      (e/fvar? x) 0
+      (const-app? x "HAdd.hAdd" 6)
+      (let [[_ _ _ _ a b] (const-app? x "HAdd.hAdd" 6)]
+        (cond
+          (e/fvar? a) (int-lit-val b)
+          (e/fvar? b) (int-lit-val a)
+          :else nil))
+      (const-app? x "HSub.hSub" 6)
+      (let [[_ _ _ _ a b] (const-app? x "HSub.hSub" 6)]
+        (when (e/fvar? a) (some-> (int-lit-val b) -')))
+      :else nil)))
+
+(defn- quot-guard-expr
+  "Build `a-acc + Int.tdiv (c + a-cnt) denom = rhs` (putting positive literal `c` on the left
+   so Lean's `Nat.add` — structurally recursive on its second argument — never unfolds a huge
+   literal `c` during `whnf`)."
+  [{:keys [denom rhs e-acc]} a-cnt a-acc c-off]
+  (let [shifted (cond
+                  (zero? c-off) a-cnt
+                  (pos? c-off) (int-add (int-lit c-off) a-cnt)
+                  :else (int-sub a-cnt (int-lit (-' c-off))))
+        tdiv (e/app* (c "Int.tdiv") shifted denom)
+        lhs (int-add a-acc tdiv)
+        rhs' (if (zero-int? e-acc) rhs (int-add e-acc rhs))]
+    (int-eq lhs rhs')))
+
+(defn- quot-conservation-plans
+  "Synthesise quotient conservation plans (`k + Int.tdiv (i + c) d = R` with `0 ≤ i`) when the
+   group's postcondition compares its result to `Int.tdiv (e_i + c0) d`."
+  [nonneg-fn grp init-templates]
+  (let [ctx (:ctx grp)
+        k (count (:args (first init-templates)))]
+    (if-let [target (and (>= k 2) (extract-vlong-eq-target (:q-body grp) (:r-id grp)))]
+      (if-let [[numer denom] (const-app? target "Int.tdiv" 2)]
+        (if-let [d (let [v (int-lit-val denom)] (when (and v (> v 1)) v))]
+          (vec
+           (for [p-cnt (range k)
+                 :let [e-cnt (first-vlong-expr init-templates ctx p-cnt)]
+                 :when (and e-cnt (nonneg-fn e-cnt))
+                 :let [c0 (linear-offset numer e-cnt)]
+                 :when (some? c0)
+                 p-acc (range k)
+                 :when (not= p-acc p-cnt)
+                 :let [e-acc (first-vlong-expr init-templates ctx p-acc)]
+                 :when e-acc
+                 :let [qspec {:p-cnt p-cnt :p-acc p-acc :c0 c0 :d d
+                              :denom denom :rhs target :e-acc e-acc}]]
+             {:gen-from 0
+              :scalar {p-cnt {:ctor "CljM.V.vlong" :type IntT :guard-fn (fn [a] [(int-le int-zero a)])}
+                       p-acc {:ctor "CljM.V.vlong" :type IntT :guard-fn nil}}
+              :quot-rel qspec}))
+          [])
+        [])
+      [])))
+
 (defn candidate-plans
   "Build ordered `{:templates :split-keys :plan}` candidates for a group that did not close
    under exact templates."
-  [nonneg-fn ctx init-templates res]
-  (let [entries (or (:entries res) [])
+  [nonneg-fn grp init-templates res]
+  (let [ctx (:ctx grp)
+        entries (or (:entries res) [])
         round0 (or (:round0-new res) [])
         templates (or (:templates res) init-templates)
         split-keys (or (:split-keys res) #{})
@@ -412,13 +560,15 @@
         div (or (:diverged res)
                 (when-let [d (and (:calls res) (seq (fallback-div-pos templates entries)))]
                   {:gen-from 0 :div-pos d}))
+        quot-plans (mapv (fn [p] {:templates init-templates :split-keys #{} :plan p})
+                         (quot-conservation-plans nonneg-fn grp init-templates))
         scalar-plans (when div
                        (mapv (fn [p] {:templates templates :split-keys split-keys :plan p})
                              (scalar-gen-plans nonneg-fn ctx templates (:div-pos div) (:gen-from div) vprobes)))
         cons-plans (mapv (fn [p] {:templates init-templates :split-keys #{} :plan p})
                          (concat (pair-conservation-plans nonneg-fn ctx init-templates round0)
                                  (list-conservation-plans ctx init-templates round0)))]
-    (vec (concat scalar-plans cons-plans))))
+    (vec (concat quot-plans scalar-plans cons-plans))))
 
 ;; ── Applying a plan to templates ────────────────────────────────────────────────────────
 
@@ -431,27 +581,51 @@
         [(assoc (:args tm) pos arg') (conj (vec (:vars tm)) [lid (str "xs" pos) lty])])
       [(:args tm) (vec (:vars tm))])))
 
+(defn- child-quot-c
+  "Compute the shifted quotient offset `c'` for a new template reached from `from-tm` under
+   `qspec` (`a_cnt' = a_cnt + d_cnt`, `a_acc' = a_acc + d_acc` => `c' = c - d_cnt - d * d_acc`)."
+  [qspec tm from-tm]
+  (if-let [c-parent (when from-tm (:quot-c from-tm))]
+    (let [d-cnt (int-delta (nth (:args tm) (:p-cnt qspec)))
+          d-acc (int-delta (nth (:args tm) (:p-acc qspec)))]
+      (if (and (some? d-cnt) (some? d-acc))
+        (-' c-parent d-cnt (*' (:d qspec) d-acc))
+        (:c0 qspec)))
+    (:c0 qspec)))
+
 (defn generalize-template
-  "Generalise template `tm` according to `plan` using `fresh-id` for new template variables."
-  [fresh-id tm {:keys [scalar list-ctx rel-guard-fn]}]
-  (let [[args vars] (if list-ctx
-                      (generalize-list-ctx fresh-id tm list-ctx)
-                      [(:args tm) (vec (:vars tm))])
-        [args vars guards]
-        (reduce (fn [[args vars guards] [pos {:keys [ctor type guard-fn]}]]
-                  (let [arg (nth args pos)]
-                    (if (const-app? arg ctor 1)
-                      (let [vid (fresh-id)
-                            vexpr (e/fvar vid)]
-                        [(assoc args pos (e/app (c ctor) vexpr))
-                         (conj vars [vid (str "acc" pos) type])
-                         (if guard-fn (into guards (guard-fn vexpr)) guards)])
-                      [args vars guards])))
-                [args vars (vec (:guards tm))]
-                scalar)
-        used (set (mapcat fvars-in args))
-        tm' {:vars (filterv (fn [[id]] (used id)) vars) :args args :guards guards}]
-    (if rel-guard-fn (update tm' :guards into (rel-guard-fn tm')) tm')))
+  "Generalise template `tm` according to `plan` using `fresh-id` for new template variables.
+   Optional `from-tm` carries the parent template's `:quot-c` offset for quotient plans."
+  ([fresh-id tm plan] (generalize-template fresh-id tm plan nil))
+  ([fresh-id tm {:keys [scalar list-ctx rel-guard-fn quot-rel]} from-tm]
+   (let [[args vars] (if list-ctx
+                       (generalize-list-ctx fresh-id tm list-ctx)
+                       [(:args tm) (vec (:vars tm))])
+         [args vars guards]
+         (reduce (fn [[args vars guards] [pos {val-type :type :keys [ctor guard-fn]}]]
+                   (let [arg (nth args pos)]
+                     (if (const-app? arg ctor 1)
+                       (let [vid (fresh-id)
+                             vexpr (e/fvar vid)]
+                         [(assoc args pos (e/app (c ctor) vexpr))
+                          (conj vars [vid (str "acc" pos) val-type])
+                          (if guard-fn (into guards (guard-fn vexpr)) guards)])
+                       [args vars guards])))
+                 [args vars (vec (:guards tm))]
+                 scalar)
+         used (set (mapcat fvars-in args))
+         tm' {:vars (filterv (fn [[id]] (used id)) vars) :args args :guards guards}
+         tm' (if rel-guard-fn (update tm' :guards into (rel-guard-fn tm')) tm')]
+     (if quot-rel
+       (let [c-off (child-quot-c quot-rel tm from-tm)
+             [a-cnt] (const-app? (nth (:args tm') (:p-cnt quot-rel)) "CljM.V.vlong" 1)
+             [a-acc] (const-app? (nth (:args tm') (:p-acc quot-rel)) "CljM.V.vlong" 1)]
+         (if (and a-cnt a-acc)
+           (-> tm'
+               (update :guards conj (quot-guard-expr quot-rel a-cnt a-acc c-off))
+               (assoc :quot-c c-off))
+           tm'))
+       tm'))))
 
 (defn apply-plan-to-templates
   "Apply `plan` to `templates`, deduplicating by `template-key`."

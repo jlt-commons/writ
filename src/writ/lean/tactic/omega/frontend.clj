@@ -207,19 +207,19 @@
    opaque term at the ground-operand checks in `reify-term` below. That is what made
    `x / (3 : Int)` reify as an unconstrained atom instead of a quotient with bounds.
 
-   Returns a Long, or nil when the expression is not a ground literal."
+   Returns an integer (Long or BigInt), or nil when the expression is not a ground literal."
   [expr]
   (cond
-    (e/lit-nat? expr) (long (e/lit-nat-val expr))
+    (e/lit-nat? expr) (e/lit-nat-val expr)
     (e/app? expr)
     (let [[h as] (e/get-app-fn-args expr)]
       (when (and (e/const? h) (= 1 (count as)) (e/lit-nat? (first as)))
-        (let [k (long (e/lit-nat-val (first as)))
+        (let [k (e/lit-nat-val (first as))
               cn (name/->string (e/const-name h))]
           (cond
             (= cn "Int.ofNat") k
             ;; Int.negSucc k denotes -(k+1)
-            (= cn "Int.negSucc") (- (- k) 1)
+            (= cn "Int.negSucc") (-' -1 k)
             :else nil))))
     :else nil))
 
@@ -324,7 +324,7 @@
 (def ^:private arithmetic-heads
   "Head constants `reify-term` can decompose. Used to decide when to STOP delta-unfolding."
   (into #{} (map omega-names)
-        [:nat-add :nat-sub :nat-mul :nat-div :nat-mod :int-emod :nat-succ :nat-zero
+        [:nat-add :nat-sub :nat-mul :nat-div :nat-mod :int-emod :int-tdiv :int-tmod :nat-succ :nat-zero
          :hadd :hsub :hmul :hdiv :hmod :ofnat :neg-name :int-ofnat :int-negsucc
          :min-name :max-name]))
 
@@ -423,6 +423,57 @@
                                {:a a :b b :type-name type-name :expr expr})
                      table')]
         [table' (lc-coordinate idx) (mk-coordinate-eval-proof idx)]))))
+
+(defn- reify-tdiv-atom
+  "Reify `Int.tdiv a b`: fold when both operands are ground integers, otherwise intern as an
+   atom and tag literal divisors for `add-tdiv-bounds`."
+  [st table {:keys [expr a b]}]
+  (let [av (ground-value false a)
+        bv (ground-value false b)]
+    (if (and av bv)
+      (let [lc (mk-lc (if (zero? bv) 0 (quot av bv)))]
+        [table lc (mk-eval-rfl-proof lc)])
+      (let [[table' idx] (intern-atom table st expr)
+            table' (if bv
+                     (assoc-in table' [:tdiv-atoms idx] {:a a :b b :k bv :expr expr})
+                     table')]
+        [table' (lc-coordinate idx) (mk-coordinate-eval-proof idx)]))))
+
+(defn- reify-tmod-atom
+  "Reify `Int.tmod a b`: fold when both operands are ground integers, otherwise intern as an
+   atom and tag literal divisors for `add-tdiv-bounds`."
+  [st table {:keys [expr a b]}]
+  (let [av (ground-value false a)
+        bv (ground-value false b)]
+    (if (and av bv)
+      (let [lc (mk-lc (if (zero? bv) av (rem av bv)))]
+        [table lc (mk-eval-rfl-proof lc)])
+      (let [[table' idx] (intern-atom table st expr)
+            table' (if bv
+                     (assoc-in table' [:tmod-atoms idx] {:a a :b b :k bv :expr expr})
+                     table')]
+        [table' (lc-coordinate idx) (mk-coordinate-eval-proof idx)]))))
+
+(defn- tdiv-args
+  "If `x` is `Int.tdiv a b`, return `[a b]`; else nil."
+  [x]
+  (when (e/app? x)
+    (let [[h as] (e/get-app-fn-args x)]
+      (when (and (e/const? h) (= (e/const-name h) (:int-tdiv omega-names)) (= 2 (count as)))
+        as))))
+
+(defn- reify-mul-tdiv-atom
+  "Recognise non-linear `b * Int.tdiv a b` or `Int.tdiv a b * b` over `Int`, interning it as
+   an opaque atom tagged for `add-tdiv-bounds` (`CljM.mul_tdiv_add_*`)."
+  [st table {:keys [expr x y]}]
+  (when-let [info (or (when-let [[a d] (tdiv-args y)]
+                        (when (tc/is-def-eq st x d) {:a a :b x :tdiv-left? false :expr expr}))
+                      (when-let [[a d] (tdiv-args x)]
+                        (when (tc/is-def-eq st y d) {:a a :b y :tdiv-left? true :expr expr})))]
+    (let [[table' idx] (intern-atom table st expr)]
+      [(assoc-in table' [:mul-tdiv-atoms idx] info)
+       (lc-coordinate idx)
+       (mk-coordinate-eval-proof idx)])))
 
 (defn- reify-mod-decomp
   "Reify an INT remainder `a % b` (b a positive literal) as Lean's frontend does:
@@ -692,7 +743,7 @@
                   (cond
                     (empty? (:coeffs l1)) [t2 (op/lc-mul l1 l2) (op/mk-mul-eval-proof l1 l2 p1 p2 :left)]
                     (empty? (:coeffs l2)) [t2 (op/lc-mul l1 l2) (op/mk-mul-eval-proof l1 l2 p1 p2 :right)]
-                    :else nil))
+                    :else (reify-mul-tdiv-atom st table {:expr expr :x (nth args 4) :y (nth args 5)})))
                 :else nil))  ;; fall through to WHNF path
 
             ;; HDiv.hDiv _ _ _ _ a b → atom + div-bounds tag
@@ -730,6 +781,13 @@
               (reify-mod-decomp st table (nth args 0) (nth args 1)
                                 (fn [a b] (mk-hdiv-expr st T T T a b))
                                 (fn [b d] (mk-hmul-expr st T T T b d))))
+
+            ;; Int.tdiv / Int.tmod (BARE, as CljM.quot spells truncating division)
+            (and (= head-name (:int-tdiv omega-names)) (= 2 (count args)))
+            (reify-tdiv-atom st table {:expr expr :a (nth args 0) :b (nth args 1)})
+
+            (and (= head-name (:int-tmod omega-names)) (= 2 (count args)))
+            (reify-tmod-atom st table {:expr expr :a (nth args 0) :b (nth args 1)})
 
             ;; Neg.neg α inst a → -a (pre-WHNF to avoid unfolding)
             (and (= head-name (:neg-name omega-names)) (= 3 (count args)))
@@ -772,7 +830,9 @@
             ;; stuck brecOn blob and lose the quotient. Def-eq, so the proof still checks.
             (and (e/const? head) (not (contains? arithmetic-heads head-name)))
             (when-let [unfolded (delta-to-arithmetic st expr)]
-              (reify-term st table unfolded)))))
+              (reify-term st table unfolded))
+
+            :else nil)))
       (let [expr-whnf (tc/cached-whnf st expr)
             N (:nat-name omega-names)]
         (cond
@@ -2306,6 +2366,105 @@
           [table problem] (reduce add-one [table problem] div-pending)]
       (reduce add-mod-one [table problem] mod-pending))))
 
+(defn- int-lt-proof
+  "Kernel-evaluable proof of `lhs < rhs` for ground `Int` terms via `Int.decLt`."
+  [lhs rhs]
+  (let [lt-prop (e/app* (e/const' (:lt-name omega-names) [lvl/zero])
+                        int-type (e/const' (:int-inst-lt omega-names) []) lhs rhs)
+        dec-lt (e/app* (e/const' (name/from-string "Int.decLt") []) lhs rhs)
+        refl (e/app* (e/const' (:eq-refl omega-names) [(lvl/succ lvl/zero)])
+                     (e/const' (:bool-name omega-names) [])
+                     (e/const' (:bool-true omega-names) []))]
+    (e/app* (e/const' (:of-decide-eq-true omega-names) []) lt-prop dec-lt refl)))
+
+(defn- nonneg-ofnat-arg
+  "If `x` is `Int.ofNat m` or `@Nat.cast Int instNatCastInt m`, return `m`; else nil."
+  [x]
+  (when (e/app? x)
+    (let [[h as] (e/get-app-fn-args x)
+          hn (when (e/const? h) (name/->string (e/const-name h)))]
+      (cond
+        (and (= hn "Int.ofNat") (= 1 (count as))) (first as)
+        (and (= hn "Nat.cast") (= 3 (count as)) (= (first as) int-type)) (nth as 2)
+        :else nil))))
+
+(defn- add-tdiv-bounds
+  "Enqueue proved `Int.tdiv` / `Int.tmod` bounds and division-remainder facts from the env's
+   `:omega-tdiv-lemmas` extension (when installed) for `:tdiv-atoms`, `:tmod-atoms`, and
+   `:mul-tdiv-atoms`."
+  [st table problem]
+  (let [env (:env st)
+        lemmas (get-in env [:extensions :omega-tdiv-lemmas])]
+    (if-not (seq lemmas)
+      [table problem]
+      (let [lemma-const (fn [k]
+                          (when-let [nm (get lemmas k)]
+                            (when (kenv/lookup env nm)
+                              (e/const' nm []))))
+            zero-int (e/app (e/const' (:int-ofnat omega-names) []) (e/lit-nat 0))
+            add-tdiv
+            (fn [[table problem] [idx {:keys [a b k expr]}]]
+              (let [table (update table :tdiv-bounds-added (fnil conj #{}) idx)]
+                (cond
+                  (and (zero? k) (lemma-const :tdiv-zero))
+                  (let [eq-ty (e/app* (e/const' (:eq-name omega-names) [u1]) int-type expr zero-int)
+                        pf (e/app (lemma-const :tdiv-zero) a)]
+                    (enqueue-fact st table problem eq-ty pf))
+
+                  (and (= k 1) (lemma-const :tdiv-one))
+                  (let [eq-ty (e/app* (e/const' (:eq-name omega-names) [u1]) int-type expr a)
+                        pf (e/app (lemma-const :tdiv-one) a)]
+                    (enqueue-fact st table problem eq-ty pf))
+
+                  (and (= k -1) (lemma-const :tdiv-neg-one))
+                  (let [neg-a (e/app* (e/const' (:neg-name omega-names) [lvl/zero])
+                                      int-type (e/const' (:int-inst-neg omega-names) []) a)
+                        eq-ty (e/app* (e/const' (:eq-name omega-names) [u1]) int-type expr neg-a)
+                        pf (e/app (lemma-const :tdiv-neg-one) a)]
+                    (enqueue-fact st table problem eq-ty pf))
+
+                  (and (pos? k) (lemma-const :tdiv-bounds-pos))
+                  (let [pos-pf (int-lt-proof zero-int b)
+                        pf (if-let [m (and (lemma-const :tdiv-bounds-nonneg) (nonneg-ofnat-arg a))]
+                             (e/app* (lemma-const :tdiv-bounds-nonneg)
+                                     a b (e/app (e/const' (:nat-cast-nonneg omega-names) []) m) pos-pf)
+                             (e/app* (lemma-const :tdiv-bounds-pos) a b pos-pf))]
+                    (enqueue-fact st table problem (tc/infer-type st pf) pf))
+
+                  (and (neg? k) (lemma-const :tdiv-bounds-neg))
+                  (let [neg-pf (int-lt-proof b zero-int)
+                        pf (e/app* (lemma-const :tdiv-bounds-neg) a b neg-pf)]
+                    (enqueue-fact st table problem (tc/infer-type st pf) pf))
+
+                  :else [table problem])))
+            add-tmod
+            (fn [[table problem] [idx {:keys [a b]}]]
+              (let [table (update table :tmod-bounds-added (fnil conj #{}) idx)]
+                (if-let [c (lemma-const :mul-tdiv-add-tmod)]
+                  (let [pf (e/app* c a b)]
+                    (enqueue-fact st table problem (tc/infer-type st pf) pf))
+                  [table problem])))
+            add-mul-tdiv
+            (fn [[table problem] [idx {:keys [a b tdiv-left?]}]]
+              (let [table (update table :mul-tdiv-bounds-added (fnil conj #{}) idx)
+                    tmod-c (lemma-const (if tdiv-left? :tdiv-mul-add-tmod :mul-tdiv-add-tmod))
+                    emod-c (lemma-const (if tdiv-left? :tdiv-mul-add-emod-cases :mul-tdiv-add-emod-cases))
+                    [table problem]
+                    (if tmod-c
+                      (let [pf (e/app* tmod-c a b)]
+                        (enqueue-fact st table problem (tc/infer-type st pf) pf))
+                      [table problem])]
+                (if emod-c
+                  (let [pf (e/app* emod-c a b)]
+                    (enqueue-fact st table problem (tc/infer-type st pf) pf))
+                  [table problem])))
+            tdiv-pending (remove (fn [[idx _]] (contains? (:tdiv-bounds-added table) idx)) (:tdiv-atoms table))
+            tmod-pending (remove (fn [[idx _]] (contains? (:tmod-bounds-added table) idx)) (:tmod-atoms table))
+            mul-pending (remove (fn [[idx _]] (contains? (:mul-tdiv-bounds-added table) idx)) (:mul-tdiv-atoms table))
+            [table problem] (reduce add-tdiv [table problem] tdiv-pending)
+            [table problem] (reduce add-tmod [table problem] tmod-pending)]
+        (reduce add-mul-tdiv [table problem] mul-pending)))))
+
 (defn mk-meta-problem
   "Frontend.MetaProblem, separate from the core arithmetic Problem.
    The reifier's legacy flat return is unpacked only at this boundary."
@@ -2343,6 +2502,7 @@
               (recur table m (+ n k)))))
         (let [[table' p] (analyze-nonnegativity st table (reifier-problem m))
               [table' p] (add-div-bounds st table' p)
+              [table' p] (add-tdiv-bounds st table' p)
               [table' p] (add-nat-sub-dichotomies table' p)
               [table' p] (add-minmax-dichotomies table' p)
               m' (assoc (mk-meta-problem p) :processedFacts (:processedFacts m))]
