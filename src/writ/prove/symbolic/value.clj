@@ -223,6 +223,17 @@
             (and (:ordered sa) (:ordered sb) elems) (assoc :ordered true)
             (and (:kind sa) (= (:kind sa) (:kind sb))) (assoc :kind (:kind sa)))}))
 
+(defn- merge-opaque
+  "Merge two opaque values under c, preserving shared sequence and element-type metadata."
+  [st c a b]
+  (let [v (cond-> {:opaque (define! st :int [:ite c (:opaque a) (:opaque b)])}
+            (and (:seq a) (:seq b)) (assoc :seq true)
+            (and (or (:seq a) (:seqable a)) (or (:seq b) (:seqable b))) (assoc :seqable true)
+            (and (contains? a :elem-ty) (contains? b :elem-ty) (= (:elem-ty a) (:elem-ty b)))
+            (assoc :elem-ty (:elem-ty a))
+            (:chars a) (assoc :chars true))]
+    (if (:writ.prove.symbolic/orig (meta a)) (with-meta v (meta a)) v)))
+
 (defn- merge-shaped
   "Merge two values of one shape under c, by that shape."
   [st c a b]
@@ -231,11 +242,7 @@
     :const (merge-consts st c a b)
     :bool {:bool (define! st :bool [:or [:and c (:bool a)] [:and [:not c] (:bool b)]])}
     :nil a
-    :opaque (cond-> (cond-> {:opaque (define! st :int [:ite c (:opaque a) (:opaque b)])}
-                      (and (:seq a) (:seq b)) (assoc :seq true)
-                      (and (or (:seq a) (:seqable a)) (or (:seq b) (:seqable b))) (assoc :seqable true)
-                      (:chars a) (assoc :chars true))
-              (:writ.prove.symbolic/orig (meta a)) (with-meta (meta a)))
+    :opaque (merge-opaque st c a b)
     :set (merge-sets c (:set a) (:set b))
     ;; the same named fn either way is that fn
     :fn (if (and (:named a) (= (:named a) (:named b))) a (give-up! "a fn value chosen by a test"))

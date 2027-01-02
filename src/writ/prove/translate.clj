@@ -30,14 +30,19 @@
   "The clojure.core fns whose value is always a vector."
   '#{vec mapv filterv subvec vector})
 
+(defn- strip-meta
+  "Symbol s without source metadata."
+  [s]
+  (if (and (symbol? s) (meta s)) (with-meta s nil) s))
+
 (defn- vector-deps
   "If term t, as translated, is a vector (a vector literal, a call of a fn
   that makes one, conj or into onto one, or an if of two), returns the set
   of vector-local parameter symbols it relied on; otherwise nil."
   [t]
   (cond
-    (symbol? (:vector (meta t))) #{(:vector (meta t))}
-    (or (:vector (meta t)) (= :vector (t/sq-kind t))) #{}
+    (::vector-deps (meta t)) (::vector-deps (meta t))
+    (or (::vector (meta t)) (= :vector (t/sq-kind t))) #{}
     (= :if (t/head t)) (when-let [a (vector-deps (nth t 2))]
                          (when-let [b (vector-deps (nth t 3))]
                            (into a b)))
@@ -177,7 +182,7 @@
   [ctx v args]
   (let [a (first args)]
     (cond
-      (contains? vector-fns v) (with-meta (into [:call v] args) {:vector true})
+      (contains? vector-fns v) (with-meta (into [:call v] args) {::vector true})
       ;; conj and into add at the end of a vector: to the
       ;; model, its elements then theirs.  conj onto anything else (a set, a
       ;; list) is a call, which symbolic evaluation reads by the value's shape
@@ -319,7 +324,9 @@
 (defn- let-term [ctx env ast]
   (let [[env* inits] (reduce (fn [[e is] [b init]]
                                (when-not (symbol? b) (outside! (str "the binding form " (pr-str b))))
-                               (let [t (term-of ctx e init)] [(assoc e b t) (conj is [b t])]))
+                               (let [b (strip-meta b)
+                                     t (term-of ctx e init)]
+                                 [(assoc e b t) (conj is [b t])]))
                              [env []] (:bindings ast))]
     ;; a binding the body reads on every path runs there anyway
     (reduce (fn [body [b i]] (if (always-read? b (:body ast)) body (strictly i body)))
@@ -332,7 +339,7 @@
       (outside! "a variadic or destructuring fn"))
     (let [ps* (mapv (fn [_] (fresh ctx "p")) ps)]
       ;; a recur inside a fn literal would target the fn
-      [:fn ps* (term-of (dissoc ctx :recur-target) (merge env (zipmap ps ps*)) (:body ast))])))
+      [:fn ps* (term-of (dissoc ctx :recur-target) (merge env (zipmap (map strip-meta ps) ps*)) (:body ast))])))
 
 (defn- loop-source
   "A loop on its own, as a fn of what its bindings start at and of frees,
@@ -348,9 +355,10 @@
         _ (when-not (every? (comp symbol? first) bs) (outside! "a destructuring loop binding"))
         ;; a loop binding's init sees the bindings before it
         [inits _] (reduce (fn [[acc e] [b init]]
-                            (let [v (term-of ctx e init)] [(conj acc v) (assoc e b v)]))
+                            (let [b (strip-meta b)
+                                  v (term-of ctx e init)] [(conj acc v) (assoc e b v)]))
                           [[] env] bs)
-        names (mapv first bs)
+        names (mapv (comp strip-meta first) bs)
         frees (vec (sort-by str (remove (set names) (keys env))))
         q (symbol (namespace current) (str (name current) "$loop" (swap! (:counter ctx) inc)))
         ps (mapv (fn [_] (fresh ctx "l")) names)
@@ -422,10 +430,13 @@
   "The term for the AST of a form, with `locals` bound to themselves; those
   in (:vector-locals ctx) are known to be vectors."
   [ctx locals ast]
-  (binding [l/*locals* (into (set locals) (keys (:own ctx)))]
-    (term-of ctx (into {} (map (fn [x] [x (if (contains? (:vector-locals ctx) x) (with-meta x {:vector x}) x)]))
-                       locals)
-             ast)))
+  (let [locals (mapv strip-meta locals)]
+    (binding [l/*locals* (into (set locals) (keys (:own ctx)))]
+      (term-of ctx (into {} (map (fn [x] [x (if (contains? (:vector-locals ctx) x)
+                                              (with-meta x {::vector-deps #{x}})
+                                              x)]))
+                         locals)
+               ast))))
 
 (defn lower-term
   "The term for a Clojure form, as ast-term reads it."
@@ -436,7 +447,7 @@
   "The parameters of fn q its signature says are vectors."
   [ctx q params]
   (let [tys (get-in ctx [:sigs q :params])]
-    (set (keep (fn [[p ty]] (when (and (seq? ty) (= 'Vec (first ty))) p))
+    (set (keep (fn [[p ty]] (when (and (seq? ty) (= 'Vec (first ty))) (strip-meta p)))
                (map vector params tys)))))
 
 (defn- defn-parts [f]
@@ -470,10 +481,10 @@
   bound in a leading let; unchanged when already plain or variadic."
   [params body]
   (if (and (vector? params) (not (some #{'&} params)) (not-every? symbol? params))
-    (let [ps (vec (map-indexed #(if (symbol? %2) %2 (symbol (str "p__" %1))) params))]
+    (let [ps (vec (map-indexed #(if (symbol? %2) (strip-meta %2) (symbol (str "p__" %1))) params))]
       [ps (list (list* 'let (vec (mapcat (fn [p q] (when-not (= p q) [p q])) params ps))
                        body))])
-    [params body]))
+    [(if (vector? params) (mapv strip-meta params) params) body]))
 
 (defn- translate-defn
   "Translate one defn form in ns-sym to its prover def map or {:outside reason}."
@@ -481,7 +492,8 @@
   (try
     (when-not (and (vector? params) (every? symbol? params) (not (some #{'&} params)))
       (outside! (str "the parameters of `" name "`")))
-    (let [ast (lowered ctx params (if (= 1 (count body)) (first body) (cons 'do body)))
+    (let [params (mapv strip-meta params)
+          ast (lowered ctx params (if (= 1 (count body)) (first body) (cons 'do body)))
           used (atom #{})
           b (ast-term (assoc ctx :current q :recur-target [q []] :ns ns-sym
                              :vector-locals (vector-params ctx q params)

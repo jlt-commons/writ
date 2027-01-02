@@ -529,6 +529,41 @@
      sort distinct butlast first second last nth subvec filterv
      get keys vals hash-map array-map assoc dissoc merge})
 
+(defn vector-arg?
+  "Is term a guaranteed to evaluate to a Clojure vector?"
+  [ctx a]
+  (or (= :vector (t/sq-kind a))
+      (let [ty (term-type ctx a)] (and (seq? ty) (= 'Vec (first ty))))
+      (true? (get (:facts ctx) [:call 'vector? a]))
+      (and (= :call (head a)) (contains? '#{vector vec mapv filterv subvec} (second a)))
+      (and (= :call (head a)) (contains? '#{conj assoc update} (second a))
+           (<= 3 (count a)) (vector-arg? ctx (nth a 2)))
+      (and (= :call (head a)) (= 'into (second a))
+           (or (= 2 (count a)) (and (<= 3 (count a)) (vector-arg? ctx (nth a 2)))))
+      (and (= :if (head a)) (vector-arg? ctx (nth a 2)) (vector-arg? ctx (nth a 3)))))
+
+(defn vector-params-ok?
+  "Do arguments args satisfy every vector-specialized parameter of def d?"
+  [ctx {:keys [params vector-params]} args]
+  (or (empty? vector-params)
+      (and (= (count params) (count args))
+           (every? (fn [[p a]] (or (not (contains? vector-params p)) (vector-arg? ctx a)))
+                   (map vector params args)))))
+
+(declare int-valued?)
+
+(defn- app-int-valued?
+  "int-valued? of a call of a definition, guarding any vector-specialized params."
+  [ctx t seen]
+  (let [[_ f & args] t
+        d (get-in ctx [:defs f])]
+    (boolean
+      (and (:params d) (:body d) (= (count args) (count (:params d)))
+           (vector-params-ok? ctx d args)
+           (or (contains? seen f)
+               (int-valued? ctx (t/subst (:body d) (zipmap (:params d) args))
+                            (conj seen f)))))))
+
 (defn- int-valued?
   "Is term t an integer: int-term? knows it, or it is integer arithmetic,
   linear or not, on such terms, or a choice between such terms, or a call
@@ -548,13 +583,7 @@
             (seq (drop 2 t)) (every? #(int-valued? ctx % seen) (drop 2 t)))
        (= :bottom (head t))
        (and (= :if (head t)) (int-valued? ctx (nth t 2) seen) (int-valued? ctx (nth t 3) seen))
-       (and (= :app (head t))
-            (let [[_ f & args] t
-                  d (get-in ctx [:defs f])]
-              (and (:params d) (:body d) (= (count args) (count (:params d)))
-                   (or (contains? seen f)
-                       (int-valued? ctx (t/subst (:body d) (zipmap (:params d) args))
-                                    (conj seen f)))))))))
+       (and (= :app (head t)) (app-int-valued? ctx t seen)))))
 
 (declare float-free?)
 

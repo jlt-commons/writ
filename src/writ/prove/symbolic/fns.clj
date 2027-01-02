@@ -1221,3 +1221,34 @@
    'count core-count, 'cons core-cons, 'concat core-concat, 'nth core-nth, 'last core-last,
    'peek core-peek, 'subvec core-subvec, 'writ.prove.term/closed? core-closed?,
    'writ.prove.term/same core-same})
+
+(def ^:private unary-core-fns
+  '#{inc dec abs not boolean zero? pos? neg? even? odd? true? false? identity
+     set set? complement key val vec vector? nil? keyword? symbol? string? char?
+     seq? boolean? some? integer? fn? sequential? map? keys vals distinct
+     first rest seq empty? count last peek second next})
+
+(def ^:private strict-binary-core-fns
+  '#{quot mod rem bit-shift-left contains? into filter keep map mapcat map-indexed
+     zipmap some every? cons remove not-any? mapv filterv
+     writ.prove.term/closed? writ.prove.term/same})
+
+(def binary-core-fns
+  "Core fns in `core-fns` whose Clojure definition accepts 2 arguments."
+  '#{+ - * quot mod rem bit-shift-left max min < <= > >= = not=
+     contains? get get-in nth some every? not-any?
+     writ.prove.term/closed? writ.prove.term/same})
+
+(defn core-arity-ok?
+  "Does core fn `f`'s symbolic handler accept `n` arguments?"
+  [f n]
+  (cond
+    (contains? unary-core-fns f) (= 1 n)
+    (contains? strict-binary-core-fns f) (= 2 n)
+    (contains? '#{nth reduce} f) (<= 2 n 3)
+    (= 'assoc-in f) (= 3 n)
+    (contains? '#{update update-in} f) (>= n 3)
+    (= 'assoc f) (and (>= n 3) (odd? n))
+    (contains? '#{- max min < <= > >= = not= disj dissoc} f) (>= n 1)
+    (contains? '#{hash-map array-map} f) (even? n)
+    :else true))

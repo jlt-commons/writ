@@ -178,9 +178,9 @@
   {:path "src/writ/prove/returns/types.clj"
    :sha256 "82f1c959fb2f5e3da9e3ca8d6031b3226d1b98446a7a19c77c91120dddab2c81"}
   {:path "src/writ/prove/rewrite.clj"
-   :sha256 "258f2a1137c2b35ac0b48f65fdc52d4ed435f8ed823a3b5a6b579a91bbc38163"}
+   :sha256 "0c066f885a1c4750a8c13c2f42bd03043182f37878cce40a8cc4f70988f4f1ac"}
   {:path "src/writ/prove/rewrite/known.clj"
-   :sha256 "f473a0b1057369b88d40e6d8451820dff62b4e6b5983d83005ea519d560ab5e0"}
+   :sha256 "800c3a5b47b76ea9feb4b388ea3ec726d515d54976dd8c6feb6512773944d4a3"}
   {:path "src/writ/prove/rewrite/lazy.clj"
    :sha256 "49edd05a334f663e502010b7e041219b15388f05791ab032ef83f8606cc15984"}
   {:path "src/writ/prove/rewrite/linear.clj"
@@ -194,21 +194,21 @@
   {:path "src/writ/prove/smt.clj"
    :sha256 "001a68b29fd630abc912beeb3413416736a7c9f25fce3fb35bfb4b436eef1393"}
   {:path "src/writ/prove/symbolic.clj"
-   :sha256 "b89ef2eb5f4d5a6a9133303658ff0546b0eab419114c1504523c365b71e9b1eb"}
+   :sha256 "d4b5dcbfedd0c86bbc3555764c3a864e6f3668cadf9d6c21cac6a6cbda95a107"}
   {:path "src/writ/prove/symbolic/coll.clj"
-   :sha256 "aae12b4138217b097bdca6add62fedb142e60f5b3c00f2a4cf76041d82c2f776"}
+   :sha256 "a56200cda4d0038028acebd94c8b8e388e134f9a3d8e516e71eaa9ebbf34b568"}
   {:path "src/writ/prove/symbolic/evaluate.clj"
-   :sha256 "f9d656d40d2e2d8c872ff4de5780505ac17be35a143c9fe3f269cd1c6038c2ad"}
+   :sha256 "64a40a835485299f3355c93ae0aeaf12c3261ecdecb811c94df6b9443629d708"}
   {:path "src/writ/prove/symbolic/fns.clj"
-   :sha256 "135c7342e5d5f36e237927866cccb11c2c9a21fe1f36c8c4f05b9d52cb3ccb56"}
+   :sha256 "703fdc473d69ab71ca9eaa165b3afa8d7121d000a680fb131e6538988c093279"}
   {:path "src/writ/prove/symbolic/signature.clj"
    :sha256 "07009f27267b18591bb6534b227d19cd699a9bf74df959e715ba5e5106cf9c51"}
   {:path "src/writ/prove/symbolic/state.clj"
-   :sha256 "5351bb07a46809308aa842b996cacfc014260965592e53eb04ba62fd5703431a"}
+   :sha256 "dc28ff59628593ebecae267af64c5b3a50e233a67990a9bba8d484d176229839"}
   {:path "src/writ/prove/symbolic/unbounded.clj"
    :sha256 "9b1c47fff86c669543b30f9461c8687b34096dea35be9af28ae98fa897ac0687"}
   {:path "src/writ/prove/symbolic/value.clj"
-   :sha256 "6ed0ad185376d5e1988177a325c8362a3d149102b3693e4bbb41f39065b2138e"}
+   :sha256 "d66c95a4985efd4533222e6f662191f26436355b8e9f7880747ab747b5671835"}
   {:path "src/writ/prove/symbolic/vars.clj"
    :sha256 "caaecbc51b56832fbf244a65906295cd36d5da8ce9023569d18ff72454abae84"}
   {:path "src/writ/prove/symbolic/views.clj"
@@ -216,7 +216,7 @@
   {:path "src/writ/prove/term.clj"
    :sha256 "d3c959ef6f78ff64bd305d749a45882f53504f395070ed10ffda484183919d5d"}
   {:path "src/writ/prove/translate.clj"
-   :sha256 "6162bf0ab35f699030b07118e738d381a91306efa49b6aab8722911ba0a289b8"}
+   :sha256 "f6cd330a4990a669a8d0605832cba174237fb2f34ab815126d5cd2319a948486"}
   {:path "src/writ/quant.clj"
    :sha256 "dd78a6ecea8ae4577ffab4c86140938eb6e4a54bec6a674c412eb23324254068"}
   {:path "src/writ/record.clj"
