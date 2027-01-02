@@ -148,12 +148,14 @@
 (defn- edit-ev [ev g] (pr-str (g (edn/read-string ev))))
 
 (defn- write-bundle-copy! [nm b ev]
-  (let [p (str bundle-dir "/" nm)]
+  (let [p (str bundle-dir "/copies/" (gensym (str (str/replace nm #"\.bundle$" "") "-")) "/" nm)]
     (io/make-parents p)
     (spit p (pr-str b))
     (let [kf (bundle/kernel-evidence-file p (:kernel b))]
       (.delete kf)
-      (when ev (spit kf ev)))
+      (when ev
+        (io/make-parents kf)
+        (spit kf ev)))
     p))
 
 (defn- verify-copy [nm b ev]
