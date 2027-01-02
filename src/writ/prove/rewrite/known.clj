@@ -1001,26 +1001,33 @@
       (when-let [[el] (elem-type ctx (last u))] [el true])
       :else nil)))
 
+(defn- seq-form-has-type?
+  "Does sequence/sublist term u have (List T) or (Vec T) type ty?
+  Vec requires u to be a proven vector (vector-arg?)."
+  [ctx ty u]
+  (when (and (seq? ty) (contains? '#{List Vec} (first ty)))
+    (let [el (second ty)]
+      (and (or (= 'List (first ty)) (vector-arg? ctx u))
+           (or (and (= :sq (head u)) (symbol? (second u))
+                    (= {:writ/elems el} (get-in ctx [:types (second u)])))
+               (and (= :call (head u))
+                    (let [[t non-nil?] (elem-type ctx u)]
+                      (and (= t el) (or non-nil? (= 'List (first ty)))))))))))
+
 (defn- form-has-type?
   "Does u's form give it type ty: a part its form types, a call of a fn
   whose return type is taken at its word, a tail of a list of ty's
   elements, or a sublist of one?"
   [ctx ty u]
-  (let [el (fn [t] (when (and (seq? t) (contains? '#{List Vec} (first t))) (second t)))]
-    (or ;; a part its form types: a constructor's field, (nth s 1) an Expr
-        ;; where s is a :neg
-        (and (vector? u) (not (symbol? u)) (= ty (term-type ctx u)))
-        ;; a call of a fn whose return type is taken at its word
-        (and (= :app (head u)) (= ty (get-in ctx [:trusted-rets (second u)]))
-             (if-let [used (:trusted-used ctx)]
-               (do (swap! used conj (second u)) true)
-               true))
-        (and (= :sq (head u)) (symbol? (second u)) (el ty)
-             (= {:writ/elems (el ty)} (get-in ctx [:types (second u)])))
-        ;; a sublist of a list of its elements: never nil, so a Vec too
-        (and (el ty) (= :call (head u))
-             (let [[t non-nil?] (elem-type ctx u)]
-               (and (= t (el ty)) (or non-nil? (= 'List (first ty)))))))))
+  (or ;; a part its form types: a constructor's field, (nth s 1) an Expr
+      ;; where s is a :neg
+      (and (vector? u) (not (symbol? u)) (= ty (term-type ctx u)))
+      ;; a call of a fn whose return type is taken at its word
+      (and (= :app (head u)) (= ty (get-in ctx [:trusted-rets (second u)]))
+           (if-let [used (:trusted-used ctx)]
+             (do (swap! used conj (second u)) true)
+             true))
+      (seq-form-has-type? ctx ty u)))
 
 (defn- recognized-type?
   "Is u of type ty by what ty's recognizer, or for Int and Nat the

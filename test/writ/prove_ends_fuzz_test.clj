@@ -1248,7 +1248,28 @@
                   '(defn g [n xs]
                      (if (seq xs) (f n (rest xs)) 0))]
           :call {:types {'n 'Nat 'xs '(Vec Nat)} :form '(f n xs)}
-          :fn 'f :witness [1 []] :expect-nil-ends? true}]]
+          :fn 'f :witness [1 []] :expect-nil-ends? true}
+         {:name "keep-returning-repeat-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(defn f []
+                     (loop [xs (first (keep (fn [x] (repeat x)) [1]))]
+                       (if (seq xs) (recur (rest xs)) 0)))]
+          :call {:types {} :form '(f)}
+          :fn 'f :witness [] :expect-nil-ends? false}
+         {:name "unary-min-repeat-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(defn f []
+                     (loop [xs (first [(min (repeat 1))])]
+                       (if (seq xs) (recur (rest xs)) 0)))]
+          :call {:types {} :form '(f)}
+          :fn 'f :witness [] :expect-nil-ends? false}
+         {:name "unary-max-repeat-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(defn f []
+                     (loop [xs (first [(max (repeat 1))])]
+                       (if (seq xs) (recur (rest xs)) 0)))]
+          :call {:types {} :form '(f)}
+          :fn 'f :witness [] :expect-nil-ends? false}]]
     (doseq [{:keys [name forms call fn eval-form witness expect-nil-ends? expect-ends]} traps]
       (testing name
         (let [[defs own] (prover/definitions [[sandbox-ns forms]] {})

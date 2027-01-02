@@ -657,9 +657,12 @@
       lookup (fn [args ok? _]
                (let [n (count args)]
                  (and (<= 2 n 3) (ok? (first args)) (or (= 2 n) (ok? (nth args 2))))))
+      min-max (fn [args ok? _]
+                (or (<= 2 (count args))
+                    (and (= 1 (count args)) (ok? (first args)))))
       shared (merge
               (zipmap '[seq vec set rest next nnext butlast pop distinct reverse vals keys] (repeat unary))
-              (zipmap '[drop filter filterv remove keep take-while drop-while] (repeat second-arg))
+              (zipmap '[drop filter filterv remove take-while drop-while] (repeat second-arg))
               (zipmap '[nthrest nthnext] (repeat first-of-2))
               {'range finite-range?
                'subvec (fn [args ok? _] (and (<= 2 (count args) 3) (ok? (first args))))
@@ -668,7 +671,8 @@
                'into (fn [args ok? _] (and (<= 1 (count args) 2) (every? ok? args)))})]
   (def ^:private deep-call-rules
     (merge shared
-           (zipmap '[count inc dec + - * quot rem mod min max] (repeat always))
+           (zipmap '[count inc dec + - * quot rem mod] (repeat always))
+           (zipmap '[min max] (repeat min-max))
            (zipmap '[first second last peek ffirst] (repeat unary))
            (zipmap '[nth get get-in] (repeat lookup))
            (zipmap '[vector list hash-set hash-map array-map sorted-set sorted-map
@@ -683,6 +687,7 @@
            (zipmap '[concat merge] (repeat all-args))
            (zipmap '[map mapv] (repeat any-rest))
            {'cons second-arg
+            'keep second-arg
             'repeat (fn [args _ int?] (and (= 2 (count args)) (int? (first args))))
             'take (fn [args ok? int?] (and (= 2 (count args)) (or (ok? (second args)) (int? (first args)))))
             'conj (fn [args ok? _] (or (zero? (count args)) (ok? (first args))))

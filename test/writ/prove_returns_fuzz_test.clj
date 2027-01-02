@@ -82,11 +82,11 @@
   "Samples extending the pool with concrete sorted-set and sorted-map values
   for Set, Map, record, and Any types."
   (merge-with into samples
-              {'Any [(sorted-map 1 2) (sorted-set 1)]
+              {'Any [(sorted-map 1 2) (sorted-map 24 1) (sorted-set 1)]
                '(Set Nat) [(sorted-set) (sorted-set 0 1)]
                '(Set Keyword) [(sorted-set :a :b)]
                '(Map Keyword Nat) [(sorted-map :a 1) (sorted-map :a 0 :b 2)]
-               '(Map Any Any) [(sorted-map 1 2) (sorted-map :a 1)
+               '(Map Any Any) [(sorted-map 1 2) (sorted-map 24 1) (sorted-map :a 1)
                                (sorted-map-by (fn [a b]
                                                 (if (= (vector? a) (vector? b))
                                                   (compare (pr-str a) (pr-str b))
@@ -443,7 +443,24 @@
     (map :a [z]) (map :a [{:a 1}]) (map key z) (map val z) (butlast z) (zipmap y z)
     (map-indexed vector z) (sort-by (comp str key) z) (subvec (vec y) 0)
     (keyword "a" "b") (name :a) (let [f (comp inc dec)] (f 1)) (let [f (complement pos?)] (f 1))
-    (bit-shift-left 1 2) (bit-shift-right 8 1)])
+    (bit-shift-left 1 2) (bit-shift-right 8 1)
+    (get (array-map {:a 1} 0) z) (get (array-map {1 2} 0) z) (get (hash-map {:a 1} 0) z)
+    (get (hash-set {:a 1}) z) (get [1 2] z)
+    (contains? (hash-map {:a 1} 0) z) (contains? (hash-map {1 2} 0) z)
+    (assoc (hash-map {:a 1} 0) z 1) (assoc (array-map {1 2} 0) z 1)
+    (dissoc (hash-map {:a 1} 0) z) (dissoc (array-map {1 2} 0) z)
+    (disj (hash-set {:a 1}) z) (conj (hash-set {:a 1}) z)
+    (update (hash-map {:a 1} 0) z identity)
+    (get-in (hash-map {:a 1} 0) [z]) (assoc-in (hash-map {:a 1} 0) [z] 1)
+    (update-in (hash-map {:a 1} 0) [z] identity)
+    (merge (hash-map {:a 1} 0) (hash-map z 1))
+    (merge-with + (hash-map {:a 1} 0) (hash-map z 1))
+    (hash-map {:a 1} 0 z 1) (array-map {1 2} 0 z 1) (hash-set {:a 1} z)
+    (zipmap [{:a 1} z] [0 1]) (zipmap [{1 2} z] [0 1])
+    (distinct [{:a 1} z]) (set [{:a 1} z])
+    (into (hash-map {:a 1} 0) [[z 1]]) (into (hash-set {:a 1}) [z])
+    (into [] (distinct) [{:a 1} z]) (some (hash-set {:a 1}) [z])
+    (map-indexed (fn [i k] (get (array-map {:a 1} 0) k)) [z])])
 
 (def ^:private sorted-element-fns
   (vec (remove #{'down} element-fns)))

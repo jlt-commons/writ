@@ -77,6 +77,22 @@
 (defn- closed [bs body]
   (reduce (fn [acc [x t]] (list 'forall [x t] acc)) (qualified body) (reverse (partition 2 bs))))
 
+(defn- check-ok?
+  "Does writ.check/check-defn accept `form` under full descent checking?"
+  [form]
+  (try (binding [ck/*affine* false ck/*descend-all* true]
+         (ck/check-defn form)
+         true)
+       (catch clojure.lang.ExceptionInfo _ false)))
+
+(defn- book-ok?
+  "Does writ.book/check-book accept `forms` under full descent checking?"
+  [forms]
+  (try (binding [ck/*affine* false ck/*descend-all* true]
+         (book/check-book forms)
+         true)
+       (catch clojure.lang.ExceptionInfo _ false)))
+
 (defn- proved? [bs body lemmas]
   (:proved (prover/prove-law (assoc known :prop (closed bs body)
                                     :lemmas (for [[n bs body] lemmas] {:name n :prop (closed bs body)})))))
@@ -292,19 +308,14 @@
       (is (nil? (:ends (defs 'ends.round2.count-alias/grows-via-expr))))
       (is (= '[Int Any] (:ends (defs 'ends.round2.count-alias/stable-via-alias))))))
   (testing "inexact if-origin cannot establish numeric or integer predicate facts"
-    (let [check-ok? (fn [form]
-                      (try (binding [ck/*affine* false ck/*descend-all* true]
-                             (ck/check-defn form)
-                             true)
-                           (catch clojure.lang.ExceptionInfo _ false)))]
-      (is (not (check-ok? '(defn f [n] (if (pos-int? (if (vector? n) n 1)) (f (dec n)) 0)))))
-      (is (check-ok? '(defn f [n] (if (pos-int? n) (f (dec n)) 0))))
-      (is (not (check-ok? '(defn f [n] (if (integer? (if (vector? n) n 1)) (if (pos? n) (f (dec n)) 0) 0)))))
-      (is (check-ok? '(defn f [n] (if (integer? n) (if (pos? n) (f (dec n)) 0) 0))))
-      (is (not (check-ok? '(defn f [n] (if (nat-int? (if (vector? n) n 1)) (if (zero? n) 0 (f (dec n))) 0)))))
-      (is (check-ok? '(defn f [n] (if (nat-int? n) (if (zero? n) 0 (f (dec n))) 0))))
-      (is (not (check-ok? '(defn f [^Int n] (if (> (if (vector? n) n 1) 0) (f (dec n)) 0)))))
-      (is (check-ok? '(defn f [^Int n] (if (> n 0) (f (dec n)) 0)))))
+    (is (not (check-ok? '(defn f [n] (if (pos-int? (if (vector? n) n 1)) (f (dec n)) 0)))))
+    (is (check-ok? '(defn f [n] (if (pos-int? n) (f (dec n)) 0))))
+    (is (not (check-ok? '(defn f [n] (if (integer? (if (vector? n) n 1)) (if (pos? n) (f (dec n)) 0) 0)))))
+    (is (check-ok? '(defn f [n] (if (integer? n) (if (pos? n) (f (dec n)) 0) 0))))
+    (is (not (check-ok? '(defn f [n] (if (nat-int? (if (vector? n) n 1)) (if (zero? n) 0 (f (dec n))) 0)))))
+    (is (check-ok? '(defn f [n] (if (nat-int? n) (if (zero? n) 0 (f (dec n))) 0))))
+    (is (not (check-ok? '(defn f [^Int n] (if (> (if (vector? n) n 1) 0) (f (dec n)) 0)))))
+    (is (check-ok? '(defn f [^Int n] (if (> n 0) (f (dec n)) 0))))
     (let [forms '[(ns ends.round2.inexact)
                   (defn bad-integer [n]
                     (if (integer? (if (vector? n) n 1))
@@ -351,284 +362,295 @@
       (is (= '[Int] (:ends (defs 'ends.round2.mutual-recur/g-lex)))))))
 
 (deftest round3-descent-and-const-def-regressions
-  (let [check-ok? (fn [form]
-                    (try (binding [ck/*affine* false ck/*descend-all* true]
-                           (ck/check-defn form)
-                           true)
-                         (catch clojure.lang.ExceptionInfo _ false)))
-        book-ok? (fn [forms]
-                   (try (binding [ck/*affine* false ck/*descend-all* true]
-                          (book/check-book forms)
-                          true)
-                        (catch clojure.lang.ExceptionInfo _ false)))]
-    (testing "inexact coerced origin cannot satisfy unchanged earlier-column or climbing-bound checks"
-      (is (not (check-ok? '(defn f [^Int n ^Int k]
-                             (if (pos? n)
-                               (f (dec n) 1)
-                               (if (pos? k)
-                                 (f (if (vector? n) n 1) (dec k))
-                                 0))))))
-      (is (not (check-ok? '(defn f [^Nat i ^Nat b]
-                             (if (< i b)
-                               (f (inc i) (if (vector? b) b (inc b)))
-                               0)))))
-      (let [forms '[(ns ends.round3.coerced)
-                    (defn f [n k]
-                      (if (pos? n)
-                        (f (dec n) 1)
-                        (if (pos? k) (f (if (vector? n) n 1) (dec k)) 0)))
-                    (defn climb-coerced [i b]
-                      (if (< i b) (climb-coerced (inc i) (if (vector? b) b (inc b))) 0))]
-            [defs] (prover/definitions [['ends.round3.coerced forms]])]
-        (is (nil? (:ends (defs 'ends.round3.coerced/f))))
-        (is (nil? (:ends (defs 'ends.round3.coerced/climb-coerced))))))
-    (testing "climbing bounds accept enclosing outer bindings and reject inner loop/let bounds"
-      (is (not (check-ok? '(defn f [^Nat i]
+  (testing "inexact coerced origin cannot satisfy unchanged earlier-column or climbing-bound checks"
+    (is (not (check-ok? '(defn f [^Int n ^Int k]
+                           (if (pos? n)
+                             (f (dec n) 1)
+                             (if (pos? k)
+                               (f (if (vector? n) n 1) (dec k))
+                               0))))))
+    (is (not (check-ok? '(defn f [^Nat i ^Nat b]
+                           (if (< i b)
+                             (f (inc i) (if (vector? b) b (inc b)))
+                             0)))))
+    (let [forms '[(ns ends.round3.coerced)
+                  (defn f [n k]
+                    (if (pos? n)
+                      (f (dec n) 1)
+                      (if (pos? k) (f (if (vector? n) n 1) (dec k)) 0)))
+                  (defn climb-coerced [i b]
+                    (if (< i b) (climb-coerced (inc i) (if (vector? b) b (inc b))) 0))]
+          [defs] (prover/definitions [['ends.round3.coerced forms]])]
+      (is (nil? (:ends (defs 'ends.round3.coerced/f))))
+      (is (nil? (:ends (defs 'ends.round3.coerced/climb-coerced))))))
+  (testing "climbing bounds accept enclosing outer bindings and reject inner loop/let bounds"
+    (is (not (check-ok? '(defn f [^Nat i]
+                           (loop [b (inc i)]
+                             (if (< i b) (f (inc i)) 0))))))
+    (is (not (check-ok? '(defn f [^Nat i]
+                           (let [b (inc i)]
+                             (if (< i b) (f (inc i)) 0))))))
+    (is (not (check-ok? '(defn f []
+                           (loop [i 0]
                              (loop [b (inc i)]
-                               (if (< i b) (f (inc i)) 0))))))
-      (is (not (check-ok? '(defn f [^Nat i]
-                             (let [b (inc i)]
-                               (if (< i b) (f (inc i)) 0))))))
-      (is (not (check-ok? '(defn f []
-                             (loop [i 0]
-                               (loop [b (inc i)]
-                                 (if (< i b) (f) 0)))))))
-      (is (not (check-ok? '(defn f [^Nat i]
-                             (loop [xs (vec (range (inc i)))]
-                               (if (< i (count xs)) (f (inc i)) 0))))))
-      (is (check-ok? '(defn f [^Nat n]
-                        (loop [i 0]
-                          (if (< i n) (recur (inc i)) 0)))))
-      (is (check-ok? '(defn f [^Nat n]
-                        (let [limit n]
-                          (loop [i 0]
-                            (if (< i limit) (recur (inc i)) 0))))))
-      (is (check-ok? '(defn f [^Nat n]
-                        (loop [b n]
-                          (loop [i 0]
-                            (if (< i b) (recur (inc i)) 0))))))
-      (let [forms '[(ns ends.round3.outer)
-                    (defn inner-loop-bound [i]
-                      (loop [b (inc i)]
-                        (if (< i b) (inner-loop-bound (inc i)) 0)))
-                    (defn outer-param-bound [n]
+                               (if (< i b) (f) 0)))))))
+    (is (not (check-ok? '(defn f [^Nat i]
+                           (loop [xs (vec (range (inc i)))]
+                             (if (< i (count xs)) (f (inc i)) 0))))))
+    (is (check-ok? '(defn f [^Nat n]
                       (loop [i 0]
-                        (if (< i n) (recur (inc i)) 0)))]
-            [defs own] (prover/definitions [['ends.round3.outer forms]])
-            ctx {:defs defs :own own :tenv {} :target 'ends.round3.outer :allow-vacuous true}
-            ret? (fn [types form]
-                   (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
-                     (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
-        (is (nil? (:ends (defs 'ends.round3.outer/inner-loop-bound))))
-        (is (not (ret? '{i Nat} '(ends.round3.outer/inner-loop-bound i))))
-        (is (ret? '{n Nat} '(ends.round3.outer/outer-param-bound n)))))
-    (testing "variadic = and == (>2 args) do not derive negative nonzero facts"
-      (is (not (check-ok? '(defn f [^Nat n] (if (= n 0 1) 0 (f (dec n)))))))
-      (is (not (check-ok? '(defn f [^Nat n] (if (== n 0 1) 0 (f (dec n)))))))
-      (is (check-ok? '(defn f [^Nat n] (if (= n 0) 0 (f (dec n))))))
-      (is (check-ok? '(defn f [^Nat n] (if (== n 0) 0 (f (dec n))))))
-      (let [forms '[(ns ends.round3.variadic-eq)
-                    (defn eq3 [n] (if (= n 0 1) 0 (eq3 (dec n))))
-                    (defn num-eq3 [n] (if (== n 0 1) 0 (num-eq3 (dec n))))]
-            [defs] (prover/definitions [['ends.round3.variadic-eq forms]])]
-        (is (nil? (:ends (defs 'ends.round3.variadic-eq/eq3))))
-        (is (nil? (:ends (defs 'ends.round3.variadic-eq/num-eq3))))))
-    (testing "top-level non-dynamic constant integer defs work in loop/descent unless shadowed or dynamic"
-      (is (book-ok? '[(def max-digits 11)
-                      (defn encode [n]
-                        (loop [fuel max-digits, x n]
-                          (if (and (pos? fuel) (pos? x))
-                            (recur (dec fuel) (quot x 62))
-                            x)))]))
-      (is (book-ok? '[(def max-digits 11)
-                      (defn climb [^Nat i]
-                        (if (< i max-digits) (climb (inc i)) 0))]))
-      (is (not (book-ok? '[(def k 10)
-                           (defn f [k]
-                             (if (pos? k) (f (dec k)) 0))])))
-      (is (not (book-ok? '[(def ^:dynamic *limit* 11)
-                           (defn f [n]
-                             (loop [fuel *limit*, x n]
-                               (if (and (pos? fuel) (pos? x))
-                                 (recur (dec fuel) (quot x 62))
-                                 x)))]))))))
+                        (if (< i n) (recur (inc i)) 0)))))
+    (is (check-ok? '(defn f [^Nat n]
+                      (let [limit n]
+                        (loop [i 0]
+                          (if (< i limit) (recur (inc i)) 0))))))
+    (is (check-ok? '(defn f [^Nat n]
+                      (loop [b n]
+                        (loop [i 0]
+                          (if (< i b) (recur (inc i)) 0))))))
+    (let [forms '[(ns ends.round3.outer)
+                  (defn inner-loop-bound [i]
+                    (loop [b (inc i)]
+                      (if (< i b) (inner-loop-bound (inc i)) 0)))
+                  (defn outer-param-bound [n]
+                    (loop [i 0]
+                      (if (< i n) (recur (inc i)) 0)))]
+          [defs own] (prover/definitions [['ends.round3.outer forms]])
+          ctx {:defs defs :own own :tenv {} :target 'ends.round3.outer :allow-vacuous true}
+          ret? (fn [types form]
+                 (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                   (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+      (is (nil? (:ends (defs 'ends.round3.outer/inner-loop-bound))))
+      (is (not (ret? '{i Nat} '(ends.round3.outer/inner-loop-bound i))))
+      (is (ret? '{n Nat} '(ends.round3.outer/outer-param-bound n)))))
+  (testing "variadic = and == (>2 args) do not derive negative nonzero facts"
+    (is (not (check-ok? '(defn f [^Nat n] (if (= n 0 1) 0 (f (dec n)))))))
+    (is (not (check-ok? '(defn f [^Nat n] (if (== n 0 1) 0 (f (dec n)))))))
+    (is (check-ok? '(defn f [^Nat n] (if (= n 0) 0 (f (dec n))))))
+    (is (check-ok? '(defn f [^Nat n] (if (== n 0) 0 (f (dec n))))))
+    (let [forms '[(ns ends.round3.variadic-eq)
+                  (defn eq3 [n] (if (= n 0 1) 0 (eq3 (dec n))))
+                  (defn num-eq3 [n] (if (== n 0 1) 0 (num-eq3 (dec n))))]
+          [defs] (prover/definitions [['ends.round3.variadic-eq forms]])]
+      (is (nil? (:ends (defs 'ends.round3.variadic-eq/eq3))))
+      (is (nil? (:ends (defs 'ends.round3.variadic-eq/num-eq3))))))
+  (testing "top-level non-dynamic constant integer defs work in loop/descent unless shadowed or dynamic"
+    (is (book-ok? '[(def max-digits 11)
+                    (defn encode [n]
+                      (loop [fuel max-digits, x n]
+                        (if (and (pos? fuel) (pos? x))
+                          (recur (dec fuel) (quot x 62))
+                          x)))]))
+    (is (book-ok? '[(def max-digits 11)
+                    (defn climb [^Nat i]
+                      (if (< i max-digits) (climb (inc i)) 0))]))
+    (is (not (book-ok? '[(def k 10)
+                         (defn f [k]
+                           (if (pos? k) (f (dec k)) 0))])))
+    (is (not (book-ok? '[(def ^:dynamic *limit* 11)
+                         (defn f [n]
+                           (loop [fuel *limit*, x n]
+                             (if (and (pos? fuel) (pos? x))
+                               (recur (dec fuel) (quot x 62))
+                               x)))])))))
 
 (deftest named-fn-constant-shadowing-and-nonnil-rest-regressions
-  (let [check-ok? (fn [form]
-                    (try (binding [ck/*affine* false ck/*descend-all* true]
-                           (ck/check-defn form)
-                           true)
-                         (catch clojure.lang.ExceptionInfo _ false)))
-        book-ok? (fn [forms]
-                   (try (binding [ck/*affine* false ck/*descend-all* true]
-                          (book/check-book forms)
-                          true)
-                        (catch clojure.lang.ExceptionInfo _ false)))]
-    (testing "named local fn does not treat a top-level constant def as constant when shadowed by an enclosing local"
-      (is (not (book-ok? '[(def k 1)
-                           (defn f [k]
+  (testing "named local fn does not treat a top-level constant def as constant when shadowed by an enclosing local"
+    (is (not (book-ok? '[(def k 1)
+                         (defn f [k]
+                           ((fn g []
+                              (loop [fuel k]
+                                (if (zero? fuel) 0 (recur (dec fuel)))))))])))
+    (is (not (book-ok? '[(def k 1)
+                         (defn f [k]
+                           ((fn g [^Nat i]
+                              (if (< i k) (g (inc i)) 0))
+                            0))])))
+    (is (not (book-ok? '[(def k 1)
+                         (defn f [x]
+                           (let [k x]
                              ((fn g []
                                 (loop [fuel k]
-                                  (if (zero? fuel) 0 (recur (dec fuel)))))))])))
-      (is (not (book-ok? '[(def k 1)
-                           (defn f [k]
-                             ((fn g [^Nat i]
-                                (if (< i k) (g (inc i)) 0))
-                              0))])))
-      (is (not (book-ok? '[(def k 1)
-                           (defn f [x]
-                             (let [k x]
-                               ((fn g []
-                                  (loop [fuel k]
-                                    (if (zero? fuel) 0 (recur (dec fuel))))))))])))
-      (is (not (book-ok? '[(def k 1)
-                           (defn f [x]
-                             ((fn outer [k]
-                                ((fn inner []
-                                   (loop [fuel k]
-                                     (if (zero? fuel) 0 (recur (dec fuel)))))))
-                              x))])))
-      (is (book-ok? '[(def k 10)
-                      (defn f [x]
-                        ((fn g [^Nat i]
-                           (if (< i k) (g (inc i)) x))
-                         0))])))
-    (testing "non-nil rest/drop/nthrest never proves parent non-empty or non-nil"
-      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (rest xs)) (f (rest xs)) 0)))))
-      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (drop 1 xs)) (f (rest xs)) 0)))))
-      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (nthrest xs 1)) (f (rest xs)) 0)))))
-      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (rest xs)) (f (next xs)) 0)))))
-      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (rest (first xs))) (f (rest xs)) 0)))))
-      (is (check-ok? '(defn f [^{:tag (List Any)} xs] (if (seq (rest xs)) (f (rest xs)) 0))))
-      (is (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (first (rest xs))) (f (rest xs)) 0))))
-      (is (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (next xs)) (f (next xs)) 0))))
-      (let [forms '[(ns ends.round4.some-rest)
-                    (defn some-rest [xs] (if (some? (rest xs)) (some-rest (rest xs)) 0))
-                    (defn some-drop [xs] (if (some? (drop 1 xs)) (some-drop (rest xs)) 0))
-                    (defn some-rest-next [xs] (if (some? (rest xs)) (some-rest-next (next xs)) 0))
-                    (defn some-rest-first [xs] (if (some? (rest (first xs))) (some-rest-first (rest xs)) 0))
-                    (defn seq-rest [xs] (if (seq (rest xs)) (seq-rest (rest xs)) 0))
-                    (defn some-first-rest [xs] (if (some? (first (rest xs))) (some-first-rest (rest xs)) 0))
-                    (defn some-next [xs] (if (some? (next xs)) (some-next (next xs)) 0))]
-            [defs own] (prover/definitions [['ends.round4.some-rest forms]])
-            ctx {:defs defs :own own :tenv {} :target 'ends.round4.some-rest :allow-vacuous true}
-            ret? (fn [types form]
-                   (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
-                     (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
-        (doseq [nm '[some-rest some-drop some-rest-next some-rest-first]]
-          (let [q (symbol "ends.round4.some-rest" (name nm))]
-            (is (nil? (:ends (defs q))) (str nm " must not get :ends"))
-            (is (not (ret? '{xs (Vec Nat)} (list q 'xs))) (str nm " must not return"))))
-        (doseq [nm '[seq-rest some-first-rest some-next]]
-          (let [q (symbol "ends.round4.some-rest" (name nm))]
-            (is (= '[Any] (:ends (defs q))) (str nm " should end"))
-            (is (ret? '{xs (Vec Nat)} (list q 'xs)) (str nm " should return"))))))))
-
-(deftest round5-inexact-place-captured-core-and-finiteness-preservation
-  (let [check-ok? (fn [form]
-                    (try (binding [ck/*affine* false ck/*descend-all* true]
-                           (ck/check-defn form)
-                           true)
-                         (catch clojure.lang.ExceptionInfo _ false)))]
-    (testing "inexact branch merge never derives :nonnil/:nonempty place facts"
-      (is (not (check-ok? '(defn f [x]
-                             (if (some? (if (nil? x) (rest x) x))
-                               (f (first x))
-                               0)))))
-      (let [forms '[(ns ends.round5.inexact-place)
+                                  (if (zero? fuel) 0 (recur (dec fuel))))))))])))
+    (is (not (book-ok? '[(def k 1)
+                         (defn f [x]
+                           ((fn outer [k]
+                              ((fn inner []
+                                 (loop [fuel k]
+                                   (if (zero? fuel) 0 (recur (dec fuel)))))))
+                            x))])))
+    (is (book-ok? '[(def k 10)
                     (defn f [x]
-                      (if (some? (if (nil? x) (rest x) x))
-                        (f (first x))
-                        0))]
-            [defs own] (prover/definitions [['ends.round5.inexact-place forms]])
-            ctx {:defs defs :own own :tenv {} :target 'ends.round5.inexact-place :allow-vacuous true}
-            g (first (:goals (sc/goal (tr/context own) '[x] '(= 0 (ends.round5.inexact-place/f x)))))]
-        (is (nil? (:ends (defs 'ends.round5.inexact-place/f))))
-        (is (not (returns/goal-returns? (rw/context (assoc ctx :types '{x Any} :fuel 100000)) #{} g)))))
-    (testing "nested named fns shadow captured core names from enclosing locals"
-      (is (not (check-ok? '(defn f [dec]
-                             ((fn g [^Nat n] (if (pos? n) (g (dec n)) 0)) 1)))))
-      (is (not (check-ok? '(defn f [rest]
-                             ((fn g [^{:tag (List Any)} xs] (if (seq xs) (g (rest xs)) 0)) [1])))))
-      (is (not (check-ok? '(defn f [pos?]
-                             ((fn g [^Nat n] (if (pos? n) (g (dec n)) 0)) 1)))))
-      (is (check-ok? '(defn f [x]
-                        ((fn g [^Nat n] (if (pos? n) (g (dec n)) x)) 1)))))
-    (testing "finiteness preservation across loop, defn, let-alias, and mutual rebindings"
-      (is (not (check-ok? '(defn f []
-                             (loop [n 1 xs []]
-                               (if (pos? n)
-                                 (recur (dec n) (repeat 1))
-                                 (if (seq xs) (recur n (rest xs)) 0)))))))
-      (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                      ((fn g [^Nat i]
+                         (if (< i k) (g (inc i)) x))
+                       0))])))
+  (testing "non-nil rest/drop/nthrest never proves parent non-empty or non-nil"
+    (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (rest xs)) (f (rest xs)) 0)))))
+    (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (drop 1 xs)) (f (rest xs)) 0)))))
+    (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (nthrest xs 1)) (f (rest xs)) 0)))))
+    (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (rest xs)) (f (next xs)) 0)))))
+    (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (rest (first xs))) (f (rest xs)) 0)))))
+    (is (check-ok? '(defn f [^{:tag (List Any)} xs] (if (seq (rest xs)) (f (rest xs)) 0))))
+    (is (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (first (rest xs))) (f (rest xs)) 0))))
+    (is (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (next xs)) (f (next xs)) 0))))
+    (let [forms '[(ns ends.round4.some-rest)
+                  (defn some-rest [xs] (if (some? (rest xs)) (some-rest (rest xs)) 0))
+                  (defn some-drop [xs] (if (some? (drop 1 xs)) (some-drop (rest xs)) 0))
+                  (defn some-rest-next [xs] (if (some? (rest xs)) (some-rest-next (next xs)) 0))
+                  (defn some-rest-first [xs] (if (some? (rest (first xs))) (some-rest-first (rest xs)) 0))
+                  (defn seq-rest [xs] (if (seq (rest xs)) (seq-rest (rest xs)) 0))
+                  (defn some-first-rest [xs] (if (some? (first (rest xs))) (some-first-rest (rest xs)) 0))
+                  (defn some-next [xs] (if (some? (next xs)) (some-next (next xs)) 0))]
+          [defs own] (prover/definitions [['ends.round4.some-rest forms]])
+          ctx {:defs defs :own own :tenv {} :target 'ends.round4.some-rest :allow-vacuous true}
+          ret? (fn [types form]
+                 (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                   (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+      (doseq [nm '[some-rest some-drop some-rest-next some-rest-first]]
+        (let [q (symbol "ends.round4.some-rest" (name nm))]
+          (is (nil? (:ends (defs q))) (str nm " must not get :ends"))
+          (is (not (ret? '{xs (Vec Nat)} (list q 'xs))) (str nm " must not return"))))
+      (doseq [nm '[seq-rest some-first-rest some-next]]
+        (let [q (symbol "ends.round4.some-rest" (name nm))]
+          (is (= '[Any] (:ends (defs q))) (str nm " should end"))
+          (is (ret? '{xs (Vec Nat)} (list q 'xs)) (str nm " should return")))))))
+
+(deftest inexact-branch-merge-never-derives-nonnil-place-facts
+  (is (not (check-ok? '(defn f [x]
+                         (if (some? (if (nil? x) (rest x) x))
+                           (f (first x))
+                           0)))))
+  (let [forms '[(ns ends.inexact-place)
+                (defn f [x]
+                  (if (some? (if (nil? x) (rest x) x))
+                    (f (first x))
+                    0))]
+        [defs own] (prover/definitions [['ends.inexact-place forms]])
+        ctx {:defs defs :own own :tenv {} :target 'ends.inexact-place :allow-vacuous true}
+        g (first (:goals (sc/goal (tr/context own) '[x] '(= 0 (ends.inexact-place/f x)))))]
+    (is (nil? (:ends (defs 'ends.inexact-place/f))))
+    (is (not (returns/goal-returns? (rw/context (assoc ctx :types '{x Any} :fuel 100000)) #{} g)))))
+
+(deftest nested-named-fns-shadow-captured-core-names
+  (is (not (check-ok? '(defn f [dec]
+                         ((fn g [^Nat n] (if (pos? n) (g (dec n)) 0)) 1)))))
+  (is (not (check-ok? '(defn f [rest]
+                         ((fn g [^{:tag (List Any)} xs] (if (seq xs) (g (rest xs)) 0)) [1])))))
+  (is (not (check-ok? '(defn f [pos?]
+                         ((fn g [^Nat n] (if (pos? n) (g (dec n)) 0)) 1)))))
+  (is (check-ok? '(defn f [x]
+                    ((fn g [^Nat n] (if (pos? n) (g (dec n)) x)) 1)))))
+
+(deftest finiteness-preservation-across-rebindings-and-deep-calls
+  (testing "rebindings to infinite collections break finiteness across loop, defn, let-alias, and mutual calls"
+    (is (not (check-ok? '(defn f []
+                           (loop [n 1 xs []]
                              (if (pos? n)
-                               (f (dec n) (range))
-                               (if (seq xs) (f n (rest xs)) 0))))))
-      (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                               (recur (dec n) (repeat 1))
+                               (if (seq xs) (recur n (rest xs)) 0)))))))
+    (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                           (if (pos? n)
+                             (f (dec n) (range))
+                             (if (seq xs) (f n (rest xs)) 0))))))
+    (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                           (if (pos? n)
+                             (f (dec n) (repeat 1))
+                             (if (seq xs) (f n (rest xs)) 0))))))
+    (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                           (let [ys xs]
                              (if (pos? n)
                                (f (dec n) (repeat 1))
-                               (if (seq xs) (f n (rest xs)) 0))))))
-      (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
-                             (let [ys xs]
-                               (if (pos? n)
-                                 (f (dec n) (repeat 1))
-                                 (loop [cur ys]
-                                   (if (seq cur) (recur (rest cur)) 0))))))))
-      (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
-                             (if (pos? n)
-                               (f (dec n) (conj xs (repeat 1)))
-                               (loop [cur (first xs)]
-                                 (if (seq cur) (recur (rest cur)) 0)))))))
-      (is (not (check-ok? '(defn f []
-                             (let [m {:xs (repeat 1)}]
-                               (loop [cur (:xs m)]
-                                 (if (seq cur) (recur (rest cur)) 0)))))))
-      (is (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
-                        (if (pos? n)
-                          (f (dec n) (conj (vec xs) n))
-                          (if (seq xs) (f n (rest xs)) 0)))))
-      (is (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
-                        (if (pos? n)
-                          (f (dec n) (repeat 3 1))
-                          (if (seq xs) (f n (rest xs)) 0)))))
-      (is (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
-                        (if (pos? n)
-                          (f (dec n) (range n))
-                          (if (seq xs) (f n (rest xs)) 0)))))
-      (let [forms '[(ns ends.round5.finite)
-                    (declare mg)
-                    (defn loop-repeat []
-                      (loop [n 1 xs []]
-                        (if (pos? n)
-                          (recur (dec n) (repeat 1))
-                          (if (seq xs) (recur n (rest xs)) 0))))
-                    (defn defn-range [n xs]
+                               (loop [cur ys]
+                                 (if (seq cur) (recur (rest cur)) 0))))))))
+    (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                           (if (pos? n)
+                             (f (dec n) (conj xs (repeat 1)))
+                             (loop [cur (first xs)]
+                               (if (seq cur) (recur (rest cur)) 0)))))))
+    (is (not (check-ok? '(defn f []
+                           (let [m {:xs (repeat 1)}]
+                             (loop [cur (:xs m)]
+                               (if (seq cur) (recur (rest cur)) 0)))))))
+    (is (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
                       (if (pos? n)
-                        (defn-range (dec n) (range))
-                        (if (seq xs) (defn-range n (rest xs)) 0)))
-                    (defn defn-repeat [n xs]
+                        (f (dec n) (conj (vec xs) n))
+                        (if (seq xs) (f n (rest xs)) 0)))))
+    (is (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
                       (if (pos? n)
-                        (defn-repeat (dec n) (repeat 1))
-                        (if (seq xs) (defn-repeat n (rest xs)) 0)))
-                    (defn mf [n xs]
+                        (f (dec n) (repeat 3 1))
+                        (if (seq xs) (f n (rest xs)) 0)))))
+    (is (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
                       (if (pos? n)
-                        (mg (dec n) (repeat 1))
-                        (if (seq xs) (mf n (rest xs)) 0)))
-                    (defn mg [n xs]
-                      (if (seq xs) (mf n (rest xs)) 0))
-                    (defn finite-ok [n xs]
+                        (f (dec n) (range n))
+                        (if (seq xs) (f n (rest xs)) 0))))))
+  (testing "keep is only shallow-finite and unary min/max require deep-finite operands"
+    (is (not (check-ok? '(defn f []
+                           (loop [xs (first (keep (fn [x] (repeat x)) [1]))]
+                             (if (seq xs) (recur (rest xs)) 0))))))
+    (is (check-ok? '(defn f [^{:tag (List Any)} xs]
+                      (loop [cur (keep identity xs)]
+                        (if (seq cur) (recur (rest cur)) 0)))))
+    (is (not (check-ok? '(defn f []
+                           (loop [xs (first [(min (repeat 1))])]
+                             (if (seq xs) (recur (rest xs)) 0))))))
+    (is (not (check-ok? '(defn f []
+                           (loop [xs (first [(max (repeat 1))])]
+                             (if (seq xs) (recur (rest xs)) 0))))))
+    (is (check-ok? '(defn f [^Nat n]
+                      (loop [xs (first [(min [n])])]
+                        (if (seq xs) (recur (rest xs)) 0)))))
+    (is (check-ok? '(defn f [a b]
+                      (loop [xs (first [[(min a b)]])]
+                        (if (seq xs) (recur (rest xs)) 0)))))
+    (is (check-ok? '(defn f [a b]
+                      (loop [xs (first [[(max a b)]])]
+                        (if (seq xs) (recur (rest xs)) 0))))))
+  (testing "prover return-checking rejects infinite rebindings, keep-repeat, and unary min/max of repeat"
+    (let [forms '[(ns ends.finite)
+                  (declare mg)
+                  (defn loop-repeat []
+                    (loop [n 1 xs []]
                       (if (pos? n)
-                        (finite-ok (dec n) (repeat 3 1))
-                        (if (seq xs) (finite-ok n (rest xs)) 0)))]
-            [defs own] (prover/definitions [['ends.round5.finite forms]])
-            ctx {:defs defs :own own :tenv {} :target 'ends.round5.finite :allow-vacuous true}
-            ret? (fn [types form]
-                   (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
-                     (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
-        (is (not (ret? '{} '(ends.round5.finite/loop-repeat))))
-        (doseq [nm '[defn-range defn-repeat mf mg]]
-          (let [q (symbol "ends.round5.finite" (name nm))]
-            (is (nil? (:ends (defs q))) (str nm " must not get :ends"))
-            (is (not (ret? '{n Nat xs (Vec Nat)} (list q 'n 'xs))) (str nm " must not return"))))
-        (is (= '[Int Any] (:ends (defs 'ends.round5.finite/finite-ok))))
-        (is (ret? '{n Nat xs (Vec Nat)} '(ends.round5.finite/finite-ok n xs)))))))
+                        (recur (dec n) (repeat 1))
+                        (if (seq xs) (recur n (rest xs)) 0))))
+                  (defn keep-repeat []
+                    (loop [xs (first (keep (fn [x] (repeat x)) [1]))]
+                      (if (seq xs) (recur (rest xs)) 0)))
+                  (defn unary-min-repeat []
+                    (loop [xs (first [(min (repeat 1))])]
+                      (if (seq xs) (recur (rest xs)) 0)))
+                  (defn unary-max-repeat []
+                    (loop [xs (first [(max (repeat 1))])]
+                      (if (seq xs) (recur (rest xs)) 0)))
+                  (defn defn-range [n xs]
+                    (if (pos? n)
+                      (defn-range (dec n) (range))
+                      (if (seq xs) (defn-range n (rest xs)) 0)))
+                  (defn defn-repeat [n xs]
+                    (if (pos? n)
+                      (defn-repeat (dec n) (repeat 1))
+                      (if (seq xs) (defn-repeat n (rest xs)) 0)))
+                  (defn mf [n xs]
+                    (if (pos? n)
+                      (mg (dec n) (repeat 1))
+                      (if (seq xs) (mf n (rest xs)) 0)))
+                  (defn mg [n xs]
+                    (if (seq xs) (mf n (rest xs)) 0))
+                  (defn finite-ok [n xs]
+                    (if (pos? n)
+                      (finite-ok (dec n) (repeat 3 1))
+                      (if (seq xs) (finite-ok n (rest xs)) 0)))]
+          [defs own] (prover/definitions [['ends.finite forms]])
+          ctx {:defs defs :own own :tenv {} :target 'ends.finite :allow-vacuous true}
+          ret? (fn [types form]
+                 (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                   (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+      (doseq [nm '[loop-repeat keep-repeat unary-min-repeat unary-max-repeat]]
+        (is (not (ret? '{} (list (symbol "ends.finite" (name nm)))))
+            (str nm " must not return")))
+      (doseq [nm '[defn-range defn-repeat mf mg]]
+        (let [q (symbol "ends.finite" (name nm))]
+          (is (nil? (:ends (defs q))) (str nm " must not get :ends"))
+          (is (not (ret? '{n Nat xs (Vec Nat)} (list q 'n 'xs))) (str nm " must not return"))))
+      (is (= '[Int Any] (:ends (defs 'ends.finite/finite-ok))))
+      (is (ret? '{n Nat xs (Vec Nat)} '(ends.finite/finite-ok n xs))))))
