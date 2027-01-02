@@ -428,3 +428,50 @@
       (is (not (ok? '(zipmap n v))))
       (is (not (ok? '(zipmap [] 5))))
       (is (not (ok? '(zipmap v)))))))
+
+(deftest filterv-over-data-elements-totality
+  (let [tenv '{Alarm {:arity 0 :params [] :ctors {Alarm {:fields [Any Any]}}}
+               Ev {:arity 0 :params [] :ctors {Ping {:fields [Int]} Pong {:fields [String]}}}
+               MaybeInt {:arity 0 :params [] :ctors {Just {:fields [Int]} Nothing {:fields []}}}
+               Item {:arity 0 :params [] :ctors {Item {:fields [Nat]}}}
+               Node {:arity 0 :params [] :ctors {Leaf {:fields [Int]} Branch {:fields [Node Node]}}}}
+        prove-total (fn [prop & {:keys [total] :or {total true}}]
+                      (boolean (:proved (prover/prove-law {:prop prop :defs {} :own {} :tenv tenv
+                                                           :target 'none :allow-vacuous true :total total}))))]
+    (testing "exhaustive case over data elements in filterv is proved total"
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (forall [r Any]
+                            (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k] x] (not= k r)))) t) true)))))
+      (is (prove-total '(forall [t (Vec Ev)]
+                          (or (filterv (fn [x] (case (first x)
+                                                 :Ping (pos? (second x))
+                                                 :Pong (string? (second x)))) t) true))))
+      (is (prove-total '(forall [t (Vec MaybeInt)]
+                          (or (filterv (fn [x] (case (first x)
+                                                 :Just (pos? (second x))
+                                                 :Nothing false)) t) true)))))
+    (testing "throwing callbacks, non-exhaustive cases, and bad field uses stay refused"
+      (is (not (prove-total '(forall [t (Vec Alarm)]
+                               (or (filterv (fn [x] (nth [] 0)) t) true))))
+          "throwing callback in filterv")
+      (is (not (prove-total '(forall [t (Vec Ev)]
+                               (or (filterv (fn [x] (case (first x) :Ping (pos? (second x)))) t) true))))
+          "non-exhaustive case missing :Pong")
+      (is (not (prove-total '(forall [t (Vec Alarm)]
+                               (or (filterv (fn [x] (case (first x) :Other true)) t) true))))
+          "wrong constructor tag")
+      (is (not (prove-total '(forall [t (Vec Alarm)]
+                               (or (filterv (fn [x] (case (first x) :Alarm (pos? (second x)))) t) true))))
+          "Any field may not be an integer")
+      (is (not (prove-total '(forall [t (Vec Alarm)]
+                               (=> (pos? (count t))
+                                   (or (filterv (fn [x] (case (first x) :Alarm true)) (assoc t 0 42)) true)))))
+          "assoc of non-Alarm value into (Vec Alarm)")
+      (is (not (prove-total '(forall [t (Vec Item)]
+                               (=> (pos? (count t))
+                                   (<= 0 (second (nth (assoc t 0 [:Item -5]) 0)))))
+                            :total false))
+          "assoc of negative field into (Vec Item) with Nat field")
+      (is (not (prove-total '(forall [t (Vec Node)]
+                               (or (filterv (fn [x] (case (first x) :Leaf true :Branch false)) t) true))))
+          "recursive data type gives up cleanly"))))

@@ -1213,6 +1213,17 @@ The manifest covers these parts of an end-to-end code claim:
   fn mapped or filtered over a view is run at any element (`step-view`), as
   a count reads none; an argument that threw makes its call throw; and
   `(contains? #{} x)` still evaluates `x`.
+  `writ.prove.symbolic.unbounded/template` now models `Any` (the same
+  eight-way union of scalar shapes and `:opaque` as `vars/any-var-value`),
+  literal types, and non-recursive parameterless `data` types (each
+  constructor a tagged vector of its field templates, choosing the
+  constructor by an uninterpreted tag when there are several), so
+  `step-view` under `:total` can check callbacks over collections of data
+  elements (such as `(Vec Alarm)` in `alarms_spec`, #308). `of-shape?`
+  checks `Any`, literal types, and data types strictly (accepting a
+  constructor vector only when its tag, arity, and fields match and its
+  field types add no extra `:defs` facts such as `Nat` or `Or`).
+  `symbolic/unbounded.clj` is repinned for this.
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.

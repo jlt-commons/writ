@@ -93,6 +93,55 @@
    ;; the object a variable's map or vector holds there
    (not (or (:no-ident @st) (call-base? (:id b))))))
 
+(defn- recursive-data?
+  "Does data type ty reach itself through its constructors' field types?"
+  [tenv ty]
+  (letfn [(mentions [seen t]
+            (let [t (plain-type t)]
+              (cond
+                (= t ty) true
+                (and (symbol? t) (get-in tenv [t :ctors]) (not (contains? seen t)))
+                (let [seen (conj seen t)]
+                  (some #(mentions seen %) (mapcat :fields (vals (get-in tenv [t :ctors])))))
+                (seq? t) (some #(mentions seen %) (rest t))
+                (map? t) (some #(mentions seen %) (vals t))
+                :else false)))]
+    (boolean (some #(mentions #{ty} %) (mapcat :fields (vals (get-in tenv [ty :ctors])))))))
+
+(defn- any-template
+  "template, for Any: an integer, constant, boolean, nil, or opaque value."
+  [st b path args]
+  (let [tag (uf-at st b (conj path :tag) :fn args)]
+    (swap! st update :defs conj [:<= 0 tag 7])
+    (union-of st [[[:= tag 0] {:int (uf-at st b (conj path :int) :fn args)}]
+                  [[:= tag 1] {:const (uf-at st b (conj path :kw) :fn args) :ctype :keyword}]
+                  [[:= tag 2] {:const (uf-at st b (conj path :sym) :fn args) :ctype :symbol}]
+                  [[:= tag 3] {:const (uf-at st b (conj path :str) :fn args) :ctype :string}]
+                  [[:= tag 4] {:const (uf-at st b (conj path :char) :fn args) :ctype :char}]
+                  [[:= tag 5] {:bool (uf-at st b (conj path :bool) :pred args)}]
+                  [[:= tag 6] {:nil true}]
+                  [[:= tag 7] {:opaque (uf-at st b (conj path :opaque) :fn args)}]])))
+
+(defn- data-template
+  "template, for a non-recursive parameterless data type ty in (:tenv @st)."
+  [st b path ty args]
+  (let [tenv (:tenv @st)
+        d (get tenv ty)
+        ctors (sort-by str (keys (:ctors d)))]
+    (when (recursive-data? tenv ty)
+      (give-up! (str "the recursive data type " ty)))
+    (let [ctor-val (fn [c]
+                     (let [fields (get-in d [:ctors c :fields])]
+                       {:vec (into [{:const (code! st (keyword (str c))) :ctype :keyword}]
+                                   (map-indexed (fn [j ft] (template st b (conj path c j) ft args))
+                                                fields))
+                        :kind :vector}))]
+      (if (= 1 (count ctors))
+        (ctor-val (first ctors))
+        (let [tag (uf-at st b (conj path :ctor) :fn args)]
+          (swap! st update :defs conj [:<= 0 tag (dec (count ctors))])
+          (union-of st (map-indexed (fn [i c] [[:= tag i] (ctor-val c)]) ctors)))))))
+
 (defn template
   "The value of type ty that map base b holds at the key whose integer
   terms are args, at part path of the base's values: each scalar part an
@@ -106,6 +155,8 @@
       (= 'Bool ty) {:bool (uf-at st b path :pred args)}
       (contains? '#{Keyword String Char Symbol} ty)
       {:const (uf-at st b path :fn args) :ctype ('{Keyword :keyword String :string Char :char Symbol :symbol} ty)}
+      (= 'Any ty) (any-template st b path args)
+      (kind/literal-type? ty) (lit-value st ty)
       ;; a choice of literals of one kind: one of them, as a variable of it is
       (and (seq? ty) (= 'Or (first ty)) (next ty) (some (fn [p] (every? p (rest ty))) [integer? keyword? string?]))
       (let [x (uf-at st b path :fn args) ls (rest ty)]
@@ -113,6 +164,8 @@
         (if (integer? (first ls)) {:int x} {:const x :ctype (ctype-of (first ls))}))
       (and (record-type? ty) (seq ty))
       (record-template st b path ty args)
+      (and (symbol? ty) (seq (get-in (:tenv @st) [ty :ctors])) (empty? (:params (get (:tenv @st) ty))))
+      (data-template st b path ty args)
       :else (seq-template st b path ty args))))
 
 (defn- record-field-type [r k]
@@ -236,17 +289,56 @@
          (all-of-shape? st (map second stores) (second ty))
          (all-of-shape? st (map #(nth % 3) (remove (comp false? #(nth % 2)) stores)) (nth ty 2)))))
 
+(defn- unconstrained-type?
+  "Does template for ty add no facts to :defs beyond its value's shape?"
+  [tenv seen ty]
+  (let [ty (plain-type ty)]
+    (cond
+      (contains? '#{Int Bool Keyword String Char Symbol Any} ty) true
+      (kind/literal-type? ty) true
+      (and (symbol? ty) (seq (get-in tenv [ty :ctors])) (empty? (:params (get tenv ty))))
+      (and (not (contains? seen ty))
+           (let [seen (conj seen ty)]
+             (every? #(unconstrained-type? tenv seen %)
+                     (mapcat :fields (vals (get-in tenv [ty :ctors]))))))
+      (record-type? ty) (every? #(unconstrained-type? tenv seen %) (vals ty))
+      (seq? ty)
+      (case (first ty)
+        (Tuple Opt Vec List) (every? #(unconstrained-type? tenv seen %) (rest ty))
+        Map (and (= 3 (count ty)) (every? #(unconstrained-type? tenv seen %) (rest ty)))
+        false)
+      :else false)))
+
+(defn- data-of-shape?
+  "of-shape?, of a non-recursive parameterless data type ty."
+  [st v ty]
+  (let [tenv (:tenv @st)
+        ctors (get-in tenv [ty :ctors])]
+    (boolean
+      (and (:vec v) (= :vector (:kind v)) (seq (:vec v))
+           (let [[tag & fields] (:vec v)]
+             (and (= :keyword (:ctype tag)) (integer? (:const tag))
+                  (some (fn [[c info]]
+                          (let [ftys (:fields info)]
+                            (and (= (:const tag) (get (:codes @st) (keyword (str c))))
+                                 (= (count fields) (count ftys))
+                                 (every? #(unconstrained-type? tenv #{ty} %) ftys)
+                                 (every? true? (map #(boolean (of-shape? st %1 (loose-type %2))) fields ftys)))))
+                        ctors)))))))
+
 (defn- scalar-of-shape?
   "of-shape?, of a type named by a symbol."
-  [v ty]
+  [st v ty]
   (case ty
     Int (contains? v :int)
     Bool (contains? v :bool)
     (Keyword String Char Symbol)
     (= (:ctype v) ('{Keyword :keyword String :string Char :char Symbol :symbol} ty))
-    ;; reading an element of type Any gives up, and of a type no template
-    ;; reads an element is never looked at
-    true))
+    Any (or (contains? v :int) (contains? v :const) (contains? v :bool) (:nil v) (contains? v :opaque))
+    (if (and (seq (get-in (:tenv @st) [ty :ctors])) (empty? (:params (get (:tenv @st) ty))))
+      (data-of-shape? st v ty)
+      ;; of a type no template reads an element is never looked at
+      true)))
 
 (defn of-shape?
   "Is every value v may be one a template of loose-type ty can stand for?
@@ -256,7 +348,8 @@
   (cond
     (= :bottom v) true
     (:union v) (all-of-shape? st (map second (:union v)) ty)
-    (symbol? ty) (scalar-of-shape? v ty)
+    (symbol? ty) (scalar-of-shape? st v ty)
+    (kind/literal-type? ty) (= v (lit-value st ty))
     (record-type? ty) (record-of-shape? st v ty)
     :else (case (when (seq? ty) (first ty))
             Opt (or (:nil v) (of-shape? st v (second ty)))
