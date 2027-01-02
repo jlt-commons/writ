@@ -2583,10 +2583,15 @@ Float/Double conformance aligned to floats only (#305):
   only (so `(Or Nat Int)` and `(Or 1 2)` stay `Int`/`Nat`), classify
   non-finite float literals (`##NaN`, `##Inf`, `##-Inf`) and constant-literal
   float arithmetic that overflows or produces a non-finite value (such as
-  `(* 1.0e308 1.0e308)` or `(/ 1.0 0.0)`) as `Double!`, preserve
-  `Float!`/`Double!` through `unbang` (which now erases only `Any!` to `Any`),
-  and allow widening from finite `Float`/`Double` to unrestricted
-  `Float!`/`Double!` but never vice versa. Non-constant float arithmetic over
+  `(* 1.0e308 1.0e308)` or `(/ 1.0 0.0)`) as `Double!` (while preserving exact
+  intermediate `/` division over integers, BigInts, and ratios until a float
+  operand participates, catching exact division-by-zero cleanly), add
+  float-aware `/` inference (`div-ret`, keeping exact integer/ratio `/` as
+  `data` and inferring `Double`/`Double!` when float/`!`/`Any!` operands
+  participate), preserve `Any!`, `Float!`, and `Double!` through static
+  checking (removing `unbang` and keeping `Any!` when `erase` widens a mixed
+  `Or` containing a NaN-bearing type), and allow widening from finite
+  `Float`/`Double` to unrestricted `Float!`/`Double!` but never vice versa. Non-constant float arithmetic over
   finite `Float`/`Double` operands continues to infer `Double` (upgrading to
   `Double!` whenever any operand carries `Float!`/`Double!`/`Any!`), because
   existing finite-`Double` specs such as `writ.spec-demo.hypot-spec`

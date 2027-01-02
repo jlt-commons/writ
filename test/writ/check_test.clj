@@ -506,15 +506,70 @@
       (doseq [ret accepted-rets]
         (is (w/check 'ok-int-union params (list* ':- ret body)) (str params " -> " ret " " body)))))
   (testing "constant-literal float overflow and nonfinite ops infer Double!"
-    (doseq [body ['((* 1.0e308 1.0e308))
-                  '((+ 1.0e308 1.0e308))
-                  '((- -1.0e308 1.0e308))
-                  '((/ 1.0 0.0))
-                  '((/ 0.0 0.0))
-                  '((+ (* 1.0e308 1.0e308) 1.0))]]
-      (doseq [ret '[Double Float]]
-        (let [m (check-msg 'bad-const-ovf [] (list* ':- ret body))]
-          (is (some? m) (str ret " " body))
-          (is (re-find #"returns (Double|Float) but its body has type Double!" m) m)))
-      (doseq [ret '[Double! Float!]]
-        (is (w/check 'ok-const-ovf [] (list* ':- ret body)) (str ret " " body))))))
+    (let [huge (reduce * 1N (repeat 400 10N))]
+      (doseq [body ['((* 1.0e308 1.0e308))
+                    '((+ 1.0e308 1.0e308))
+                    '((- -1.0e308 1.0e308))
+                    '((/ 1.0 0.0))
+                    '((/ 0.0 0.0))
+                    '((/ 0.0))
+                    '((/ 1/2 0.0))
+                    (list (list '/ huge 1.0))
+                    (list (list '/ huge 1.0 huge))
+                    '((+ (* 1.0e308 1.0e308) 1.0))]]
+        (doseq [ret '[Double Float]]
+          (let [m (check-msg 'bad-const-ovf [] (list* ':- ret body))]
+            (is (some? m) (str ret " " body))
+            (is (re-find #"returns (Double|Float) but its body has type Double!" m) m)))
+        (doseq [ret '[Double! Float!]]
+          (is (w/check 'ok-const-ovf [] (list* ':- ret body)) (str ret " " body))))
+      (testing "variadic exact intermediate division before a float stays finite Double and div-by-zero does not throw"
+        (doseq [body [(list (list '/ huge huge 1.0))
+                      '((/ 1/2 1/2 1.0))
+                      '((/ 1 2 1.0))
+                      '((/ 1 0 1.0))]]
+          (doseq [ret '[Double Float Double! Float!]]
+            (is (w/check 'ok-exact-div [] (list* ':- ret body)) (str ret " " body)))
+          (doseq [ret '[Int Nat Bool]]
+            (let [m (check-msg 'bad-exact-div [] (list* ':- ret body))]
+              (is (some? m) (str ret " " body))
+              (is (re-find #"has type Double" m) m)))))))
+  (testing "float-aware division inference preserves exact integer/ratio semantics and tracks Double/Double!/Any!"
+    (doseq [[params body expected-re rejected-rets accepted-rets]
+            [['[x :- Double] '((/ x 1.0)) #"has type Double"
+              '[Int Nat Bool] '[Double Float Double! Float!]]
+             ['[x :- Double] '((/ x 2)) #"has type Double"
+              '[Int Nat Bool] '[Double Float Double! Float!]]
+             ['[x :- Double] '((/ x)) #"has type Double"
+              '[Int Nat Bool] '[Double Float Double! Float!]]
+             ['[x :- Double!] '((/ x 1.0)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[x :- Double!] '((/ 1.0 x)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[x :- Double!] '((/ x 2)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[x :- Double!] '((/ x)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[x :- Float!] '((/ x 1.0)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[x :- Any!] '((/ x 1.0)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[x :- Any!] '((/ 1.0 x)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[x :- Any!] '((+ x 1.0)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[x :- Any!] '((+ (+ x 1) 1.0)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[x :- (Or Int Double!)] '((/ x 2)) #"has type \(Or Int Double!\)"
+              '[Double Float Double! Int Nat Bool] '[(Or Int Double!) Any! Any]]
+             ['[x :- (Or Int Double)] '((/ x 2)) #"has type \(Or Int Double\)"
+              '[Double Float Double! Int Nat Bool] '[(Or Int Double) (Or Int Double!) Any]]]]
+      (doseq [ret rejected-rets]
+        (let [m (check-msg 'bad-div params (list* ':- ret body))]
+          (is (some? m) (str params " -> " ret " " body))
+          (is (re-find expected-re m) m)))
+      (doseq [ret accepted-rets]
+        (is (w/check 'ok-div params (list* ':- ret body)) (str params " -> " ret " " body))))
+    (testing "exact integer division without float operands stays data (no false Double/Int inference)"
+      (is (w/check 'ok-int-div '[a :- Int, b :- Int] '(:- Any (/ a b))))
+      (is (w/check 'ok-nat-div '[a :- Nat, b :- Nat] '(:- Int (/ a b)))))))

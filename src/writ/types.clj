@@ -282,7 +282,8 @@
       ;; a literal beside another type is a value of its base type
       (some #(or (or-type? %) (kind/literal-type? %)) [a b])
       (join (widen-literal a) (widen-literal b) tenv)
-      (and (data? a tenv) (data? b tenv)) data
+      (and (data? a tenv) (data? b tenv))
+      (if (or (kind/nan-type? a) (kind/nan-type? b)) 'Any! data)
       :else nil)))
 
 ;; --- core fns ------------------------------------------------------------
@@ -338,22 +339,43 @@
 
 (defn- numeric-ret [f args]
   (if (contains? '#{max min} f)
-    (or (join-numeric args) data)
+    (or (join-numeric args)
+        (let [ms (numeric-members args)]
+          (cond
+            (and (some definite-float? args) (some kind/nan-type? ms)) 'Double!
+            (some kind/nan-type? ms) 'Any!
+            :else data)))
     (let [ms (numeric-members args)]
       (cond
         (some definite-float? args)
-        (if (some #(or (contains? bang-float-types %) (= 'Any! %)) ms) 'Double! 'Double)
+        (if (some kind/nan-type? ms) 'Double! 'Double)
         (empty? args) 'Int
         (and (seq ms) (every? #(contains? numeric-types %) ms)) (mixed-arith-ret f args ms)
+        (some kind/nan-type? ms) 'Any!
         ;; a number either way (or a throw): Data, width unknown
         :else data))))
 
+(defn- div-ret [args]
+  (let [ms (numeric-members args)]
+    (cond
+      (some definite-float? args)
+      (if (some kind/nan-type? ms) 'Double! 'Double)
+      (and (seq ms)
+           (some #(contains? float-types %) ms)
+           (every? #(contains? numeric-types %) ms))
+      (numeric-union 'Int (if (some #(contains? bang-float-types %) ms) 'Double! 'Double))
+      (some kind/nan-type? ms) 'Any!
+      :else data)))
+
+(defn- const-div-step [a b]
+  (if (or (double? a) (float? a) (double? b) (float? b))
+    (/ (double a) (double b))
+    (/ a b)))
+
 (defn- const-div
-  ([a] (/ 1.0 (double a)))
-  ([a b] (/ (double a) (double b)))
-  ([a b & more] (reduce (fn [x y] (/ (double x) (double y)))
-                        (/ (double a) (double b))
-                        more)))
+  ([a] (if (or (double? a) (float? a)) (/ 1.0 (double a)) (/ a)))
+  ([a b] (const-div-step a b))
+  ([a b & more] (reduce const-div-step (const-div-step a b) more)))
 
 (def ^:private const-float-ops
   {'+ + '- - '* * '/ const-div 'inc inc 'dec dec 'abs abs 'quot quot 'rem rem 'mod mod})
@@ -397,6 +419,7 @@
   (cond
     (infinite-ret? f args) infinite
     (and (= 'take f) (some #(= infinite %) args)) data
+    (= '/ f) (div-ret args)
     (contains? numeric f) (numeric-ret f args)
     (contains? predicates f) 'Bool
     (= 'count f) 'Nat
