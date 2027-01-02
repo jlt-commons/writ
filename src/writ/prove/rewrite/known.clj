@@ -564,6 +564,19 @@
                (int-valued? ctx (t/subst (:body d) (zipmap (:params d) args))
                             (conj seen f)))))))
 
+(defn- call-int-valued?
+  "int-valued? of a call of a core fn."
+  [ctx t seen]
+  (let [f (second t)]
+    (cond
+      (= 'writ.prove.term/strict f) (int-valued? ctx (nth t 3) seen)
+      ;; a lookup in a map of integers is one or nil, and arithmetic on nil throws
+      (= 'get f) (let [ty (term-type ctx (nth t 2 nil))]
+                   (and (seq? ty) (= 'Map (first ty)) (contains? int-types (nth ty 2 nil))))
+      (contains? '#{* + - inc dec quot rem mod max min abs} f)
+      (and (seq (drop 2 t)) (every? #(int-valued? ctx % seen) (drop 2 t)))
+      :else false)))
+
 (defn- int-valued?
   "Is term t an integer: int-term? knows it, or it is integer arithmetic,
   linear or not, on such terms, or a choice between such terms, or a call
@@ -575,12 +588,7 @@
   ([ctx t] (int-valued? ctx t #{}))
   ([ctx t seen]
    (or (int-term? ctx t)
-       ;; a lookup in a map of integers is one or nil, and arithmetic on nil throws
-       (and (= :call (head t)) (= 'get (second t))
-            (let [ty (term-type ctx (nth t 2 nil))]
-              (and (seq? ty) (= 'Map (first ty)) (contains? int-types (nth ty 2 nil)))))
-       (and (= :call (head t)) (contains? '#{* + - inc dec quot rem mod max min abs} (second t))
-            (seq (drop 2 t)) (every? #(int-valued? ctx % seen) (drop 2 t)))
+       (and (= :call (head t)) (call-int-valued? ctx t seen))
        (= :bottom (head t))
        (and (= :if (head t)) (int-valued? ctx (nth t 2) seen) (int-valued? ctx (nth t 3) seen))
        (and (= :app (head t)) (app-int-valued? ctx t seen)))))

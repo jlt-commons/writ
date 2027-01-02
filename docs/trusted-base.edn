@@ -180,7 +180,7 @@
   {:path "src/writ/prove/rewrite.clj"
    :sha256 "0c066f885a1c4750a8c13c2f42bd03043182f37878cce40a8cc4f70988f4f1ac"}
   {:path "src/writ/prove/rewrite/known.clj"
-   :sha256 "264d4827eedd5f35b6d55cc9ebb4c34e3d64d2b69171fb1cc4e76fd431eaf785"}
+   :sha256 "ec59c8368abb89c162103e54179322a098bb6cb92c2ba052e8bf3c8b55c4f6cd"}
   {:path "src/writ/prove/rewrite/lazy.clj"
    :sha256 "49edd05a334f663e502010b7e041219b15388f05791ab032ef83f8606cc15984"}
   {:path "src/writ/prove/rewrite/linear.clj"
