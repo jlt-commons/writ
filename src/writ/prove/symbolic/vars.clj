@@ -209,7 +209,7 @@
     ;; along, or a record that holds one, is decided without it; reading
     ;; it gives up
     (and (seq? ty) (= 'List (first ty)))
-    (do (give-up-on-nan! (second ty)) {:opaque (fresh! st :int)})
+    (do (give-up-on-nan! (second ty)) {:opaque (fresh! st :int) :seqable true})
     ;; a map whose keys are of finitely many literals: each of them there or
     ;; not, a Boolean apiece, with a value of its type; no other key
     (and (seq? ty) (= 'Map (first ty)) (= 3 (count ty)) (finite-literals (second ty)))

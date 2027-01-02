@@ -607,4 +607,87 @@
       (is (not (prove-total '(forall [t (Vec Alarm)]
                                (=> (pos? (count t))
                                    (or (pos? (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0))) true)))))
-          "numeric test on collection written to Any field stays refused under :total"))))
+          "numeric test on collection written to Any field stays refused under :total")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (=> (pos? (count t))
+                              (= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0)) {:id 1})))
+                       :total false)
+          "round-trip equality for direct concrete collection write into Any field")
+      (is (not (prove-total '(forall [t (Vec Alarm)]
+                               (=> (pos? (count t))
+                                   (= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0)) {:id 2})))
+                            :total false))
+          "distinct concrete collection does not equal written collection")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (forall [i Nat]
+                            (=> (and (pos? (count t)) (= i 0))
+                                (= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) i)) {:id 1}))))
+                       :total false)
+          "round-trip equality through guarded symbolic index read")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (forall [c Bool]
+                            (=> (pos? (count t))
+                                (= (second (nth (assoc t 0 (if c [:Alarm {:id 1} nil] [:Alarm {:id 2} nil])) 0))
+                                   (if c {:id 1} {:id 2})))))
+                       :total false)
+          "round-trip equality for conditional concrete collection write")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (=> (pos? (count t))
+                              (= (second (nth (assoc (assoc t 0 [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]) 0)) 5)))
+                       :total false)
+          "later write overwrites earlier concrete collection write")
+      (is (not (prove-total '(forall [t (Vec Alarm)]
+                               (=> (pos? (count t))
+                                   (= (second (nth (assoc (assoc t 0 [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]) 0)) {:id 1})))
+                            :total false))
+          "overwritten concrete collection is no longer read back")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (=> (pos? (count t))
+                              (= (second (nth (assoc (conj t [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]) (count t))) {:id 1})))
+                       :total false)
+          "round-trip equality for untouched suffix element with concrete collection")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (= (second (nth (assoc (conj t [:Alarm 0 nil]) (count t) [:Alarm {:id 1} nil]) (count t))) {:id 1}))
+                       :total false)
+          "round-trip equality for direct write to suffix element with concrete collection"))
+    (testing "literal false record field is validated on vector assoc"
+      (is (not (prove-total '(forall [t (Vec {:flag false})]
+                               (=> (pos? (count t))
+                                   (= false (:flag (nth (assoc t 0 {:flag true}) 0)))))
+                            :total false))
+          "writing {:flag true} into (Vec {:flag false}) must not force false on read")
+      (is (not (prove-total '(forall [t (Vec {:flag false})]
+                               (=> (pos? (count t))
+                                   (if (:flag (nth (assoc t 0 {:flag true}) 0))
+                                     (nth [] 0)
+                                     true)))))
+          "writing {:flag true} into (Vec {:flag false}) must not hide throw under :total"))
+    (testing "opaque sequence operations on Any fields require proven seq compatibility under :total"
+      (doseq [op '[count first rest seq empty? second next]]
+        (is (not (prove-total (list 'forall ['t '(Vec Alarm)]
+                                    (list 'or
+                                          (list 'filterv
+                                                (list 'fn ['x]
+                                                      (list 'case '(first x)
+                                                            :Alarm (list 'let '[[_ k] x]
+                                                                         (list 'if '(or (integer? k) (keyword? k)
+                                                                                        (symbol? k) (char? k) (boolean? k))
+                                                                               false
+                                                                               (list 'some? (list op 'k))))))
+                                                't)
+                                          true))))
+            (str op " on Any field after excluding scalars still risks non-int numbers like 1.5")))
+      (doseq [op '[count first rest seq empty? second next]]
+        (is (prove-total (list 'forall ['t '(Vec Alarm)]
+                               (list 'or
+                                     (list 'filterv
+                                           (list 'fn ['x]
+                                                 (list 'case '(first x)
+                                                       :Alarm (list 'let '[[_ k] x]
+                                                                    (list 'if '(or (sequential? k) (map? k) (set? k)
+                                                                                   (string? k) (nil? k))
+                                                                          (list 'some? (list op 'k))
+                                                                          false))))
+                                           't)
+                                     true)))
+            (str op " on Any field succeeds under :total when seq compatibility is proved"))))))

@@ -574,7 +574,8 @@
   (let [sa (:seqv a) sb (:seqv b)]
     (cond
       (and sa sb (= (:base sa) (:base sb)) (= (fold (:off sa)) (fold (:off sb)))
-           (= (fold (:len sa)) (fold (:len sb))) (= (count (:sfx sa)) (count (:sfx sb))))
+           (= (fold (:len sa)) (fold (:len sb))) (= (count (:sfx sa)) (count (:sfx sb)))
+           (= (:writes sa) (:writes sb)))
       (reduce conj-f true (map (fn [x y] (same-equal st x y)) (:sfx sa) (:sfx sb)))
       (and (or sa sb) (:vec (if sa b a)))
       (let [s (if sa a b) xs (:vec (if sa b a)) n (count xs)]

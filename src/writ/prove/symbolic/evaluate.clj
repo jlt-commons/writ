@@ -8,8 +8,8 @@
                                                pruned guarded expand-atoms path-contradicts? flat fold
                                                intern-cached! cached-vars same-term?]]
             [writ.prove.symbolic.value :refer [lit-value alts shape *same* marks unmark merge-values lift lift2
-                                               truth int-of guarded-elems note-walk! seq-of opaque-seq? concrete
-                                               opaque-rest]]
+                                               truth int-of guarded-elems note-walk! seq-of opaque-seq?
+                                               check-opaque-seq! concrete opaque-rest]]
             [writ.prove.symbolic.unbounded :refer [plain-type template max-gen seq-len seq-count seq-nth seq-rest
                                                    seq-append view-of as-view plus?]]
             [writ.prove.symbolic.vars :refer [witness-key]]
@@ -343,7 +343,8 @@
     Vec (let [et (second pt)]
           (or (and (:seqv a) (= :vector (:kind (:seqv a)))
                    (= (plain-type (:et (:seqv a))) (plain-type et))
-                   (every? #(val-conforms? ctx % et) (:sfx (:seqv a))))
+                   (every? #(val-conforms? ctx % et) (:sfx (:seqv a)))
+                   (every? (fn [[_ _ w]] (val-conforms? ctx w et)) (:writes (:seqv a))))
               (and (:vec a) (= :vector (:kind a))
                    (every? #(val-conforms? ctx % et) (:vec a)))))
     Map (and (:amap a)
@@ -377,7 +378,8 @@
     (contains? fv :const) (and (contains? a :const) (= (:ctype a) (:ctype fv)))
     (:seqv fv) (let [fs (:seqv fv) as (:seqv a)]
                  (and as (= (:kind as) (:kind fs)) (= (:et as) (:et fs))
-                      (every? #(val-conforms? ctx % (:et fs)) (:sfx as))))
+                      (every? #(val-conforms? ctx % (:et fs)) (:sfx as))
+                      (every? (fn [[_ _ w]] (val-conforms? ctx w (:et fs))) (:writes as))))
     (:amap fv) (let [fm (:amap fv) am (:amap a)]
                  (and am (= (:kt am) (:kt fm)) (= (:vt am) (:vt fm))
                       (= (:index am) (:index fm))
@@ -735,15 +737,19 @@
   (lift st (fn [x] (cond
                      (:seqv x) (core* st 'first [(seq-rest st x)])
                      (opaque-seq? x)
-                     (core* st 'first [(opaque-rest st x)])
+                     (do (check-opaque-seq! st 'second x)
+                         (core* st 'first [(opaque-rest st x)]))
                      :else
                      (or (second (seq-of x)) {:nil true})))
         a))
 
 (defn- core-next [st _ [a]]
-  (lift st (fn [x] (if (or (opaque-seq? x) (:seqv x))
-                     (core* st 'seq [(if (:seqv x) (seq-rest st x) (opaque-rest st x))])
-                     (let [r (vec (rest (seq-of x)))] (if (seq r) {:vec r :kind :seq} {:nil true}))))
+  (lift st (fn [x] (cond
+                     (:seqv x) (core* st 'seq [(seq-rest st x)])
+                     (opaque-seq? x)
+                     (do (check-opaque-seq! st 'next x)
+                         (core* st 'seq [(opaque-rest st x)]))
+                     :else (let [r (vec (rest (seq-of x)))] (if (seq r) {:vec r :kind :seq} {:nil true}))))
         a))
 
 (def ^:private core-fns

@@ -1227,13 +1227,20 @@ The manifest covers these parts of an end-to-end code claim:
   vectors with distinct concrete keyword heads apart so equal-arity
   constructors retain their guarded alternatives, `unbounded/fit-shape`
   validates both concrete and symbolic constructor tags under their guards
-  and adapts concrete collections written into `Any` slots soundly via
-  `Any`'s `:opaque` alternative (used by `fns/seqv-assoc` for both written
-  values and `:sfx` elements), and `value/num-test` gives up on `:opaque`
-  under `:total` so numeric tests on non-numeric `Any` values cannot be
-  claimed total. `symbolic/unbounded.clj`, `symbolic/value.clj`,
-  `symbolic/fns.clj`, `spec/prop.clj`, and `spec/gen.clj` are repinned for
-  this.
+  and uses `if-some` for literal-`false` record fields, `fns/seqv-assoc`
+  keeps untouched `:sfx` elements intact and preserves concrete collections
+  written into `Any` slots via guarded `:writes` on `:seqv` (tracked through
+  `seq-elem`, `merge-seqv`, `seq-equal`, `signature`, `views`, and
+  `evaluate`), `value/num-test` gives up on `:opaque` under `:total` so
+  numeric tests on non-numeric `Any` values cannot be claimed total, and
+  `value/check-opaque-seq!` requires proven sequence compatibility
+  (`:seq`, `:seqable` on `List`, or path-forced `sequential?`/`vector?`/
+  `seq?`/`map?`/`set?`) before opaque `count`, `first`, `rest`, `seq`,
+  `empty?`, `second`, or `next` succeed under `:total`.
+  `symbolic/coll.clj`, `symbolic/evaluate.clj`, `symbolic/fns.clj`,
+  `symbolic/signature.clj`, `symbolic/unbounded.clj`, `symbolic/value.clj`,
+  `symbolic/vars.clj`, `symbolic/views.clj`, `spec/prop.clj`, and
+  `spec/gen.clj` are repinned for this.
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.

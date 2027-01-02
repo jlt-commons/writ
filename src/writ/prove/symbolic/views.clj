@@ -444,7 +444,9 @@
   [st v src-kt]
   (let [{:keys [src proj steps]} (:view v)]
     (if (every? #(contains? #{:filter :distinct} (first %)) steps)
-      (cond (:seqv src) (widen-elem-type (:et (:seqv src)) (:sfx (:seqv src)))
+      (cond (:seqv src) (widen-elem-type (:et (:seqv src))
+                                         (concat (:sfx (:seqv src))
+                                                 (map #(nth % 2) (:writes (:seqv src)))))
             (:range src) 'Int
             (:amap src) (let [am (:amap src)
                               stores (live-stores am)]

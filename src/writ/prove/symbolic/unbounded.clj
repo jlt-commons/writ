@@ -3,7 +3,7 @@
   built of, the template an element read of one is, slices of a vector, and
   the views that walk every entry."
   (:require [writ.kind :as kind]
-            [writ.prove.symbolic.state :refer [give-up! fresh! define! code! fold
+            [writ.prove.symbolic.state :refer [give-up! fresh! define! code! conj-f fold
                                                on-path path-atoms path-contradicts? path-used!]]
             [writ.prove.symbolic.value :refer [ctype-of lit-value identified give-up-on-nan! union-of
                                                merge-values forced? self-equal? unknown!]]))
@@ -60,7 +60,8 @@
       (union-of st [[[:not here] {:nil true}] [here (template st b (conj path :val) (second ty) args)]]))
     (and (seq? ty) (= 'Vec (first ty)))
     (seqv-of st {:id [(:id b) path] :args args} (second ty) :vector)
-    (and (seq? ty) (= 'List (first ty))) (do (give-up-on-nan! (second ty)) {:opaque (uf-at st b path :fn args)})
+    (and (seq? ty) (= 'List (first ty)))
+    (do (give-up-on-nan! (second ty)) {:opaque (uf-at st b path :fn args) :seqable true})
     (and (seq? ty) (or (= 'Map (first ty)) (kind/index-type? ty)))
     (amap-of st {:id [(:id b) path] :args args} ty)
     :else (give-up! (str "a map of unknown size holding values of type " (pr-str ty)))))
@@ -178,8 +179,8 @@
   (let [ty (plain-type ty)]
     (if (kind/index-type? ty)
       (let [{k :key r :of} (kind/index-parts ty)
-            kt (or (record-field-type r k)
-                   (give-up! (str "an index of records that do not name its key " k)))]
+            kt (let [t (record-field-type r k)]
+                 (if (some? t) t (give-up! (str "an index of records that do not name its key " k))))]
         {:amap {:base b :stores [] :kt kt :vt r :index k}})
       (do (give-up-on-nan! (nth ty 1) (nth ty 2))
           {:amap {:base b :stores [] :kt (nth ty 1) :vt (nth ty 2)}}))))
@@ -277,12 +278,12 @@
   "fit-shape on a :union value, dropping alternatives whose guard is
   impossible on the current path and failing if any reachable one does not fit."
   [st gvs ty]
-  (loop [rem gvs, acc []]
-    (if-let [[g alt] (first rem)]
+  (loop [remaining gvs, acc []]
+    (if-let [[g alt] (first remaining)]
       (if-let [fitted (fit-shape st alt ty)]
-        (recur (next rem) (conj acc [g fitted]))
+        (recur (next remaining) (conj acc [g fitted]))
         (when (guard-impossible? st g)
-          (recur (next rem) acc)))
+          (recur (next remaining) acc)))
       (union-of st acc))))
 
 (defn- record-has-required?
@@ -297,7 +298,7 @@
 (defn- fit-record-entry
   "fit-shape for one entry [p k2 x] of a record value against by-key."
   [st by-key [p k2 x :as entry]]
-  (if-let [kt (when-not (false? p) (get by-key k2))]
+  (if-some [kt (when-not (false? p) (get by-key k2))]
     (when-let [x' (if (true? p)
                     (fit-shape st x kt)
                     (on-path st p #(fit-shape st x kt)))]
@@ -322,6 +323,17 @@
     (when-let [xs (fit-each st (:vec v) tys)]
       (assoc v :vec xs))))
 
+(defn- fit-writes
+  "fit-shape on each guarded write [g wk wv] of a :seqv against et."
+  [st writes et]
+  (let [fitted (mapv (fn [[g wk wv]]
+                       (when-let [wv' (if (true? g)
+                                        (fit-shape st wv et)
+                                        (on-path st g #(fit-shape st wv et)))]
+                         [g wk wv']))
+                     writes)]
+    (when (every? some? fitted) fitted)))
+
 (defn- vec-fit-shape
   "fit-shape, of a (Vec et)."
   [st v et]
@@ -332,7 +344,10 @@
     (and (:seqv v) (= :vector (:kind (:seqv v)))
          (= et (loose-type (:et (:seqv v)))))
     (when-let [xs (fit-all st (:sfx (:seqv v)) et)]
-      (assoc-in v [:seqv :sfx] xs))))
+      (if-let [writes (:writes (:seqv v))]
+        (when-let [ws (fit-writes st writes et)]
+          (-> v (assoc-in [:seqv :sfx] xs) (assoc-in [:seqv :writes] ws)))
+        (assoc-in v [:seqv :sfx] xs)))))
 
 (defn- map-fit-shape
   "fit-shape, of a (Map K V) ty."
@@ -389,13 +404,13 @@
       (let [coded (mapv (fn [[c info]] [(code! st (keyword (str c))) (:fields info)]) matching)
             valid (into [:or false] (map (fn [[ck _]] [:= tag-term ck]) coded))]
         (when (forced? st valid)
-          (loop [rem coded, acc []]
-            (if-let [[ck ftys] (first rem)]
+          (loop [remaining coded, acc []]
+            (if-let [[ck ftys] (first remaining)]
               (let [g [:= tag-term ck]]
                 (if (guard-impossible? st g)
-                  (recur (next rem) acc)
+                  (recur (next remaining) acc)
                   (when-let [fitted (on-path st g #(fit-each st fields (map loose-type ftys)))]
-                    (recur (next rem)
+                    (recur (next remaining)
                            (conj acc [g (assoc v :vec (into [{:const ck :ctype :keyword}] fitted))])))))
               (union-of st acc))))))))
 
@@ -421,9 +436,45 @@
           (data-fit-symbolic-tag st v ty tenv ctors (:const tag) fields))))))
 
 (defn- opaque-coll-value
-  "A sound opaque representation of a collection value written into an Any slot."
+  "A sound opaque representation of a collection value written into an Any slot,
+  carrying the original concrete value in metadata for guarded reads."
   [st v]
-  {:opaque (if (self-equal? v) (unknown! st ::opaque-coll v :int) (fresh! st :int))})
+  (with-meta {:opaque (if (self-equal? v) (unknown! st ::opaque-coll v :int) (fresh! st :int))}
+             {:writ.prove.symbolic/orig v}))
+
+(defn- walk-orig
+  "Walk symbolic value v, applying on-orig to any :writ.prove.symbolic/orig-marked value."
+  [v on-orig]
+  (cond
+    (:writ.prove.symbolic/orig (meta v)) (on-orig v)
+    (not (map? v)) v
+    (:union v) (assoc v :union (mapv (fn [[g a]] [g (walk-orig a on-orig)]) (:union v)))
+    (:vec v) (assoc v :vec (mapv #(walk-orig % on-orig) (:vec v)))
+    (:map v) (assoc v :map (mapv (fn [[p k mv]] [p k (walk-orig mv on-orig)]) (:map v)))
+    (:seqv v) (let [s (:seqv v)]
+                (assoc v :seqv (cond-> (assoc s :sfx (mapv #(walk-orig % on-orig) (:sfx s)))
+                                 (:writes s)
+                                 (assoc :writes (mapv (fn [[g wk wv]] [g wk (walk-orig wv on-orig)])
+                                                      (:writes s))))))
+    (:amap v) (assoc-in v [:amap :stores]
+                        (mapv (fn [[g k p mv]] [g (walk-orig k on-orig) p (walk-orig mv on-orig)])
+                              (:stores (:amap v))))
+    :else v))
+
+(defn restore-concrete
+  "Replace any :writ.prove.symbolic/orig-marked opaque collection placeholders in
+  fitted value v with their original concrete values, returning [restored changed?]."
+  [v]
+  (let [changed? (volatile! false)
+        res (walk-orig v (fn [x]
+                           (vreset! changed? true)
+                           (:writ.prove.symbolic/orig (meta x))))]
+    [res @changed?]))
+
+(defn strip-orig
+  "Remove :writ.prove.symbolic/orig metadata from fitted value v."
+  [v]
+  (walk-orig v (fn [x] (vary-meta x dissoc :writ.prove.symbolic/orig))))
 
 (defn- any-fit-shape
   "fit-shape, of Any: scalars and opaque values pass directly; concrete
@@ -466,7 +517,7 @@
             Tuple (tuple-fit-shape st v (rest ty))
             Vec (vec-fit-shape st v (second ty))
             Map (map-fit-shape st v ty)
-            List (when (contains? v :opaque) v)
+            List (when (and (contains? v :opaque) (or (:seq v) (:seqable v))) v)
             nil)))
 
 (defn of-shape?
@@ -482,8 +533,8 @@
   (give-up-on-nan! et)
   {:seqv {:base b :off 0 :len (seq-len st b) :sfx [] :kind kind :et et}})
 
-(defn seq-elem
-  "The element of sequence s's base at index term j."
+(defn raw-seq-elem
+  "The base element of sequence s at index term j, ignoring any guarded :writes."
   [st s j]
   (let [{:keys [base et]} (:seqv s)
         k [(:id base) (:args base) [:el j]]]
@@ -494,6 +545,23 @@
                            (-> (update-in [:ground (:id base) (:args base)] (fnil conj []) {:int j})
                                (update-in [:ground ::index []] (fnil conj []) {:int j})))))
           v))))
+
+(defn- index-eq [j wk]
+  (let [jf (fold j) wkf (fold wk)]
+    (cond (= jf wkf) true
+          (and (integer? jf) (integer? wkf)) false
+          :else [:= jf wkf])))
+
+(defn seq-elem
+  "The element of sequence s's base at index term j, layering any guarded
+  concrete :writes on top of the base element."
+  [st s j]
+  (let [base-el (raw-seq-elem st s j)]
+    (reduce (fn [acc [g wk wv]]
+              (let [c (define! st :bool (conj-f g (index-eq j wk)))]
+                (merge-values st c wv acc)))
+            base-el
+            (:writes (:seqv s)))))
 
 (defn seq-slice-has
   "The formula for 'index x of s's base is in its slice'."
