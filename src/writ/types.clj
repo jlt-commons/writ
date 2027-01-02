@@ -298,8 +298,8 @@
       ;; a literal beside another type is a value of its base type
       (some #(or (or-type? %) (kind/literal-type? %)) [a b])
       (join (widen-literal a) (widen-literal b) tenv)
-      (and (data? a tenv) (data? b tenv))
-      (if (or (kind/nan-type? a) (kind/nan-type? b)) 'Any! data)
+      (or (kind/nan-type? a) (kind/nan-type? b)) 'Any!
+      (and (data? a tenv) (data? b tenv)) data
       (or (nonfinite-operand? a) (nonfinite-operand? b)) 'Any
       :else nil)))
 

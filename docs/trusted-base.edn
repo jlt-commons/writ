@@ -368,6 +368,6 @@
   {:path "src/writ/type_rep.clj"
    :sha256 "55ec8e994bace71edd9bfa47b13368338bbb8de3b6706523095296cde2419ed1"}
   {:path "src/writ/types.clj"
-   :sha256 "38f86ed374a0136d5138347b166d7270ee8d40f02cd8989eff18d8aac967dee9"}
+   :sha256 "a1e28bcb0b439ec899af9a14e858c7418612bd38367369c164cd913dd5e2dca3"}
   {:path "src/writ/uses.clj"
    :sha256 "1936cff91bf064cfebb6c36a86161282810e70f71a540ed9ecfc2bd41e2ab6ff"}]}

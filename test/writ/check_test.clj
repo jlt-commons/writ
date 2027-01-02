@@ -636,6 +636,14 @@
            ['[c :- Bool, d :- Bool] '((+ (if c (if d 1 ##NaN) "s") 1.0)) #"has type Double!"
             '[Double Float Int Nat Bool] '[Double! Float!]]
            ['[c :- Bool, d :- Bool] '((if c (if d 1 ##Inf) "s")) #"has type Any!"
+            '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]
+           ['[c :- Bool, x :- Any] '((if c x ##NaN)) #"has type Any!"
+            '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]
+           ['[c :- Bool, x :- Any] '((if c ##NaN x)) #"has type Any!"
+            '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]
+           ['[c :- Bool, x :- (Opt Any)] '((if c x ##NaN)) #"has type Any!"
+            '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]
+           ['[c :- Bool, x :- (Opt Any)] '((if c ##NaN x)) #"has type Any!"
             '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]]]
     (doseq [ret rejected-rets]
       (let [m (check-msg 'bad-nested-nan params (list* ':- ret body))]
