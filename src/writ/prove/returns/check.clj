@@ -80,8 +80,9 @@
   (if (contains? #{:call :app} (head t))
     (let [[kind f & args] t
           args (mapv #(opened ctx calls % depth) args)
-          {:keys [params body recursive?]} (when (= :app kind) (get-in ctx [:defs f]))]
+          {:keys [params body recursive?] :as d} (when (= :app kind) (get-in ctx [:defs f]))]
       (if (and body (not recursive?) (pos? depth) (= (count params) (count args))
+               (ty/vector-params-ok? d (mapv #(type-of ctx %) args))
                (every? #(whole? ctx calls % (dec depth)) args))
         (opened ctx calls (t/subst body (zipmap params args)) (dec depth))
         (into [kind f] args)))
@@ -187,11 +188,13 @@
   "Does the code's f return at every value of the types of args, any that
   is a fn or the count of another being that?"
   [ctx f args]
-  (let [{:keys [params body ends]} (get-in ctx [:defs f])
+  (let [{:keys [params body ends] :as d} (get-in ctx [:defs f])
         tys (mapv #(type-of ctx %) args)
         call {:f f :tys tys :counts (counts ctx args) :fns (closed-fns args)}
         judging (get-in ctx [:asking :judging])]
-    (if-not (and body (= (count params) (count args)) (ends? ctx f tys (:fns call)))
+    (if-not (and body (= (count params) (count args))
+                 (ty/vector-params-ok? d tys)
+                 (ends? ctx f tys (:fns call)))
       false
       (if-let [same (under-way ctx call)]
         ;; one that comes back to itself, though by its code it never does,
@@ -213,10 +216,11 @@
       true)))
 
 (defn- app-returns? [ctx calls f args depth]
-  (let [{:keys [params body]} (get-in ctx [:defs f])]
+  (let [{:keys [params body] :as d} (get-in ctx [:defs f])]
     (or (fn-body-returns? ctx f args)
         (assumed-returns? ctx f args)
         (and body (pos? depth) (= (count params) (count args))
+             (ty/vector-params-ok? d (mapv #(type-of ctx %) args))
              (whole? ctx calls (t/subst body (zipmap params args)) (dec depth))))))
 
 (defn- call-returns? [ctx calls [kind f & args :as t] depth]

@@ -825,6 +825,26 @@
                               (contains? (get-in ctx [:defs f :group]) (second y))))]
            (into [:app (second y)] (map #(normalize ctx %)) (drop 2 y)))))
 
+(defn- vector-arg?
+  "Is term a guaranteed to evaluate to a Clojure vector?"
+  [ctx a]
+  (or (= :vector (t/sq-kind a))
+      (let [ty (term-type ctx a)] (and (seq? ty) (= 'Vec (first ty))))
+      (true? (get (:facts ctx) [:call 'vector? a]))
+      (and (= :call (head a)) (contains? '#{vector vec mapv filterv subvec} (second a)))
+      (and (= :call (head a)) (contains? '#{conj assoc update} (second a))
+           (<= 3 (count a)) (vector-arg? ctx (nth a 2)))
+      (and (= :call (head a)) (= 'into (second a))
+           (or (= 2 (count a)) (and (<= 3 (count a)) (vector-arg? ctx (nth a 2)))))
+      (and (= :if (head a)) (vector-arg? ctx (nth a 2)) (vector-arg? ctx (nth a 3)))))
+
+(defn- vector-params-ok?
+  "Do arguments args satisfy every vector-specialized parameter of def d?"
+  [ctx {:keys [params vector-params]} args]
+  (or (empty? vector-params)
+      (every? (fn [[p a]] (or (not (contains? vector-params p)) (vector-arg? ctx a)))
+              (map vector params args))))
+
 (defn- unfold
   "The body of definition call x, when it should be unfolded.  A recursive
   definition whose first guard is open is unfolded one level: each call
@@ -836,6 +856,7 @@
   (let [[_ f & args] x
         d (get-in ctx [:defs f])]
     (when (and d (= (count (:params d)) (count args))
+               (vector-params-ok? ctx d args)
                (not (contains? @(:stuck ctx) x)))
       (let [body (t/subst (:body d) (zipmap (:params d) args))
             open? (delay (and (= :if (head body))

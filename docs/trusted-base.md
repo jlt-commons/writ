@@ -1302,9 +1302,16 @@ The manifest covers these parts of an end-to-end code claim:
   comparator eligibility independently of collection emptiness (since Jolt
   rejects collection comparators before inspecting the input), and `subvec`
   requires a proven vector value (`(Vec T)`, `vector?`, or vector-returning
-  form) with in-bounds integer indices. `returns/types.clj`,
-  `returns/infer.clj`, `returns/check.clj`, and `returns/core.clj` are
-  repinned for this (#313).
+  form) with in-bounds integer indices. When `writ.prove.translate/defs-of`
+  specializes `conj` or 2-arg `into` on a `(Vec T)` parameter to
+  `[:sq ... :vector]`, it records those parameters in `:vector-params`, and
+  `returns/infer.clj`, `returns/check.clj`, `returns.clj`, and `rewrite.clj`
+  refuse to read or unfold that specialized body unless every `:vector-params`
+  argument is vector-valued (`ty/vector-params-ok?`), preventing a call on a
+  non-vector sequence (such as `(list 1 2)`) from inheriting vector-specialized
+  typing or unfolding. `returns/types.clj`, `returns/infer.clj`,
+  `returns/check.clj`, `returns/core.clj`, `returns.clj`, `rewrite.clj`, and
+  `translate.clj` are repinned for this (#313).
 
   That recursive fns end: a recursive fn's own calls are taken to return
   while its body is read, which says that it returns only if it ends. So it
