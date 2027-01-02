@@ -340,15 +340,23 @@
           (term-of ctx env (:ret ast)) (reverse (:stmts ast))))
 
 (defn- let-term [ctx env ast]
-  (let [[env* inits] (reduce (fn [[e is] [b init]]
+  (let [bs (vec (:bindings ast))
+        [env* inits] (reduce (fn [[e is] [b init]]
                                (when-not (symbol? b) (outside! (str "the binding form " (pr-str b))))
                                (let [b (strip-meta b)
                                      t (term-of ctx e init)]
                                  [(assoc e b t) (conj is [b t])]))
-                             [env []] (:bindings ast))]
-    ;; a binding the body reads on every path runs there anyway
-    (reduce (fn [body [b i]] (if (always-read? b (:body ast)) body (strictly i body)))
-            (term-of ctx env* (:body ast)) (reverse inits))))
+                             [env []] bs)
+        n (count bs)]
+    ;; a binding read on every path through its remaining bindings and body
+    ;; runs there anyway; stop if a later binding in the same let shadows it
+    (reduce (fn [body idx]
+              (let [[b i] (nth inits idx)]
+                (if (always-read-bindings? b (subvec bs (inc idx)) (:body ast))
+                  body
+                  (strictly i body))))
+            (term-of ctx env* (:body ast))
+            (range (dec n) -1 -1))))
 
 (defn- fn-term [ctx env ast]
   (when (:name ast) (outside! "a named local fn"))

@@ -1275,17 +1275,25 @@ The manifest covers these parts of an end-to-end code claim:
   `prove/translate.clj` (`strictly`) only omits `writ.prove.term/strict` when
   `init` is guaranteed non-throwing (a bare symbol, `#{:lit :nil :fn :cfn :dfn}`,
   or a `:sq` recursively built solely of guaranteed non-throwing items), never
-  discarding potentially throwing calls such as `count`, `first`, or `get`
-  (with `always-read?` also tracking `:loop` bindings/bodies and shadowing, and
-  `prove/rewrite/known.clj` unwrapping `writ.prove.term/strict` in
+  discarding potentially throwing calls such as `count`, `first`, or `get`;
+  `let-term` checks each binding against its remaining bindings and body via
+  `always-read-bindings?` (stopping immediately when a later binding in the
+  same `let` shadows the name, so shadowed throwing bindings still emit
+  `writ.prove.term/strict`), `always-read?` tracks `:loop` bindings/bodies and
+  shadowing, and `prove/rewrite/known.clj` unwraps `writ.prove.term/strict` in
   `call-int-valued?`, `call-float-free?`, `whole-call?`, `boolean-term?`, and
-  `boolean-app?` since its return value is its body).
+  `boolean-app?` since its return value is its body.
   Map-entry provenance (`:entry true`) is tracked wherever symbolic map entries
   are constructed (`symbolic/coll.clj`, `symbolic/evaluate.clj`,
   `symbolic/fns.clj`, `symbolic/unbounded.clj`, `symbolic/views.clj`), preserved
   across `symbolic/value.clj` merges only when every merged arm carries
-  `:entry true` (and cleared by `conj`/`assoc`), and required by `core-key` and
-  `core-val` so plain 2-element vectors such as data constructors are rejected.
+  `:entry true` (and cleared by `conj`/`assoc`), never leaked from a lookup
+  argument onto a plain vector stored in a set (`symbolic/coll.clj` `set-lookup`
+  used by both `apply-fn` and `core-get` returns the matching stored element
+  when `:elems` are known, merging nondeterministically on ambiguous duplicate
+  matches, and otherwise strips `:entry` recursively via `clear-entry`), and
+  required by `core-key` and `core-val` so plain 2-element vectors such as data
+  constructors are rejected.
   Zero-argument `(comp)` in `symbolic/fns.clj` returns an exact-1-arg
   arity-checked `identity` (`:named [:cfn 'identity]`) so wrong-arity calls in
   direct or nested folds are rejected.
