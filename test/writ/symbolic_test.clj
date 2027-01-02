@@ -528,3 +528,112 @@
       (let [[cert] (sym/prove opts [] goal)]
         (is (some? cert))
         (is (sym/verify opts [] (read-back goal) cert))))))
+
+;; --- into {} over literal sets and finite sequences (#245) ----------------------------
+
+(defn- vec-term [xs]
+  [:sq (reduce (fn [e x] [:econs x e]) [:enil] (reverse xs)) :vector])
+
+(deftest into-map-over-literal-set-builds-exact-map
+  (testing "ERC20 balance-of pattern: into {} over (for [a addrs] [a (if (= a sender) supply 0)])"
+    (let [addrs [:call 'hash-set [:lit "0"] [:lit "alice"] [:lit "bob"] [:lit "eve"]]
+          body (vec-term ['a [:if [:call '= 'a 'sender] 'supply [:lit 0]]])
+          m [:call 'into [:call 'array-map] [:call 'map [:fn '[a] body] addrs]]
+          opts {:types '{sender (Or "alice" "bob" "eve") supply Nat} :defs {} :tenv {}}]
+      (is (sym/prove opts [] [:call '= [:lit 0] [:call 'get m [:lit "0"]]]))
+      (is (sym/prove opts [] [:call '= 'supply [:call 'get m 'sender]]))
+      (is (sym/prove opts [] [:call 'contains? m [:lit "alice"]]))
+      (is (sym/prove opts [] [:call 'not [:call 'contains? m [:lit "other"]]]))))
+  (testing "nested into {} over literal sets (allowance matrix)"
+    (let [addrs [:call 'hash-set [:lit "0"] [:lit "alice"] [:lit "bob"]]
+          inner [:call 'into [:call 'array-map]
+                 [:call 'map [:fn '[b] (vec-term ['b [:lit 0]])] addrs]]
+          outer [:call 'into [:call 'array-map]
+                 [:call 'map [:fn '[a] (vec-term ['a inner])] addrs]]
+          opts {:types {} :defs {} :tenv {}}]
+      (is (sym/prove opts [] [:call '= [:lit 0] [:call 'get-in outer (vec-term [[:lit "alice"] [:lit "bob"]])]]))
+      (is (sym/prove opts [] [:call 'contains? [:call 'get outer [:lit "0"]] [:lit "alice"]]))))
+  (testing "for with :when guard over literal set"
+    (let [ks [:call 'hash-set [:lit :a] [:lit :b] [:lit :c]]
+          filtered [:call 'filter [:fn '[a] [:call 'not= 'a 'k]] ks]
+          m [:call 'into [:call 'array-map] [:call 'map [:fn '[a] (vec-term ['a [:lit 1]])] filtered]]
+          opts {:types '{k Keyword} :defs {} :tenv {}}]
+      (is (sym/prove opts [] [:call 'not [:call 'contains? m 'k]]))
+      (is (sym/prove opts [[:call 'not= 'k [:lit :a]]] [:call '= [:lit 1] [:call 'get m [:lit :a]]]))
+      (is (nil? (sym/prove opts [] [:call '= [:lit 1] [:call 'get m [:lit :a]]])))))
+  (testing "non-empty target map, nil source, nil entries, and union of pair/nil"
+    (let [base [:call 'array-map [:lit :x] [:lit 1] [:lit :y] [:lit 2]]
+          ks [:call 'hash-set [:lit :y] [:lit :z]]
+          overwritten [:call 'into base [:call 'map [:fn '[k] (vec-term ['k [:lit 9]])] ks]]
+          from-nil [:call 'into base [:nil]]
+          with-nil-entry [:call 'into base (vec-term [[:nil] (vec-term [[:lit :z] [:lit 3]])])]
+          union-entries [:call 'into [:call 'array-map]
+                         [:call 'map [:fn '[a] [:if [:call '= 'a [:lit :a]] (vec-term ['a [:lit 1]]) [:nil]]]
+                          [:call 'hash-set [:lit :a] [:lit :b]]]]
+          opts {:types {} :defs {} :tenv {}}]
+      (is (sym/prove opts [] [:call '= [:lit 1] [:call 'get overwritten [:lit :x]]]))
+      (is (sym/prove opts [] [:call '= [:lit 9] [:call 'get overwritten [:lit :y]]]))
+      (is (sym/prove opts [] [:call '= [:lit 9] [:call 'get overwritten [:lit :z]]]))
+      (is (sym/prove opts [] [:call '= base from-nil]))
+      (is (sym/prove opts [] [:call '= [:lit 3] [:call 'get with-nil-entry [:lit :z]]]))
+      (is (sym/prove opts [] [:call '= [:lit 1] [:call 'get union-entries [:lit :a]]]))
+      (is (sym/prove opts [] [:call 'not [:call 'contains? union-entries [:lit :b]]]))))
+  (testing "ordered sequences with duplicate keys take the last matching entry"
+    (let [dup-vec [:call 'into [:call 'array-map]
+                   (vec-term [(vec-term [[:lit :k] [:lit 1]]) (vec-term [[:lit :k] [:lit 2]])])]
+          filt-vec [:call 'into [:call 'array-map]
+                    [:call 'filter [:fn '[e] [:call 'pos? [:call 'nth 'e [:lit 1]]]]
+                     (vec-term [(vec-term [[:lit :k] 'x]) (vec-term [[:lit :k] 'y])])]]
+          opts {:types '{x Int y Int} :defs {} :tenv {}}]
+      (is (sym/prove opts [] [:call '= [:lit 2] [:call 'get dup-vec [:lit :k]]]))
+      (is (nil? (sym/prove opts [] [:call '= [:lit 1] [:call 'get dup-vec [:lit :k]]])))
+      (is (sym/prove opts [[:call 'pos? 'x] [:call 'pos? 'y]] [:call '= 'y [:call 'get filt-vec [:lit :k]]]))
+      (is (sym/prove opts [[:call 'pos? 'x] [:call '<= 'y [:lit 0]]] [:call '= 'x [:call 'get filt-vec [:lit :k]]])))))
+
+(deftest into-map-over-unordered-set-refuses-duplicate-and-unknown-keys
+  (testing "duplicate literal keys in an unordered set never prove a fixed winner"
+    (let [s [:call 'hash-set [:lit 1] [:lit 2]]
+          m [:call 'into [:call 'array-map] [:call 'map [:fn '[a] (vec-term [[:lit :k] 'a])] s]]
+          opts {:types {} :defs {} :tenv {}}]
+      (is (nil? (sym/formula opts [] [:call '= [:lit 1] [:call 'get m [:lit :k]]])))
+      (is (nil? (sym/prove opts [] [:call '= [:lit 1] [:call 'get m [:lit :k]]])))
+      (is (nil? (sym/prove opts [] [:call '= [:lit 2] [:call 'get m [:lit :k]]])))))
+  (testing "equal vector/list keys in an unordered set are refused"
+    (let [s [:call 'hash-set [:lit 1] [:lit 2]]
+          k [:if [:call '= 'a [:lit 1]] (vec-term [[:lit 1]]) [:call 'list [:lit 1]]]
+          m [:call 'into [:call 'array-map] [:call 'map [:fn '[a] (vec-term [k 'a])] s]]
+          opts {:types {} :defs {} :tenv {}}]
+      (is (nil? (sym/formula opts [] [:call 'contains? m (vec-term [[:lit 1]])])))))
+  (testing "symbolic keys in an unordered set require provable distinctness"
+    (let [s [:call 'hash-set (vec-term ['x [:lit 1]]) (vec-term ['y [:lit 2]])]
+          m [:call 'into [:call 'array-map] s]
+          opts {:types '{x Int y Int} :defs {} :tenv {}}]
+      (is (nil? (sym/formula opts [] [:call '= [:lit 1] [:call 'get m 'x]])))
+      (is (sym/prove opts [[:call 'not= 'x 'y]] [:call '= [:lit 1] [:call 'get m 'x]]))
+      (is (sym/prove opts [[:call 'not= 'x 'y]] [:call '= [:lit 2] [:call 'get m 'y]]))))
+  (testing "unbounded sets and opaque entries give up cleanly"
+    (let [m-set [:call 'into [:call 'array-map] 's]
+          m-any [:call 'into [:call 'array-map] (vec-term ['x])]]
+      (is (nil? (sym/formula {:types '{s (Set (Tuple Keyword Int))} :defs {} :tenv {}}
+                             [] [:call 'map? m-set])))
+      (is (nil? (sym/formula {:types '{x Any} :defs {} :tenv {}}
+                             [] [:call 'map? m-any]))))))
+
+(deftest into-map-unblocks-quint-erc20-and-gradual-ponzi-init
+  (let [erc-defs (defs-of 'writ.spec-demo.quint-erc20 "writ/spec_demo/quint_erc20.clj")
+        gp-defs (defs-of 'writ.spec-demo.quint-gradual-ponzi "writ/spec_demo/quint_gradual_ponzi.clj")
+        erc-call [:app 'writ.spec-demo.quint-erc20/new-erc20 'sender 'supply]
+        gp-call [:app 'writ.spec-demo.quint-gradual-ponzi/start]]
+    (testing "ERC20 new-erc20 balances and allowances evaluate symbolically"
+      (let [opts {:types '{sender (Or "alice" "bob" "eve") supply Nat} :defs erc-defs :tenv {}}]
+        (is (sym/prove opts [] [:call '= [:lit 0] [:call 'get-in erc-call (vec-term [[:lit :balance-of] [:lit "0"]])]]))
+        (is (sym/prove opts [] [:call '= 'supply [:call 'get-in erc-call (vec-term [[:lit :balance-of] 'sender])]]))
+        (is (sym/prove opts [] [:call '= [:lit 0] [:call 'get-in erc-call (vec-term [[:lit :allowance] [:lit "alice"] [:lit "bob"]])]]))))
+    (testing "GradualPonzi start balances evaluate symbolically"
+      (let [opts {:types {} :defs gp-defs :tenv {}}]
+        (is (sym/prove opts [] [:call '= [:lit 100000000000000000]
+                                [:call 'get-in gp-call (vec-term [[:lit :evm] [:lit :balances] [:lit "alice"]])]]))
+        (is (sym/prove opts [] [:call '= [:lit 0]
+                                [:call 'get-in gp-call (vec-term [[:lit :evm] [:lit :balances] [:lit "contract"]])]]))
+        (is (sym/prove opts [] [:call 'every? [:fn '[v] [:call '<= [:lit 0] 'v]]
+                                [:call 'vals [:call 'get-in gp-call (vec-term [[:lit :evm] [:lit :balances]])]]]))))))

@@ -144,6 +144,7 @@
             the prover does not yet read every? over the vals of a Closed record, writ-c7d.127)"
     (let [r (check 'writ.spec-demo.quint-gradual-ponzi-spec)]
       (is (:ok r) (:message r))
+      (is (= :proved (:status (law r "quint-gradual-ponzi:init"))))
       (is (holds? (inv r 'solvent)))
       (is (holds? (inv r 'no-negative)))))
   (testing "noBrokeInv is violated: bob invests all he has (brokeTest)"
@@ -179,6 +180,7 @@
             (writ-c7d.140: it spent minutes on the amounts' 101 cases)"
     (let [r (check 'writ.spec-demo.quint-erc20-spec)]
       (is (:ok r) (:message r))
+      (is (= :proved (:status (law r "quint-erc20:init"))))
       (doseq [n '[total-supply zero-address no-overflows]]
         (is (holds? (inv r n)) (str n)))))
   (testing "transferTest: from arbitrary states, a transfer that succeeds moves the amount and
