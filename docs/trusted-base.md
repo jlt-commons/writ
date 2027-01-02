@@ -1292,9 +1292,25 @@ The manifest covers these parts of an end-to-end code claim:
   `(set sorted-set)` returns the sorted set unchanged) and preserved across
   unsorted map/set updates from bare `(Map K V)` / `(Set T)` / record `{:k T}` parameters,
   which admit `sorted-map`/`sorted-set`/`sorted-*-by` values whose
-  comparators throw on incompatible keys or elements). Accordingly, `get`
+  comparators throw on incompatible keys or elements). Because comparing a
+  `sorted-map` against a map with incompatible keys using `=` also invokes
+  the sorted map's comparator and throws on key equality (even inside
+  `array-map`, colliding `hash-map`/`hash-set` buckets, `zipmap`, `set`, and
+  `distinct`), `writ.prove.returns.types/eq-safe?` recursively checks that a
+  type (including recursive `data` types via cycle guard) contains no bare
+  `Map`, `Set`, record map `{...}`, or `Any`. Every map/set lookup, mutation,
+  merge, and construction operation (`get` on map/set, `get-in` along map/set
+  steps, `contains?`, `assoc`, `assoc-in`, `update`, `update-in`, `dissoc`,
+  `disj`, `conj` onto set, `into` onto map/set, `merge`, `merge-with`,
+  `hash-map`, `array-map`, `hash-set`, `zipmap`, `set`, `distinct`, and
+  `(distinct)` transducers) as well as higher-order keyword and `hash-set`
+  application in `writ.prove.returns.check` requires equality-safe stored map
+  keys / set elements AND incoming keys / elements (while keeping `get` on
+  `sequence?`/`scalar?`/`data?` safe since those never compare keys with `=`).
+  Accordingly, `get`
   (arity 2/3, including direct keyword invocation `(:k m)` lowered to `get`
-  in `writ.prove.translate`) requires a comparator-free target; `contains?`
+  in `writ.prove.translate`) requires a comparator-free target (and eq-safe
+  keys on maps/sets); `contains?`
   (arity 2) requires an unsorted mapping or unsorted set; `conj` requires a
   sequence or unsorted set target; `disj` (arity >= 2) requires an unsorted
   set or `nil`; `assoc` (odd arity >= 3) and `dissoc` (arity >= 2; 1-arg
@@ -1310,9 +1326,10 @@ The manifest covers these parts of an end-to-end code claim:
   function to be unsorted mappings (so a custom-comparator sorted map holding
   distinct keys that are hash-equal in the destination map cannot trigger an
   unchecked callback collision, and `merge-with-type` widens the value type
-  to `Any` whenever any map may be sorted); and higher-order keyword
-  application in `writ.prove.returns.check` requires a comparator-free target
-  alongside `comp`/`complement` application. `bit-shift-left`, `bit-shift-right`, and `repeat` require
+  to `Any` whenever any map may be sorted); and higher-order keyword and
+  `hash-set` application in `writ.prove.returns.check` require
+  comparator-free, equality-safe targets/elements alongside `comp`/`complement`
+  application. `bit-shift-left`, `bit-shift-right`, and `repeat` require
   operands (and `repeat`'s count) to be proven within signed 64-bit `Long`
   range (literals, shift results, or terms with proven lower and
   `<= Long/MAX_VALUE` upper bounds — `count` is not exempt because Jolt
@@ -1341,7 +1358,11 @@ The manifest covers these parts of an end-to-end code claim:
   that specialized body unless every `:vector-params` argument is
   vector-valued, preventing a call on a non-vector sequence (such as
   `(list 1 2)`) from inheriting vector-specialized typing, rewriting,
-  splitting, or symbolic evaluation. The remaining body-inspection predicates
+  splitting, or symbolic evaluation. Likewise, `rewrite/known.clj`'s
+  `form-has-type?` and `rewrite.clj`'s `recognizer-rule` require `vector-arg?`
+  for `(Vec T)` matches on both symbolic tails `[:sq sym]` and sublist call
+  forms (`rest`, `filter`, etc.), so `(Vec T)`-typed lemmas cannot instantiate
+  on non-vector sequences while `(List T)` behavior is preserved. The remaining body-inspection predicates
   (`reduced-free?`, `seq-only-param?`, `float-free?`, and `boolean-app?`)
   inspect bodies only for structural properties invariant to list-vs-vector
   `conj` ordering (never introducing `reduced`, floats/NaNs, or booleans, and

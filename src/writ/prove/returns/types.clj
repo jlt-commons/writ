@@ -182,6 +182,38 @@
   [ty]
   (contains? '#{Nat Int Bool Keyword String Symbol Nil} (bare ty)))
 
+(defn- subst-type [sub ty]
+  (cond (symbol? ty) (get sub ty ty)
+        (seq? ty) (apply list (map #(subst-type sub %) ty))
+        :else ty))
+
+(defn eq-safe?
+  "Is every value of ty guaranteed never to throw when compared with =
+  (recursively free of sorted collections, bare Map/Set/record/Any)?"
+  ([tenv ty] (eq-safe? tenv ty #{}))
+  ([tenv ty seen]
+   (let [b (bare ty)]
+     (cond (or (contains? '#{Nil None} b) (scalar? b)) true
+           (hash-map-of? b) (and (eq-safe? tenv (nth b 1) seen)
+                                 (eq-safe? tenv (nth b 2) seen))
+           (or (hash-set-of? b) (seq-type? b)) (eq-safe? tenv (second b) seen)
+           (tuple-type? b) (every? #(eq-safe? tenv % seen) (rest b))
+           (contains? seen b) true
+           (> (count seen) 16) false
+           :else
+           (let [h (if (seq? b) (first b) b)
+                 args (when (seq? b) (rest b))
+                 d (when (symbol? h) (get tenv h))]
+             (boolean
+               (and (:ctors d)
+                    (= (count (:params d)) (count args))
+                    (let [sub (zipmap (:params d) args)
+                          seen' (conj seen b)]
+                      (every? (fn [[_ info]]
+                                (every? #(eq-safe? tenv (subst-type sub %) seen')
+                                        (:fields info)))
+                              (:ctors d))))))))))
+
 (defn elem
   "The type of the elements of a value of ty."
   [ty]

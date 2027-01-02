@@ -877,7 +877,8 @@
         (and ty (or (and (symbol? u) (= ty (get-in ctx [:types u])))
                     (and (= :sq (head u)) (symbol? (second u)) (seq? ty)
                          (contains? '#{List Vec} (first ty))
-                         (= {:writ/elems (second ty)} (get-in ctx [:types (second u)])))))
+                         (= {:writ/elems (second ty)} (get-in ctx [:types (second u)]))
+                         (or (= 'List (first ty)) (k/vector-arg? ctx u)))))
         [:lit true]
         (and (contains? (get-in ctx [:recognizers :lists]) r) (= :sq (head u)))
         (let [e (second u)]
