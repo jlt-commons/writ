@@ -183,11 +183,11 @@
   (let [ref (:kernel bundle)
         replayed (set (map :law (:laws bundle)))
         allowed-laws (set (keys (:statuses bundle)))
-        shell-specs (or (::shell-laws result) {})
+        allowed-shell (set (::shell-laws result))
         expected (set (::certificates result))
         stray (first (remove #(contains? expected (select-keys % [:invariant :property :system :obligations]))
                              (:certificates ev)))
-        k (when-not stray ((requiring-resolve 'writ.bundle.kernel/verify) ev allowed-laws shell-specs))
+        k (when-not stray ((requiring-resolve 'writ.bundle.kernel/verify) ev allowed-laws allowed-shell))
         checked (set (:kernel-checked k))]
     (cond
       ;; a certificate is of an invariant a check of the spec certifies, of its system, and
@@ -217,7 +217,7 @@
   [bundle result]
   (let [ref (:kernel bundle)
         bad-laws (vec (remove (set (keys (:statuses bundle))) (:laws ref)))
-        bad-shell (vec (remove (set (keys (::shell-laws result))) (:shell-laws ref)))]
+        bad-shell (vec (remove (set (::shell-laws result)) (:shell-laws ref)))]
     (when (or (seq bad-laws) (seq bad-shell))
       (failure :kernel-unknown-law
                (cond-> {:laws (into bad-laws bad-shell)}

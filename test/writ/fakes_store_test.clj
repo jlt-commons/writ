@@ -257,40 +257,21 @@
                          (verify-copy "reg-shell-name.bundle" b' ev'))))
             "a shell law name cannot masquerade as a regular law")
         (is (= :kernel-unknown-law
-               (:error (bk/verify evm #{'an-order-holds-its-sku-and-qty 'order:total} {})))
-            "writ.bundle.kernel refuses shell laws not in the allowed shell-laws map")
+               (:error (bk/verify evm #{'an-order-holds-its-sku-and-qty 'order:total} #{})))
+            "writ.bundle.kernel refuses shell laws not in the allowed shell-laws set")
+        (is (= :kernel-unknown-law
+               (:error (bk/verify evm #{'an-order-holds-its-sku-and-qty 'order:total})))
+            "writ.bundle.kernel 2-arity defaults shell-laws to empty set")
         (is (= :invalid-kernel-section
-               (:error (bk/verify evm #{'an-order-holds-its-sku-and-qty 'order:total}
+               (:error (bk/verify (assoc-in evm [:shell :laws] [])
+                                  #{'an-order-holds-its-sku-and-qty 'order:total}
                                   #{'saves-the-order-under-its-number})))
-            "writ.bundle.kernel refuses a bare shell-laws set without spec-derived expectations")
-        (is (= :kernel-statement-rejected
-               (forged "shell-sub-regular.bundle"
-                       (edit-ev ev #(assoc % :shell {:export (:export %)
-                                                     :laws [{:law 'saves-the-order-under-its-number
-                                                             :theorems (:theorems (first (:laws %)))}]}))))
-            "wholesale substitution of valid regular export and theorem descriptors under a shell law name is refused")
-        (is (= :kernel-statement-rejected
-               (forged "shell-sub-renamed.bundle"
-                       (edit-ev ev (fn [m]
-                                     (let [reg-thm (first (:theorems (first (:laws m))))
-                                           renamed-exp (str/replace (:export m)
-                                                                    "an_order_holds_its_sku_and_qty"
-                                                                    "saves_the_order_under_its_number")
-                                           renamed-thm (-> reg-thm
-                                                           (update :name str/replace
-                                                                   "an_order_holds_its_sku_and_qty"
-                                                                   "saves_the_order_under_its_number")
-                                                           (update :model str/replace
-                                                                   "an_order_holds_its_sku_and_qty"
-                                                                   "saves_the_order_under_its_number"))]
-                                       (assoc m :shell {:export renamed-exp
-                                                        :laws [{:law 'saves-the-order-under-its-number
-                                                                :theorems [renamed-thm]}]}))))))
-            "renamed regular export under the shell law's own theorem name is still refused")
-        (is (= :kernel-statement-rejected
-               (forged "shell-bogus-assumes.bundle"
-                       (edit-ev ev #(assoc-in % [:shell :laws 0 :assumes] "forged assumption"))))
-            "shell law entry with an unexpected :assumes note is refused")
+            "writ.bundle.kernel refuses empty :shell :laws")
+        (is (= :invalid-kernel-section
+               (:error (bk/verify (assoc evm :shell :bad)
+                                  #{'an-order-holds-its-sku-and-qty 'order:total}
+                                  #{'saves-the-order-under-its-number})))
+            "writ.bundle.kernel refuses malformed :shell section")
         (is (= :kernel-evidence-mismatch
                (forged "shell-dup-ev.bundle"
                        (edit-ev ev #(update-in % [:shell :laws] (fn [ls] (conj ls (first ls)))))))
@@ -298,9 +279,7 @@
         (is (= :invalid-kernel-section
                (:error (bk/verify (update-in evm [:shell :laws] #(conj % (first %)))
                                   #{'an-order-holds-its-sku-and-qty 'order:total}
-                                  (writ.spec.fakes/shell-law-expectations
-                                    (instrument/entry 'writ.spec-demo.orderbook-spec nil)
-                                    'writ.spec-demo.orderbook-spec {}))))
+                                  #{'saves-the-order-under-its-number})))
             "duplicate shell law evidence entries are refused directly by writ.bundle.kernel")
         (is (= :invalid-bundle
                (:error (let [ev' (edit-ev ev #(update-in % [:shell :laws] (fn [ls] (conj ls (first ls)))))
@@ -309,16 +288,7 @@
                                                    'saves-the-order-under-its-number])
                                         ev')]
                          (verify-copy "shell-dup-ref.bundle" b' ev'))))
-            "duplicate :shell-laws in bundle reference are refused")
-        (testing "faked callee mismatch is refused directly by writ.bundle.kernel"
-          (let [specs (writ.spec.fakes/shell-law-expectations
-                        (instrument/entry 'writ.spec-demo.orderbook-spec nil)
-                        'writ.spec-demo.orderbook-spec {})
-                wrong-callee (assoc-in specs ['saves-the-order-under-its-number :cases 0 :modes 0 :callees 0 :base]
-                                       "clj.writ_spec_demo_orderbook_shell.other_fake")]
-            (is (:ok (bk/verify evm #{'an-order-holds-its-sku-and-qty 'order:total} specs)))
-            (is (= :kernel-statement-rejected
-                   (:error (bk/verify evm #{'an-order-holds-its-sku-and-qty 'order:total} wrong-callee))))))))))
+            "duplicate :shell-laws in bundle reference are refused")))))
 
 (deftest shell-only-kernel-evidence-round-trips-and-rejects-tampering
   (let [p (str bundle-dir "/shell-only.bundle")
@@ -388,13 +358,7 @@
       (is (nil? (get-in b [:kernel :shell-laws])))
       (is (nil? (:shell evm)))
       (is (:ok v) (pr-str v))
-      (is (nil? (:kernel-shell-checked v)))
-      (testing "substituting valid regular evidence under an uncheckable shell law is refused"
-        (let [ev' (pr-str (assoc evm :shell {:export (:export evm)
-                                             :laws [{:law 'reserves-then-charges-once
-                                                     :theorems (:theorems (first (:laws evm)))}]}))
-              b' (rebind (assoc-in b [:kernel :shell-laws] ['reserves-then-charges-once]) ev')]
-          (is (= :kernel-statement-rejected (:error (verify-copy "kiosk-sub-regular.bundle" b' ev')))))))))
+      (is (nil? (:kernel-shell-checked v))))))
 
 (deftest duplicate-shell-law-declarations-are-rejected
   (testing "registering two shell laws with the same name fails immediately"

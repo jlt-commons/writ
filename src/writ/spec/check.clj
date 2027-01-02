@@ -20,8 +20,7 @@
             [writ.spec.static :refer [erase-data record-ctors refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
-            [writ.spec.fakes :refer [check-shell-with-evidence shell-law-expectations
-                                     validate-shell-law-names!]]
+            [writ.spec.fakes :refer [check-shell-with-evidence validate-shell-law-names!]]
             [writ.spec.recorded :refer [check-recorded]]
             [writ.spec.values :refer [check-runners]]
             [writ.spec.adequacy :refer [*named-only* *target-originals* adequacy mutants named-wrong]]
@@ -623,7 +622,7 @@
          ;; evidence to be held to
          :certificates (into (model-check/certificate-shapes spec-ns e)
                              ((requiring-resolve 'writ.spec.action-model/certificate-shapes) spec-ns e))
-         :shell-laws (shell-law-expectations e spec-ns (:tenv st))
+         :shell-laws (mapv :name (:shell-laws e))
          ;; what the prover is given, for the laws' replay arguments (replay-args)
          :prover-in (assoc (prover-inputs st (uses-tenv (:uses e)))
                            :opts {:cache false

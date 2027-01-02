@@ -2358,18 +2358,15 @@ content-addressed `:kernel` map as `:shell-laws`, and independently re-admitted
 on top of `Init` by `writ.bundle.kernel/verify` (returning
 `:kernel-shell-checked` and `:kernel-shell-assumes`) while holding both `:laws`
 and `:shell-laws` to the spec's own laws and shell laws (`law-statements`) so
-stray, forged, or cross-category law names are refused (#234). On `verify`,
-`writ.spec.fakes/shell-law-expectations` (via `writ.lean.clj-model.describe/describe-law`,
-reading codec names without installing Lean forms via `boundary/*define-codecs?*`)
-re-derives each shell law's expected naming prefix, case count, codecs,
-parameter domain types, allowed `:assumes`, and faked/state-passing callee
-call graph from the spec's shell declarations and fakes, and
-`writ.bundle.kernel/verify` holds every `:shell` theorem and admitted model
-definition to those expectations so substituting regular or unrelated kernel
-evidence under a shell law name is refused. Duplicate `shell-law` names are
-rejected at registration (`surface`) and before checking (`fakes`, `check`).
-`surface`, `boundary`, `describe` (added), `laws`, `fakes`, `check`, `bundle`,
-`bundle/kernel`, and `report` moved hashes for this.
+stray, forged, duplicate, or cross-category law names are refused (#234).
+`:shell` exports are checked for theorem conformance, allowed axioms, and
+declared shell-law membership under the same documented translator trust
+boundary as regular `:laws`: `writ.bundle.kernel` does not re-derive model-body
+correspondence against spec, fake, or target sources, which is re-established
+only by checking the spec again from its sources. Duplicate `shell-law` names
+are rejected at registration (`surface`) and before checking (`fakes`, `check`).
+`surface`, `fakes`, `check`, `bundle`, `bundle/kernel`, and `report` moved
+hashes for this.
 
 One source reader, variadic policy, and explicit source registry live in
 `writ.source` (writ-x9d.7, pinned). `writ.book/read-forms`,
