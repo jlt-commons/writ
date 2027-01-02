@@ -401,14 +401,7 @@
      into key keyword map-indexed merge-with name sort-by subvec update update-in val zipmap})
 
 (def ^:private sorted-checked-core-fns
-  (into pr317-core-fns '[get contains? conj assoc dissoc merge]))
-
-(def ^:private legacy-comparator-fns
-  "Pre-existing main equality rules not restricted to unsorted collections."
-  '#{= not= writ.prove.term/same})
-
-(def ^:private sorted-fuzz-arities
-  (apply dissoc core-arities legacy-comparator-fns))
+  (into pr317-core-fns '[get contains? conj assoc dissoc merge = not= writ.prove.term/same]))
 
 (def ^:private sorted-shaped-forms
   '[(get x :a) (get y 1) (get z :a) (get z :a 0) (get {:a 1} :a) (get (hash-map :a 1) :a 0)
@@ -425,7 +418,7 @@
     (map-indexed (fn [i m] (merge m {:a 1})) [z]) (map-indexed (fn [i m] (merge m {:a 1})) [{}])
     (conj x 1) (conj y 1) (conj z [:a 1]) (conj #{1} 2) (conj (hash-set 1) 2) (conj [1] 2)
     (disj x :a) (disj y 1) (disj z :a) (disj (set y) :a) (disj (hash-set 1 2) 1) (disj #{:a} :b)
-    (into x [1]) (into y [1]) (into z [[:a 1]]) (into {} z) (into #{} y) (into (hash-set) y)
+    (into x [1]) (into y [1]) (into z [[:a 1]]) (into [] z) (into [] y) (into {} z) (into #{} y) (into (hash-set) y)
     (into (set y) y) (into (zipmap y y) z) (into {} (filter (comp some? val)) z)
     (into (vec y) (map inc) y) (into (vec y) (comp (filter pos?) (map inc)) y)
     (update z :a (fn [v] (if v v 0))) (update {:a 1} :a + 2) (update (hash-map :a 1) :a inc)
@@ -460,7 +453,13 @@
     (distinct [{:a 1} z]) (set [{:a 1} z])
     (into (hash-map {:a 1} 0) [[z 1]]) (into (hash-set {:a 1}) [z])
     (into [] (distinct) [{:a 1} z]) (some (hash-set {:a 1}) [z])
-    (map-indexed (fn [i k] (get (array-map {:a 1} 0) k)) [z])])
+    (map-indexed (fn [i k] (get (array-map {:a 1} 0) k)) [z])
+    (= {:a 1} z) (= {1 2} z) (not= {:a 1} z) (writ.prove.term/same {:a 1} z)
+    (merge-with = {:a {1 2}} {:a z}) (merge-with not= {:a {1 2}} {:a z})
+    (merge-with (fn [a b] (writ.prove.term/same a b)) {:a {1 2}} {:a z})
+    (merge-with = {:a 1} {:a z}) (merge-with = {:a {1 2}} {:a {3 4}})
+    (= 1 z) (not= :a z) (writ.prove.term/same nil z)
+    (= {:a 1} {:a 1}) (not= [1 2] [1 3]) (writ.prove.term/same [1 2] [1 2])])
 
 (def ^:private sorted-element-fns
   (vec (remove #{'down} element-fns)))
@@ -471,7 +470,7 @@
     (if (or (zero? depth) (chance? random 3 10))
       (if (chance? random 7 10) (pick random '[x y z]) (pick random literals))
       (let [k (.nextInt random 100)]
-        (cond (< k 65) (let [[f ns] (pick random sorted-fuzz-arities)] (call [f (pick random ns)]))
+        (cond (< k 65) (let [[f ns] (pick random core-arities)] (call [f (pick random ns)]))
               (< k 85) (list (pick random over-each) (pick random sorted-element-fns) (arg))
               :else (list 'if (arg) (arg) (arg)))))))
 

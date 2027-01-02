@@ -1292,11 +1292,17 @@ The manifest covers these parts of an end-to-end code claim:
   used by both `apply-fn` and `core-get` returns the matching stored element
   when `:elems` are known, always merging duplicate matching elements
   nondeterministically via a fresh choice bit so nested `:entry` or `:kind`
-  differences remain reachable, and otherwise returns `unknown-set-hit` which
-  recursively strips `:entry` (and `:seq`/`:elem-ty` on `:opaque`) and
+  differences remain reachable, and otherwise returns `unknown-set-hit` (when
+  membership is not statically `false`) which recursively strips `:entry` and
   generalizes sequential `:kind` between `:vector` and `:seq` while giving up
-  on `:seqv`/`:amap`/`:mmap`/`:view`/`:repeat`/unordered set-seqs whose base
-  reads could reconstruct original nested kinds; `symbolic/value.clj`
+  on `:opaque`/`:seqv`/`:amap`/`:mmap`/`:view`/`:repeat`/unordered set-seqs
+  whose predicates or base reads could correlate with or reconstruct original
+  nested kinds; unknown-set membership (`symbolic/vars.clj` `set-var-value*`
+  and `symbolic/coll.clj` `image`) checks `may-match-tmpl?` when `flat` returns
+  `nil` and gives up whenever a lookup key or nested component (`:opaque`,
+  `:seqv`, `:view`, `:repeat`, non-set `:set` seq, or `:union` arm) cannot be
+  proven disjoint from the stored element shape while still returning `false`
+  for definite type mismatches; `symbolic/value.clj`
   `merge-key` includes `:kind` and `(boolean (:entry v))` for `:vec` and
   `(:kind (:seqv v))` for `:seqv` so equal-length `:vector`/`:seq` or
   entry/plain arms stay in guarded `:union`s instead of dropping `:kind` and
@@ -1406,6 +1412,22 @@ The manifest covers these parts of an end-to-end code claim:
   application in `writ.prove.returns.check` requires equality-safe stored map
   keys / set elements AND incoming keys / elements (while keeping `get` on
   `sequence?`/`scalar?`/`data?` safe since those never compare keys with `=`).
+  Likewise, 2-arg `=`, `not=`, and `writ.prove.term/same` (`eq-returns?`)
+  require either operand to be scalar (or `None`, since scalar-vs-sorted-collection
+  equality never invokes comparators in Jolt) or both operands to be
+  equality-safe (`term-eq-safe?` / `eq-safe?`), preventing both direct
+  `(= {:a 1} sorted-map)` and higher-order `(merge-with = {:a {1 2}} {:a sorted-map})`
+  throws. When checking whether an induction hypothesis or lemma ran in the
+  current goal (`returns/ran`, `returns/ran?`, `returns/check.clj`,
+  `scheme/those-that-returned`), calls that ran in both branches of an `:if`
+  (set intersection) and calls in ran (non-`:unran-facts`) facts are included,
+  `ran?` matches 2-arg `=` in `equality*`'s canonical operand order (with
+  2-arg `not=` delegating to `=` in `call-returns?`), `ran-whole?` accepts
+  any call whose return type is strict (`ty/whole-type?`, recursively excluding
+  lazy sequence types, open records, tuples, and `Any` while accepting scalars,
+  strict collections of whole types, and `data` types whose constructor fields
+  are whole), and `prove.clj` skips the `case-context-after` search shortcut
+  whenever a parent induction hypothesis has not yet returned.
   Accordingly, `get`
   (arity 2/3, including direct keyword invocation `(:k m)` lowered to `get`
   in `writ.prove.translate`) requires a comparator-free target (and eq-safe
@@ -1458,17 +1480,28 @@ The manifest covers these parts of an end-to-end code claim:
   vector-valued, preventing a call on a non-vector sequence (such as
   `(list 1 2)`) from inheriting vector-specialized typing, rewriting,
   splitting, or symbolic evaluation. Likewise, `rewrite/known.clj`'s
-  `form-has-type?` and `rewrite.clj`'s `recognizer-rule` require `vector-arg?`
-  for `(Vec T)` matches on both symbolic tails `[:sq sym]` and sublist call
-  forms (`rest`, `filter`, etc.), so `(Vec T)`-typed lemmas cannot instantiate
-  on non-vector sequences while `(List T)` behavior is preserved. The remaining body-inspection predicates
+  `form-has-type?` and `recognized-type?`, `scheme.clj`'s `recognizers`
+  (wrapping `(Vec T)` checks in `vector?` so nested `(Vec T)` inside
+  compound recognizers rejects concrete lists too, with `rewrite.clj`'s
+  `kind-rule` recognizing `(Vec T)`-typed variables as vectors), and
+  `rewrite.clj`'s `recognizer-rule` require vector-ness (`vector-arg?` /
+  `vector?`) for `(Vec T)` matches on concrete lists, symbolic tails
+  `[:sq sym]`, and sublist call forms (`rest`, `filter`, etc.), so
+  `(Vec T)`-typed lemmas cannot instantiate on non-vector sequences while
+  `(List T)` behavior is preserved. For `[:elems v]` (produced by vector-specialized
+  2-arg `into`, `vec`, `concat`, and `cons`), `returns/check.clj` accepts any
+  `core/readable-type?` (sequences, maps, sets, strings, and data values,
+  matching `term.clj`'s `seq` evaluation), and `rewrite.clj`'s `nth-rule`
+  guards `:elems` with `sequential-term?` so `(nth (into [] m) 0)` and
+  `(nth (vec m) 0)` never unsoundly rewrite to `(nth m 0)` on maps or sets.
+  The remaining body-inspection predicates
   (`reduced-free?`, `seq-only-param?`, `float-free?`, and `boolean-app?`)
   inspect bodies only for structural properties invariant to list-vs-vector
   `conj` ordering (never introducing `reduced`, floats/NaNs, or booleans, and
-  preserving sequence element membership). `returns/types.clj`, `returns/infer.clj`,
-  `returns/check.clj`, `returns/core.clj`, `returns.clj`, `rewrite.clj`,
-  `rewrite/known.clj`, `symbolic.clj`, `symbolic/evaluate.clj`, and
-  `translate.clj` are repinned for this (#313).
+  preserving sequence element membership). `prove.clj`, `returns/types.clj`,
+  `returns/infer.clj`, `returns/check.clj`, `returns/core.clj`, `returns.clj`,
+  `rewrite.clj`, `rewrite/known.clj`, `scheme.clj`, `symbolic.clj`,
+  `symbolic/evaluate.clj`, and `translate.clj` are repinned for this (#313).
 
   That recursive fns end: a recursive fn's own calls are taken to return
   while its body is read, which says that it returns only if it ends. So it
