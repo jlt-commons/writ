@@ -6,6 +6,7 @@
   The tester draws a record now and then with a key it does not name."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.walk :as walk]
+            [writ.bundle.kernel :as bk]
             [writ.lean.clj-model :as m]
             [writ.lean.config :as config]
             [writ.lean.clj-model.laws :as kl]
@@ -194,6 +195,98 @@
                         ['find-assoc-0 '(forall [m {:a Int}, x Int] (= [:c 0] (find (assoc m :c x) :c)))]
                         ['find-opt-nil '(forall [m {:a (Opt Int) :b Int}] (nil? (find m :a)))]]]
       (is (= :not-checked (kernel law prop)) (str law)))))
+
+(deftest dissoc-of-a-keyword-the-record-does-not-name
+  ;; #250: CljM.restOf deduplicates duplicate keyword keys via CljM.dedupKw (identity on
+  ;; every Clojure map, whose keys are distinct), giving CljM.distinctKw_restOf and
+  ;; CljM.findKw_dissocKw_self without an extra assumption
+  (kl/ensure-session!)
+  (testing "CljM.dedupKw drops duplicate keyword entries and leaves real maps and non-keyword keys intact"
+    (let [dup '(CljM.V.vmap
+                (CljM.V.ventry (CljM.V.vkw "c") (CljM.V.vlong 1)
+                               (CljM.V.ventry (CljM.V.vkw "c") (CljM.V.vlong 2)
+                                              (CljM.V.ventry (CljM.V.vstr "c") (CljM.V.vlong 3)
+                                                             CljM.V.vnil))))
+          ks '(CljM.V.vcons (CljM.V.vkw "a") CljM.V.vnil)]
+      (is (= {:some {:a 0 :c 1 "c" 3}}
+             (m/evaluate (list 'CljM.openRec (m/encode {:a 0}) ks dup))))
+      (is (= {:some {:a 0 "c" 3}}
+             (m/evaluate (list 'Option.bind (list 'CljM.openRec (m/encode {:a 0}) ks dup)
+                               '(fn [v :- CljM.V] (CljM.dissoc v (CljM.V.vkw "c")))))))))
+  (testing "lookup, find, get, keyword call and contains? after dissoc of :c are checked unconditionally"
+    (let [nine-opt '{:a (Opt Int) :b (Opt Int) :c (Opt Int) :d (Opt Int) :e Int :f Int :g Int :h Int :i Int}]
+      (doseq [[law prop] [['find-dissoc '(forall [m {:a Int}] (nil? (find (dissoc m :c) :c)))]
+                          ['get-dissoc '(forall [m {:a Int}] (nil? (get (dissoc m :c) :c)))]
+                          ['kw-dissoc '(forall [m {:a Int}] (nil? (:c (dissoc m :c))))]
+                          ['contains-dissoc '(forall [m {:a Int}] (not (contains? (dissoc m :c) :c)))]
+                          ['find-dissoc-assoc-c '(forall [m {:a Int}] (nil? (find (dissoc (assoc m :c 1) :c) :c)))]
+                          ['find-dissoc-assoc-d '(forall [m {:a Int}] (nil? (find (dissoc (assoc m :d 1) :c) :c)))]
+                          ['find-dissoc-opt '(forall [m {:a (Opt Int) :b Int}] (nil? (find (dissoc m :c) :c)))]
+                          ['find-dissoc-opt-assoc-a '(forall [m {:a (Opt Int) :b Int}] (nil? (find (dissoc (assoc m :a 1) :c) :c)))]
+                          ['find-dissoc-nine-opt (list 'forall ['m nine-opt] '(nil? (find (dissoc m :z) :z)))]]]
+        (let [r (kl/check-law K law prop {} {})]
+          (is (= :checked (:kernel r)) (str law " " (:detail r)))
+          (is (nil? (:assumes r)) (str law " assumed: " (:assumes r)))
+          (is (every? kl/allowed-axioms (:axioms r)) (str law " axioms: " (:axioms r)))))))
+  (testing "unsound twins remain refused"
+    (is (some? (find (dissoc {:a 1 :c 2} :d) :c)))
+    (is (nil? (find (dissoc {:a 1 :c 2} :c) :c)))
+    (doseq [[law prop] [['find-dissoc-other '(forall [m {:a Int}] (nil? (find (dissoc m :d) :c)))]
+                        ['find-without-dissoc '(forall [m {:a Int}] (nil? (find m :c)))]
+                        ['some-find-dissoc '(forall [m {:a Int}] (some? (find (dissoc m :c) :c)))]]]
+      (let [r (kl/check-law K law prop {} {})]
+        (is (= [:not-checked :open-record] [(:kernel r) (:reason r)]) (str law))
+        (is (< (:heartbeats r) 100000) (str law " took " (:heartbeats r) " heartbeats"))))))
+
+(deftest get-and-val-of-find-on-an-open-record
+  ;; #250: (val (find m :c)) throws on absent :c, and (= (get m :c) (val (find m :c))) is false
+  ;; on Jolt when :c holds ##NaN; guarded writ.spec/same checks under plain-rest via CljM.plain_findKw,
+  ;; and typed guards like integer? check with = directly
+  (kl/ensure-session!)
+  (testing "on Jolt: absent :c throws in val, ##NaN breaks =, and writ.spec/same holds"
+    (is (= :threw (try (val (find {:a 1} :c)) (catch Exception _ :threw))))
+    (let [m-nan {:a 1 :c ##NaN}
+          m-int {:a 1 :c 2}]
+      (is (false? (= (get m-nan :c) (val (find m-nan :c)))))
+      (is (true? (spec/same (get m-nan :c) (val (find m-nan :c)))))
+      (is (true? (= (get m-int :c) (val (find m-int :c)))))))
+  (testing "guarded writ.spec/same checks under the plain-rest assumption"
+    (doseq [[law prop] [['same-some-find '(forall [m {:a Int}] (=> (some? (find m :c)) (writ.spec/same (get m :c) (val (find m :c)))))]
+                        ['same-or-nil-find '(forall [m {:a Int}] (or (nil? (find m :c)) (writ.spec/same (get m :c) (val (find m :c)))))]
+                        ['same-contains '(forall [m {:a Int}] (=> (contains? m :c) (writ.spec/same (get m :c) (val (find m :c)))))]
+                        ['same-opt-some-find '(forall [m {:a (Opt Int) :b Int}] (=> (some? (find m :c)) (writ.spec/same (get m :c) (val (find m :c)))))]]]
+      (let [r (kl/check-law K law prop {} {})]
+        (is (= [:checked kl/plain-rest-assumption] [(:kernel r) (:assumes r)]) (str law " " (:detail r)))
+        (is (every? kl/allowed-axioms (:axioms r)) (str law " axioms: " (:axioms r))))))
+  (testing "named keys and integer-guarded rest keys check with = without extra assumptions"
+    (doseq [[law prop] [['eq-rest-int '(forall [m {:a Int}] (=> (and (some? (find m :c)) (integer? (get m :c))) (= (get m :c) (val (find m :c)))))]
+                        ['eq-named-a '(forall [m {:a Int}] (= (get m :a) (val (find m :a))))]
+                        ['eq-named-opt-a '(forall [m {:a (Opt Int)}] (=> (some? (find m :a)) (= (get m :a) (val (find m :a)))))]]]
+      (let [r (kl/check-law K law prop {} {})]
+        (is (= :checked (:kernel r)) (str law " " (:detail r)))
+        (is (nil? (:assumes r)) (str law " assumed: " (:assumes r)))
+        (is (every? kl/allowed-axioms (:axioms r)) (str law " axioms: " (:axioms r))))))
+  (testing "unguarded and unrestricted = laws remain refused for soundness"
+    (doseq [[law prop] [['eq-unguarded '(forall [m {:a Int}] (= (get m :c) (val (find m :c))))]
+                        ['eq-guarded-nan '(forall [m {:a Int}] (=> (some? (find m :c)) (= (get m :c) (val (find m :c)))))]
+                        ['eq-guarded-number-nan '(forall [m {:a Int}] (=> (and (some? (find m :c)) (number? (get m :c))) (= (get m :c) (val (find m :c)))))]
+                        ['same-unguarded '(forall [m {:a Int}] (writ.spec/same (get m :c) (val (find m :c))))]
+                        ['same-wrong-key '(forall [m {:a Int}] (=> (some? (find m :c)) (writ.spec/same (get m :d) (val (find m :c)))))]]]
+      (let [r (kl/check-law K law prop {} {})]
+        (is (= [:not-checked :open-record] [(:kernel r) (:reason r)]) (str law))
+        (is (< (:heartbeats r) 100000) (str law " took " (:heartbeats r) " heartbeats")))))
+  (testing "exported theorems using CljM.dedupKw, findKw_dissocKw_self and plain_findKw replay cleanly in the kernel"
+    (let [laws [{:law 'find-dissoc-export
+                 :status :proved
+                 :prop '(forall [m {:a Int}] (nil? (find (dissoc m :c) :c)))}
+                {:law 'same-get-val-find-export
+                 :status :proved
+                 :prop '(forall [m {:a Int}] (=> (some? (find m :c)) (writ.spec/same (get m :c) (val (find m :c)))))}]
+          out (kl/check-laws K laws {} {})
+          verified (bk/verify (:evidence out) #{'find-dissoc-export 'same-get-val-find-export})]
+      (is (:ok verified) (pr-str verified))
+      (is (= ['find-dissoc-export 'same-get-val-find-export] (:kernel-checked verified)))
+      (is (= {'same-get-val-find-export kl/plain-rest-assumption} (:kernel-assumes verified))))))
 
 (deftest an-open-record's-other-entries-may-have-record-keys
   ;; a keyword is never a record: `=` of the two is false, so dropping a record's keys from

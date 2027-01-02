@@ -717,22 +717,31 @@
    (`vumap`). Not a clojure.core op: it states which values a law ranges over. A map that
    conforms to the record holds each of its keys among the named entries or not at all (an
    absent Opt key), so its other entries are some `r` with those keys dropped (`dropAll`),
-   in some order, and a law over the open record covers writ's open records; `r` may also
-   hold an ill-formed chain, or repeat a key the record does not name, values no map has,
-   over which the law must hold too (a stronger claim). `CljM.dropK k c` is chain c without
+   in some order, and a law over the open record covers writ's open records; `CljM.dedupKw`
+   drops any duplicate keyword entry from `r`'s chain (identity on every Clojure map, whose
+   keys are distinct, while leaving non-keyword keys untouched), and `r` may still hold other
+   values no map has, over which the law must hold too (a stronger claim). `CljM.dropK k c` is chain c without
    the entries whose key is k, or whose key the model cannot compare with k (none of a
    keyword: keq of a keyword answers for every key). `CljM.encV` is the identity, the codec
    of a parameter that is any value."
   []
-  [(defm 'CljM.restOf '[[r CljM.V]] 'CljM.V
-     (vm 'r 'CljM.V (c 'vnil) '{vmap [[e] e] vumap [[e] e]}))
-   (defm 'CljM.appendE '[[e CljM.V] [x CljM.V]] 'CljM.V
+  [(defm 'CljM.appendE '[[e CljM.V] [x CljM.V]] 'CljM.V
      (vm 'e 'CljM.V 'x {'ventry [['k 'v 't] (c 'ventry 'k 'v '(CljM.appendE t x))]}))
    (defm 'CljM.dropK '[[k CljM.V] [e CljM.V]] 'CljM.V
      (vm 'e 'CljM.V (c 'vnil)
          {'ventry [['k2 'w 't] '(match-as (CljM.keq k k2) (Option Bool) CljM.V
                                           (none (CljM.dropK k t))
                                           (some [q] (if q (CljM.dropK k t) (CljM.V.ventry k2 w (CljM.dropK k t)))))]}))
+   (defm 'CljM.kwName '[[k CljM.V]] '(Option String)
+     (vm 'k '(Option String) (none-of 'String) {'vkw [['s] '(Option.some s)]}))
+   (defm 'CljM.dedupKw '[[e CljM.V]] 'CljM.V
+     (vm 'e 'CljM.V (c 'vnil)
+         {'ventry [['k 'w 't]
+                   '(match-as (CljM.kwName k) (Option String) CljM.V
+                      (none (CljM.V.ventry k w (CljM.dedupKw t)))
+                      (some [s] (CljM.V.ventry (CljM.V.vkw s) w (CljM.dropK (CljM.V.vkw s) (CljM.dedupKw t)))))]}))
+   (defm 'CljM.restOf '[[r CljM.V]] 'CljM.V
+     (vm 'r 'CljM.V (c 'vnil) '{vmap [[e] (CljM.dedupKw e)] vumap [[e] (CljM.dedupKw e)]}))
    (defm 'CljM.dropAll '[[ks CljM.V] [e CljM.V]] 'CljM.V
      (vm 'ks 'CljM.V 'e '{vcons [[k t] (CljM.dropK k (CljM.dropAll t e))]}))
    (defm 'CljM.openRec '[[m CljM.V] [ks CljM.V] [r CljM.V]] OV
