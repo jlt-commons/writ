@@ -685,6 +685,88 @@
                          (merge-values st in v dflt))
     :else dflt))
 
+(defn- map-snd [f xs]
+  (mapv (fn [[g w]] [g (f w)]) xs))
+
+(defn- set-has-entry? [f s]
+  (boolean (or (some (comp f second) (:elems s))
+               (some (comp f second) (:closed-elems s))
+               (and (:elem s) (f (:elem s)))
+               (some f (:tmpls s)))))
+
+(defn- has-entry?
+  "Does symbolic value v carry :entry provenance anywhere inside it?"
+  [v]
+  (cond
+    (= :bottom v) false
+    (:entry v) true
+    (:union v) (boolean (some (comp has-entry? second) (:union v)))
+    (:vec v) (boolean (some has-entry? (:vec v)))
+    (:map v) (boolean (some (fn [[_ k w]] (or (has-entry? k) (has-entry? w))) (:map v)))
+    (:set v) (set-has-entry? has-entry? (:set v))
+    (:seqv v) (boolean (or (some has-entry? (:sfx (:seqv v)))
+                           (some #(has-entry? (nth % 2)) (:writes (:seqv v)))))
+    (:amap v) (boolean (some (fn [[_ k _ w]] (or (has-entry? k) (has-entry? w))) (:stores (:amap v))))
+    :else false))
+
+(defn- clear-set-entry [f s]
+  (cond-> s
+    (:elems s) (update :elems #(map-snd f %))
+    (:closed-elems s) (update :closed-elems #(map-snd f %))
+    (:elem s) (update :elem f)
+    (:tmpls s) (update :tmpls #(mapv f %))))
+
+(defn- clear-seqv-entry [f s]
+  (cond-> s
+    (:sfx s) (update :sfx #(mapv f %))
+    (:writes s) (update :writes #(mapv (fn [[g k w]] [g k (f w)]) %))))
+
+(defn- clear-amap-entry [f am]
+  (cond-> am
+    (:stores am) (update :stores #(mapv (fn [[g k p w]] [g (f k) p (f w)]) %))))
+
+(defn- clear-entry
+  "Symbolic value v with map-entry provenance (:entry) stripped recursively,
+  including across :union arms."
+  [v]
+  (cond
+    (= :bottom v) :bottom
+    (:union v) {:union (map-snd clear-entry (:union v))}
+    (:vec v) (-> v (dissoc :entry) (update :vec #(mapv clear-entry %)))
+    (:map v) (update v :map #(mapv (fn [[p k w]] [p (clear-entry k) (clear-entry w)]) %))
+    (:set v) (update v :set #(clear-set-entry clear-entry %))
+    (:seqv v) (update v :seqv #(clear-seqv-entry clear-entry %))
+    (:amap v) (update v :amap #(clear-amap-entry clear-entry %))
+    :else v))
+
+(defn- set-lookup
+  "Lookup of x in Clojure set s, returning the matching stored element when
+  present or dflt otherwise.  When stored elements are unknown (e.g., an
+  opaque or computed set), returns x with :entry provenance stripped so a
+  lookup argument cannot leak :entry onto a plain vector stored in s."
+  [st s x dflt]
+  (if-let [es (:elems s)]
+    (let [[found val]
+          (reduce (fn [[found acc] [g v]]
+                    (let [m (define! st :bool (conj-f g (same-key st x v)))]
+                      (if (false? m)
+                        [found acc]
+                        (let [ambig? (and (not (false? found)) (not= :bottom acc)
+                                          (or (has-entry? acc) (has-entry? v)
+                                              (not= (:kind acc) (:kind v))))
+                              picked (if ambig?
+                                       (merge-values st (define! st :bool [:and found (fresh! st :bool)]) acc v)
+                                       v)]
+                          [(define! st :bool [:or found m])
+                           (if (false? found)
+                             v
+                             (merge-values st m picked acc))]))))
+                  [false :bottom]
+                  es)]
+      (merge-values st found val dflt))
+    (let [in (define! st :bool ((:mem s) x))]
+      (merge-values st in (clear-entry x) dflt))))
+
 (defn- get-value
   "(get x i dflt)."
   [st x i dflt]
@@ -693,6 +775,8 @@
     (:mmap x) (let [[p v] (mlookup st x i)]
                 (merge-values st p v dflt))
     (:amap x) (amap-get st x i dflt)
+    ;; a Clojure set: the stored element when it holds i, else dflt
+    (and (:set x) (:clj-set (:set x))) (set-lookup st (:set x) i dflt)
     ;; a vector at an index: its element there; a seq has none
     (:seqv x) (seqv-get st x i dflt)
     ;; get on a string is a char of it
@@ -727,10 +811,9 @@
     ;; a keyword is a fn of maps: the lookup
     (and (contains? fv :const) (= :keyword (:ctype fv)) (<= 1 (count vs) 2))
     (core-get st 'get (into [(first vs) fv] (rest vs)))
-    ;; a set is a fn of its elements: the element when it holds it
+    ;; a set is a fn of its elements: the stored element when it holds it
     (and (:set fv) (:clj-set (:set fv)) (= 1 (count vs)))
-    (let [in (define! st :bool ((:mem (:set fv)) (first vs)))]
-      (union-of st [[in (first vs)] [[:not in] {:nil true}]]))
+    (unmark (set-lookup st (:set fv) (first vs) {:nil true}))
     :else (give-up! "applying a value that is not a fn")))
 
 (defn once-each

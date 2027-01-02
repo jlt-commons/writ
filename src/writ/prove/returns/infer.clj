@@ -289,18 +289,20 @@
           :else 'Any)))
 
 (defn merge-with-val-type
-  "The widened value type of merging maps of types m-tys left-to-right
-  with f under ctx.  When on-merge is given, calls (on-merge acc v2)
-  before each merge and returns nil early if it returns falsy."
+  "The widened value type of merging unsorted maps of types m-tys
+  left-to-right with f under ctx, or 'Any when any map may be sorted
+  (nil when on-merge is given and returns falsy or any map may be sorted)."
   ([ctx f m-tys] (merge-with-val-type ctx f m-tys nil))
   ([ctx f m-tys on-merge]
-   (loop [acc (map-val-type (first m-tys)), [m-ty & more] (rest m-tys)]
-     (if-not m-ty
-       acc
-       (let [v2 (map-val-type m-ty)]
-         (cond (or (= 'None acc) (= 'None v2)) (recur (ty/join acc v2) more)
-               (and on-merge (not (on-merge acc v2))) nil
-               :else (recur (ty/join (ty/join acc v2) (fn-type ctx f [acc v2])) more)))))))
+   (if-not (every? ty/unsorted-mapping? m-tys)
+     (when-not on-merge 'Any)
+     (loop [acc (map-val-type (first m-tys)), [m-ty & more] (rest m-tys)]
+       (if-not m-ty
+         acc
+         (let [v2 (map-val-type m-ty)]
+           (cond (or (= 'None acc) (= 'None v2)) (recur (ty/join acc v2) more)
+                 (and on-merge (not (on-merge acc v2))) nil
+                 :else (recur (ty/join (ty/join acc v2) (fn-type ctx f [acc v2])) more))))))))
 
 (defn- merge-with-type [ctx [f & _ :as args] [_ & m-tys]]
   (cond (zero? (count args)) 'Any

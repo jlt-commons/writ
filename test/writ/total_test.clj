@@ -149,6 +149,21 @@
           (is (:proved res) (str "total?=" total?))
           (is (:ok replay) (pr-str replay)))))))
 
+(defn- prove-total-fn
+  "Build and prove a :total law for fn `fname` in `target`, returning
+  `[prove-result goal]`."
+  [{:keys [defs own tenv target]} fname types]
+  (let [q (symbol (name target) (name fname))
+        args (vec (keys types))
+        body (list 'or (apply list q args) true)
+        prop (reduce (fn [acc [v ty]] (list 'forall [v ty] acc))
+                     body
+                     (reverse (seq types)))
+        res (prover/prove-law {:prop prop :defs defs :own own :tenv (or tenv {})
+                               :target target :total true})
+        g (sc/goal (tr/context own) args body)]
+    [res g]))
+
 (deftest scalar-fold-over-list-totality
   (let [[defs own]
         (prover/definitions
@@ -159,15 +174,9 @@
              (defn throw-on-elem [xs] (reduce (fn [a x] (if (= x 3) (nth [] 0) (+ a x))) 0 xs))
              (defn bad-acc-type [xs] (reduce (fn [a x] (if (= x 3) "oops" (+ a x))) 0 xs))
              (defn throw-on-neg-acc [xs] (reduce (fn [a x] (if (neg? a) (nth [] 0) (+ a x))) 0 xs))]]])
-        check-total (fn [fname]
-                      (let [q (symbol "writ.total-test.folds" (name fname))
-                            prop (list 'forall '[xs (List Nat)] (list 'or (list q 'xs) true))
-                            res (prover/prove-law {:prop prop :defs defs :own own :tenv {}
-                                                   :target 'writ.total-test.folds :total true})
-                            g (sc/goal (tr/context own) '[xs] (list 'or (list q 'xs) true))]
-                        [res g]))]
+        env {:defs defs :own own :tenv {} :target 'writ.total-test.folds}]
     (testing "total scalar fold over (List Nat) is proved symbolically, replays, and hints accumulator"
-      (let [[res g] (check-total 'sum-list)
+      (let [[res g] (prove-total-fn env 'sum-list {'xs '(List Nat)})
             replay (check/check-proof {:defs defs :tenv {} :types '{xs (List Nat)} :total true}
                                       g (:trace res))]
         (is (:proved res) (pr-str res))
@@ -175,14 +184,14 @@
         (is (str/includes? (:summary res) "generalising the accumulator") (:summary res))))
     (testing "folds that throw before, throw on an element, break accumulator kind, or depend on acc invariant are not proved total"
       (doseq [fname '[throw-before-sum throw-on-elem bad-acc-type throw-on-neg-acc]]
-        (let [[res] (check-total fname)]
+        (let [[res] (prove-total-fn env fname {'xs '(List Nat)})]
           (is (not (:proved res)) (str fname ": " (pr-str res))))))))
 
 (deftest scalar-fold-wrong-arity-and-get-default-regressions
   (let [[defs own]
         (prover/definitions
-         [['writ.total-test.round5
-           '[(ns writ.total-test.round5)
+         [['writ.total-test.arity-and-get
+           '[(ns writ.total-test.arity-and-get)
              (defn unary-step [a] a)
              (defn binary-step [a x] (+ a x))
              (defn fold-unary-fn [xs] (reduce (fn [a] a) 0 xs))
@@ -199,18 +208,8 @@
                (reduce (fn [a x] (if x (nth [] 0) a)) 0 xs))
              (defn fold-false-list-throws [xs]
                (reduce (fn [a x] (if (false? x) (nth [] 0) a)) 0 xs))]]])
-        prove-fn (fn [fname types]
-                   (let [q (symbol "writ.total-test.round5" (name fname))
-                         args (vec (keys types))
-                         body (list 'or (apply list q args) true)
-                         prop (reduce (fn [acc [v ty]] (list 'forall [v ty] acc))
-                                      body
-                                      (reverse (seq types)))
-                         res (prover/prove-law {:prop prop :defs defs :own own :tenv {}
-                                                :target 'writ.total-test.round5 :total true})
-                         g (sc/goal (tr/context own) args body)]
-                     [res g]))]
-    (let [[res-valid g-valid] (prove-fn 'fold-binary-dfn {'xs '(List Nat)})
+        env {:defs defs :own own :tenv {} :target 'writ.total-test.arity-and-get}]
+    (let [[res-valid g-valid] (prove-total-fn env 'fold-binary-dfn {'xs '(List Nat)})
           cert (get-in (:trace res-valid) [:proofs 0 :certificate])]
       (testing "valid 2-arg defn fold callback still proves total and replays"
         (let [replay (check/check-proof {:defs defs :tenv {} :types {'xs '(List Nat)} :total true}
@@ -221,76 +220,101 @@
       (testing "wrong-arity fold callbacks are rejected for totality and forged symbolic replay"
         (let [forged {:by :cases :proofs [{:by :symbolic :certificate cert}]}]
           (doseq [fname '[fold-unary-fn fold-inc fold-unary-dfn]]
-            (let [[res g] (prove-fn fname {'xs '(List Nat)})]
+            (let [[res g] (prove-total-fn env fname {'xs '(List Nat)})]
               (is (not (:proved res)) (str fname ": " (pr-str res)))
               (is (not (:ok (check/check-proof {:defs defs :tenv {} :types {'xs '(List Nat)} :total true}
                                                g forged)))
                   (str fname " forged replay must fail")))))))
     (testing "unknown get cache key includes default argument (fold and direct)"
-      (let [[res-fold] (prove-fn 'fold-get-default {'xs '(List String)})
-            [res-direct] (prove-fn 'direct-get-default {'s 'String})]
+      (let [[res-fold] (prove-total-fn env 'fold-get-default {'xs '(List String)})
+            [res-direct] (prove-total-fn env 'direct-get-default {'s 'String})]
         (is (not (:proved res-fold)) (pr-str res-fold))
         (is (not (:proved res-direct)) (pr-str res-direct))))
     (testing "merged (if c xs ys) of two (List Nat)s preserves :elem-ty and folds totally"
       (let [types {'c 'Bool 'xs '(List Nat) 'ys '(List Nat)}
-            [res g] (prove-fn 'fold-merged-lists types)
+            [res g] (prove-total-fn env 'fold-merged-lists types)
             replay (check/check-proof {:defs defs :tenv {} :types types :total true}
                                       g (:trace res))]
         (is (:proved res) (pr-str res))
         (is (:ok replay) (pr-str replay))))
     (testing "(List false) folds with contains? check on :elem-ty"
       (let [types {'xs '(List false)}
-            [res-ok g-ok] (prove-fn 'fold-false-list-ok types)
+            [res-ok g-ok] (prove-total-fn env 'fold-false-list-ok types)
             replay-ok (check/check-proof {:defs defs :tenv {} :types types :total true}
                                          g-ok (:trace res-ok))
-            [res-bad] (prove-fn 'fold-false-list-throws types)]
+            [res-bad] (prove-total-fn env 'fold-false-list-throws types)]
         (is (:proved res-ok) (pr-str res-ok))
         (is (:ok replay-ok) (pr-str replay-ok))
         (is (not (:proved res-bad)) (pr-str res-bad))))))
 
-(deftest round6-strictly-entry-and-zero-arg-comp-regressions
+(deftest unused-and-shadowed-let-bindings-preserve-throws
+  (let [[defs own]
+        (prover/definitions
+         [['writ.total-test.strict-let
+           '[(ns writ.total-test.strict-let)
+             (defn fold-ok-int [xs] (reduce (fn [a _] a) 0 xs))
+             (defn fold-unused-count [xs] (reduce (fn [a x] (let [_ (count x)] a)) 0 xs))
+             (defn fold-shadowed-count [xs] (reduce (fn [a x] (let [y (count x) y a] y)) 0 xs))
+             (defn fold-shadowed-count-gap [xs] (reduce (fn [a x] (let [y (count x) z 1 y a] y)) 0 xs))
+             (defn direct-shadowed-count [x a] (let [y (count x) y a] y))
+             (defn fold-read-before-shadow [xs] (reduce (fn [a x] (let [y (+ a x) y (+ y 1)] y)) 0 xs))]]])
+        env {:defs defs :own own :tenv {} :target 'writ.total-test.strict-let}
+        list-types {'xs '(List Int)}
+        [res-ok] (prove-total-fn env 'fold-ok-int list-types)
+        cert (get-in (:trace res-ok) [:proofs 0 :certificate])
+        forged {:by :cases :proofs [{:by :symbolic :certificate cert}]}]
+    (is (:proved res-ok) (pr-str res-ok))
+    (is (some? cert) (pr-str (:trace res-ok)))
+    (testing "unused and shadowed throwing calls in let are rejected for totality and forged replay"
+      (doseq [fname '[fold-unused-count fold-shadowed-count fold-shadowed-count-gap]]
+        (let [[res-bad g-bad] (prove-total-fn env fname list-types)]
+          (is (not (:proved res-bad)) (str fname ": " (pr-str res-bad)))
+          (is (not (:ok (check/check-proof {:defs defs :tenv {} :types list-types :total true}
+                                           g-bad forged)))
+              (str fname " forged replay must reject throwing let binding")))))
+    (testing "direct shadowed throwing let binding is rejected for totality and forged replay"
+      (let [types {'x 'Int 'a 'Int}
+            [res-bad g-bad] (prove-total-fn env 'direct-shadowed-count types)]
+        (is (not (:proved res-bad)) (pr-str res-bad))
+        (is (not (:ok (check/check-proof {:defs defs :tenv {} :types types :total true}
+                                         g-bad {:by :cases :proofs [{:by :symbolic}]}))))))
+    (testing "binding read by its own shadowing init still proves total and replays"
+      (let [[res g] (prove-total-fn env 'fold-read-before-shadow list-types)]
+        (is (:proved res) (pr-str res))
+        (is (:ok (check/check-proof {:defs defs :tenv {} :types list-types :total true}
+                                    g (:trace res))))))))
+
+(deftest map-entry-provenance-for-key-and-val
   (let [tenv '{Box {:arity 0 :params [] :ctors {Box {:fields [Int]}}}}
         [defs own]
         (prover/definitions
-         [['writ.total-test.round6
-           '[(ns writ.total-test.round6)
-             (defn fold-ok-int [xs] (reduce (fn [a _] a) 0 xs))
-             (defn fold-unused-count [xs] (reduce (fn [a x] (let [_ (count x)] a)) 0 xs))
+         [['writ.total-test.map-entry
+           '[(ns writ.total-test.map-entry)
              (defn filterv-key-box [xs] (filterv key xs))
              (defn filterv-pos-val-map [m] (filterv (comp pos? val) m))
              (defn every-key-val-map [m] (every? (fn [e] (and (keyword? (key e)) (integer? (val e)))) m))
              (defn map-key-sorted-map [m] (mapv key (sort-by val m)))
-             (defn fold-comp-zero [xs] (reduce (comp) 0 xs))
-             (defn fold-nested-comp-zero [xs] (reduce (fn [a x] (reduce (comp) a [x])) 0 xs))]]])
-        prove-fn (fn [fname types]
-                   (let [q (symbol "writ.total-test.round6" (name fname))
-                         args (vec (keys types))
-                         body (list 'or (apply list q args) true)
-                         prop (reduce (fn [acc [v ty]] (list 'forall [v ty] acc))
-                                      body
-                                      (reverse (seq types)))
-                         res (prover/prove-law {:prop prop :defs defs :own own :tenv tenv
-                                                :target 'writ.total-test.round6 :total true})
-                         g (sc/goal (tr/context own) args body)]
-                     [res g]))]
-    (testing "unused throwing taking-apart call in let is not discarded by strictly"
-      (let [types {'xs '(List Int)}
-            [res-ok] (prove-fn 'fold-ok-int types)
-            cert (get-in (:trace res-ok) [:proofs 0 :certificate])
-            [res-bad g-bad] (prove-fn 'fold-unused-count types)
-            forged {:by :cases :proofs [{:by :symbolic :certificate cert}]}]
-        (is (:proved res-ok) (pr-str res-ok))
-        (is (some? cert) (pr-str (:trace res-ok)))
-        (is (not (:proved res-bad)) (pr-str res-bad))
-        (is (not (:ok (check/check-proof {:defs defs :tenv tenv :types types :total true}
-                                         g-bad forged)))
-            "forged replay with genuine certificate must reject unused throwing count")))
+             (defn set-invoke-plain-vec-entry [_]
+               (every? (fn [e] (let [s (hash-set [:a 1])] (if (s e) (key (s e)) true))) {:a 1}))
+             (defn set-get-plain-vec-entry [_]
+               (every? (fn [e] (let [s (hash-set [:a 1])] (if (get s e) (key (get s e)) true))) {:a 1}))
+             (defn set-mixed-plain-and-entry [_]
+               (every? (fn [e] (let [s (set [e [:a 1]])] (if (s e) (key (s e)) true))) {:a 1}))
+             (defn set-opaque-invoke-entry [s]
+               (every? (fn [e] (if (s e) (key (s e)) true)) {:a 1}))
+             (defn set-opaque-get-entry [s]
+               (every? (fn [e] (if (get s e) (key (get s e)) true)) {:a 1}))
+             (defn set-invoke-genuine-entry [_]
+               (every? (fn [e] (let [s (hash-set e)] (if (s e) (key (s e)) true))) {:a 1}))
+             (defn set-get-genuine-entry [_]
+               (every? (fn [e] (let [s (hash-set e)] (if (get s e) (key (get s e)) true))) {:a 1}))]]])
+        env {:defs defs :own own :tenv tenv :target 'writ.total-test.map-entry}]
     (testing "key/val reject 2-element data vectors while accepting genuine map entries"
-      (let [[res-box] (prove-fn 'filterv-key-box {'xs '(Vec Box)})
+      (let [[res-box] (prove-total-fn env 'filterv-key-box {'xs '(Vec Box)})
             map-types {'m '(Map Keyword Int)}
-            [res-filt g-filt] (prove-fn 'filterv-pos-val-map map-types)
-            [res-every g-every] (prove-fn 'every-key-val-map map-types)
-            [res-sort g-sort] (prove-fn 'map-key-sorted-map map-types)]
+            [res-filt g-filt] (prove-total-fn env 'filterv-pos-val-map map-types)
+            [res-every g-every] (prove-total-fn env 'every-key-val-map map-types)
+            [res-sort g-sort] (prove-total-fn env 'map-key-sorted-map map-types)]
         (is (not (:proved res-box)) (pr-str res-box))
         (is (:proved res-filt) (pr-str res-filt))
         (is (:ok (check/check-proof {:defs defs :tenv tenv :types map-types :total true}
@@ -301,7 +325,30 @@
         (is (:proved res-sort) (pr-str res-sort))
         (is (:ok (check/check-proof {:defs defs :tenv tenv :types map-types :total true}
                                     g-sort (:trace res-sort))))))
-    (testing "0-arg (comp) enforces 1-arg identity arity in direct and nested folds"
-      (doseq [fname '[fold-comp-zero fold-nested-comp-zero]]
-        (let [[res] (prove-fn fname {'xs '(List Nat)})]
-          (is (not (:proved res)) (str fname ": " (pr-str res))))))))
+    (testing "set lookup and get never leak :entry from lookup arg onto stored plain vectors or opaque sets"
+      (doseq [fname '[set-invoke-plain-vec-entry set-get-plain-vec-entry set-mixed-plain-and-entry]]
+        (let [[res] (prove-total-fn env fname {'_ 'Int})]
+          (is (not (:proved res)) (str fname ": " (pr-str res)))))
+      (doseq [fname '[set-opaque-invoke-entry set-opaque-get-entry]]
+        (let [[res] (prove-total-fn env fname {'s '(Set (Tuple Keyword Int))})]
+          (is (not (:proved res)) (str fname ": " (pr-str res))))))
+    (testing "set lookup and get preserve :entry when stored element is a genuine map entry"
+      (doseq [fname '[set-invoke-genuine-entry set-get-genuine-entry]]
+        (let [types {'_ 'Int}
+              [res g] (prove-total-fn env fname types)]
+          (is (:proved res) (str fname ": " (pr-str res)))
+          (is (:ok (check/check-proof {:defs defs :tenv tenv :types types :total true}
+                                      g (:trace res)))
+              (str fname " replay")))))))
+
+(deftest zero-arg-comp-enforces-unary-arity
+  (let [[defs own]
+        (prover/definitions
+         [['writ.total-test.zero-comp
+           '[(ns writ.total-test.zero-comp)
+             (defn fold-comp-zero [xs] (reduce (comp) 0 xs))
+             (defn fold-nested-comp-zero [xs] (reduce (fn [a x] (reduce (comp) a [x])) 0 xs))]]])
+        env {:defs defs :own own :tenv {} :target 'writ.total-test.zero-comp}]
+    (doseq [fname '[fold-comp-zero fold-nested-comp-zero]]
+      (let [[res] (prove-total-fn env fname {'xs '(List Nat)})]
+        (is (not (:proved res)) (str fname ": " (pr-str res)))))))

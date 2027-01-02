@@ -307,9 +307,7 @@
   (let [[f] args, m-tys (rest tys)]
     (cond (zero? (count args)) false
           (<= (count args) 2) true
-          (not (or (every? ty/unsorted-mapping? m-tys)
-                   (and (ty/non-nil-unsorted-mapping? (first m-tys))
-                        (every? ty/mapping? (rest m-tys))))) false
+          (not (every? ty/unsorted-mapping? m-tys)) false
           :else (some? (infer/merge-with-val-type ctx f m-tys #(fn-returns? f [%1 %2] nil))))))
 
 (defn- pair-vectors? [x]
@@ -428,9 +426,9 @@
                       (ty/collection? (second tys)))))
      'nth nth-returns?
      'subvec subvec-returns?
-     'get (arity 2 3)
+     'get (fn [{:keys [ctx args tys]}] (and (<= 2 (count args) 3) (comparator-free? ctx (first tys))))
      'get-in get-in-returns?
-     'contains? (both (arity 2) (argument 0 #(or (ty/mapping? %) (ty/set-type? %))))
+     'contains? (both (arity 2) (argument 0 #(or (ty/unsorted-mapping? %) (ty/unsorted-set? %))))
      'assoc (both #(odd? (count (:args %))) #(< 1 (count (:args %))) (argument 0 ty/mapping?))
      'assoc-in assoc-in-returns?
      'update update-returns?
@@ -443,7 +441,7 @@
      'set (both (arity 1) (argument 0 ty/collection?))
      'cons (both (arity 2) (argument 1 ty/collection?))
      'concat (fn [{:keys [tys]}] (every? ty/collection? tys))
-     'conj (both some-argument? (argument 0 #(or (ty/sequence? %) (ty/set-type? %))))
+     'conj (both some-argument? (argument 0 #(or (ty/sequence? %) (ty/unsorted-set? %))))
      'into into-returns?
      'keyword keyword-returns?
      'name (both (arity 1) (argument 0 #(contains? '#{String Keyword Symbol None} %)))
