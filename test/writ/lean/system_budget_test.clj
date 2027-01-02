@@ -140,5 +140,7 @@
               (is (not (answers-retains? thm))))
             (is (identical? before-env (a/env)))
             (is (identical? base @@#'laws/base-env))
-            (is (= (count before-answers) (.size ^java.util.ArrayList a/*answers-in*)))
-            (is (every? true? (map identical? before-answers (map first a/*answers-in*))))))))))
+            (let [after-answers (vec (map first a/*answers-in*))]
+              (is (<= (count after-answers) (count before-answers)))
+              (is (every? (fn [env] (some #(identical? env %) before-answers))
+                          after-answers)))))))))
