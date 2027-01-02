@@ -1387,7 +1387,11 @@ The manifest covers these parts of an end-to-end code claim:
   in `writ.prove.translate`) requires a comparator-free target; `contains?`
   (arity 2) requires an unsorted mapping or unsorted set; `conj` requires a
   sequence or unsorted set target; `disj` (arity >= 2) requires an unsorted
-  set or `nil`; `into` (arity 2/3) requires a sequence, unsorted set, or
+  set or `nil`; `assoc` (odd arity >= 3) and `dissoc` (arity >= 2; 1-arg
+  `dissoc` returns its argument without invoking a comparator) require an
+  unsorted mapping target; `merge` (arity >= 2; 0/1-arg `merge` returns
+  without invoking a comparator) requires all arguments to be unsorted
+  mappings; `into` (arity 2/3) requires a sequence, unsorted set, or
   unsorted map target; `update`, `assoc-in`, and `update-in` require every
   traversed container along the path (including empty path `[]`, which
   invokes `(assoc m nil ...)`) to be an unsorted mapping; `get-in` requires

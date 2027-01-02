@@ -375,9 +375,17 @@
                              (or (ty/entry-type? (ty/bare out-e)) (ty/mapping? out-e))))))))
     false))
 
+(defn- dissoc-returns? [{:keys [args tys]}]
+  (or (= 1 (count args))
+      (and (< 1 (count args)) (ty/unsorted-mapping? (first tys)))))
+
 (defn- disj-returns? [{:keys [args tys]}]
   (or (= 1 (count args))
       (and (< 1 (count args)) (ty/unsorted-set? (first tys)))))
+
+(defn- merge-returns? [{:keys [args tys]}]
+  (or (<= (count args) 1)
+      (every? ty/unsorted-mapping? tys)))
 
 (defn- keyword-returns? [{:keys [args tys]}]
   (case (count args)
@@ -429,13 +437,13 @@
      'get (fn [{:keys [ctx args tys]}] (and (<= 2 (count args) 3) (comparator-free? ctx (first tys))))
      'get-in get-in-returns?
      'contains? (both (arity 2) (argument 0 #(or (ty/unsorted-mapping? %) (ty/unsorted-set? %))))
-     'assoc (both #(odd? (count (:args %))) #(< 1 (count (:args %))) (argument 0 ty/mapping?))
+     'assoc (both #(odd? (count (:args %))) #(< 1 (count (:args %))) (argument 0 ty/unsorted-mapping?))
      'assoc-in assoc-in-returns?
      'update update-returns?
      'update-in update-in-returns?
-     'dissoc (both some-argument? (argument 0 ty/mapping?))
+     'dissoc dissoc-returns?
      'disj disj-returns?
-     'merge (fn [{:keys [tys]}] (every? ty/mapping? tys))
+     'merge merge-returns?
      'merge-with merge-with-returns?
      'zipmap (both (arity 2) (readable-arg 0) (readable-arg 1))
      'set (both (arity 1) (argument 0 ty/collection?))
