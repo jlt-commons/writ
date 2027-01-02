@@ -10,7 +10,9 @@
             [writ.prove.returns :as returns]
             [writ.prove.returns.check :as returns-check]
             [writ.prove.rewrite :as rw]
+            [writ.prove.rewrite.known :as rw-known]
             [writ.prove.scheme :as sc]
+            [writ.prove.term :as term]
             [writ.prove.translate :as tr]))
 
 (def ^:private fns
@@ -556,3 +558,51 @@
       (is (= [:lit true] (rw/normalize ctx (lower '(vector? (helper v)))))))
     (testing "unspecialized Vec-typed helper still works on non-vectors"
       (is (ok? ctx '(plain-len (list 1 2)))))))
+
+(deftest rewrite-prune-and-int-valued-guard-vector-specialized-helpers
+  (let [forms '[(ns h.prune)
+                (defn map-conj [v] (map identity (conj v 3)))
+                (defn count-conj [v] (count (conj v 3)))]
+        own (tr/own-names [['h.prune forms]])
+        sigs {'h.prune/map-conj {:params '[(Vec Int)]}
+              'h.prune/count-conj {:params '[(Vec Int)]}}
+        defs (tr/defs-of (assoc (tr/context own) :sigs sigs) 'h.prune forms)
+        types '{v (Vec Int) xs (List Int)}
+        locals (vec (keys types))
+        lower (fn [form] (tr/lower-term (tr/context own) locals form))
+        ctx (rw/context {:defs defs :types types :tenv {} :return-cache (atom [])})]
+    (is (= '#{v} (:vector-params (get defs 'h.prune/map-conj))))
+    (is (= '#{v} (:vector-params (get defs 'h.prune/count-conj))))
+    (testing "prune does not substitute vector-specialized body for non-vector argument"
+      (is (not= [:lit 1] (rw/normalize ctx (lower '(nth (map-conj (list 1 2)) 0)))))
+      (is (= [:lit 1] (rw/normalize ctx (lower '(nth (map-conj [1 2]) 0))))))
+    (testing "int-valued? does not substitute vector-specialized body for non-vector argument"
+      (is (not (#'rw-known/int-valued? ctx (lower '(count-conj (list 1 2))))))
+      (is (not (#'rw-known/int-valued? ctx (lower '(count-conj xs)))))
+      (is (#'rw-known/int-valued? ctx (lower '(count-conj [1 2]))))
+      (is (#'rw-known/int-valued? ctx (lower '(count-conj v)))))))
+
+(deftest source-vector-metadata-cannot-trigger-vector-specialization
+  (let [forms (read-string
+                "[(ns h.meta)
+                  (defn helper [^:vector xs] (conj xs 3))
+                  (defn helper-ns [^{:writ.prove.translate/vector true} xs] (conj xs 3))
+                  (defn helper-deps [^{:writ.prove.translate/vector-deps #{xs}} xs] (conj xs 3))]")
+        own (tr/own-names [['h.meta forms]])
+        defs (tr/defs-of (tr/context own) 'h.meta forms)
+        lower (fn [form] (tr/lower-term (tr/context own) '[] form))
+        ctx (rw/context {:defs defs :types {} :tenv {} :return-cache (atom [])})
+        ok? (fn [form] (returns-check/goal-returns? ctx #{} (lower form)))]
+    (doseq [q '[h.meta/helper h.meta/helper-ns h.meta/helper-deps]]
+      (let [d (get defs q)]
+        (is (= [:call 'conj 'xs [:lit 3]] (:body d)) (str q))
+        (is (not= :vector (term/sq-kind (:body d))) (str q))
+        (is (nil? (:vector-params d)) (str q))
+        (is (every? (comp nil? meta) (:params d)) (str q))))
+    (is (not (ok? '(subvec (helper (list 1 2)) 0))))
+    (is (not (ok? '(subvec (helper-ns (list 1 2)) 0))))
+    (is (not (ok? '(subvec (helper-deps (list 1 2)) 0))))
+    (testing "source metadata on law locals cannot trigger specialization either"
+      (let [t (tr/lower-term (tr/context own) [(with-meta 'xs {:vector true})] '(conj xs 3))]
+        (is (= [:call 'conj 'xs [:lit 3]] t))
+        (is (not= :vector (term/sq-kind t)))))))

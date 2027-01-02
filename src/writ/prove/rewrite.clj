@@ -54,6 +54,7 @@
 (def match-term k/match-term)
 (def inert-rule? k/inert-rule?)
 (def asked-limit k/asked-limit)
+(def vector-params-ok? k/vector-params-ok?)
 
 ;; --- computed rules --------------------------------------------------------------
 
@@ -825,26 +826,6 @@
                               (contains? (get-in ctx [:defs f :group]) (second y))))]
            (into [:app (second y)] (map #(normalize ctx %)) (drop 2 y)))))
 
-(defn- vector-arg?
-  "Is term a guaranteed to evaluate to a Clojure vector?"
-  [ctx a]
-  (or (= :vector (t/sq-kind a))
-      (let [ty (term-type ctx a)] (and (seq? ty) (= 'Vec (first ty))))
-      (true? (get (:facts ctx) [:call 'vector? a]))
-      (and (= :call (head a)) (contains? '#{vector vec mapv filterv subvec} (second a)))
-      (and (= :call (head a)) (contains? '#{conj assoc update} (second a))
-           (<= 3 (count a)) (vector-arg? ctx (nth a 2)))
-      (and (= :call (head a)) (= 'into (second a))
-           (or (= 2 (count a)) (and (<= 3 (count a)) (vector-arg? ctx (nth a 2)))))
-      (and (= :if (head a)) (vector-arg? ctx (nth a 2)) (vector-arg? ctx (nth a 3)))))
-
-(defn- vector-params-ok?
-  "Do arguments args satisfy every vector-specialized parameter of def d?"
-  [ctx {:keys [params vector-params]} args]
-  (or (empty? vector-params)
-      (every? (fn [[p a]] (or (not (contains? vector-params p)) (vector-arg? ctx a)))
-              (map vector params args))))
-
 (defn- unfold
   "The body of definition call x, when it should be unfolded.  A recursive
   definition whose first guard is open is unfolded one level: each call
@@ -1060,7 +1041,8 @@
      (let [[_ f m & more] x
            d (when (= :app (head m)) (get-in ctx [:defs (second m)]))]
        (when (and (contains? '#{count nth} f) d (not (:recursive? d)) (:params d)
-                  (= (count (:params d)) (count (drop 2 m))))
+                  (= (count (:params d)) (count (drop 2 m)))
+                  (vector-params-ok? ctx d (drop 2 m)))
          (when-let [y (prune ctx (into [:call f (t/subst (:body d) (zipmap (:params d) (drop 2 m)))] more))]
            (swap! (:unfolded ctx) conj (second m))
            (burn! ctx)

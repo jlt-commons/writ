@@ -9,6 +9,7 @@
             [writ.prove.symbolic :as sym]
             [writ.prove.symbolic.state :as sym-state]
             [writ.prove.term :as term]
+            [writ.prove.translate :as tr]
             [writ.spec :as spec]
             [writ.work :as work]
             [jolt.fs :as fs]
@@ -528,3 +529,40 @@
       (let [[cert] (sym/prove opts [] goal)]
         (is (some? cert))
         (is (sym/verify opts [] (read-back goal) cert))))))
+
+(deftest vector-specialized-helper-requires-vector-args-in-symbolic-eval
+  (let [forms '[(ns h.sym)
+                (defn helper [v] (conj v 3))
+                (defn helper-and [v] (and (vector? (conj v 3)) true))]
+        own (tr/own-names [['h.sym forms]])
+        sigs {'h.sym/helper {:params '[(Vec Int)]}
+              'h.sym/helper-and {:params '[(Vec Int)]}}
+        defs (tr/defs-of (assoc (tr/context own) :sigs sigs) 'h.sym forms)
+        types '{v (Vec Int) xs (List Int) b Bool}
+        locals (vec (keys types))
+        lower (fn [form] (tr/lower-term (tr/context own) locals form))
+        opts {:types types :defs defs :tenv {}}
+        proves? (fn [form] (boolean (try (sym/prove opts [] (lower form))
+                                         (catch Throwable _ false))))]
+    (is (= '#{v} (:vector-params (get defs 'h.sym/helper))))
+    (is (= '#{v} (:vector-params (get defs 'h.sym/helper-and))))
+    (testing "non-vector arguments are not modeled with vector-specialized conj in symbolic evaluation"
+      (is (not (proves? '(= (first (helper (list 1 2))) 1))))
+      (is (not (proves? '(vector? (helper (list 1 2))))))
+      (is (not (proves? '(and (vector? (helper (list 1 2))) true))))
+      (is (not (proves? '(vector? (helper xs)))))
+      (is (not (proves? '(vector? (helper (if b [1 2] (list 1 2))))))))
+    (testing "unfold-split refuses to unfold vector-specialized helper on non-vector arguments"
+      (is (nil? (#'sym/unfold-split opts (lower '(helper-and (list 1 2))))))
+      (is (nil? (#'sym/unfold-split opts (lower '(helper-and xs)))))
+      (is (not (proves? '(helper-and (list 1 2)))))
+      (is (not (proves? '(helper-and xs)))))
+    (testing "proven vector arguments still work in symbolic evaluation and unfold-split"
+      (is (proves? '(= (first (helper [1 2])) 1)))
+      (is (proves? '(vector? (helper [1 2]))))
+      (is (proves? '(vector? (helper v))))
+      (is (proves? '(vector? (helper (if b [1 2] [4])))))
+      (is (some? (#'sym/unfold-split opts (lower '(helper-and [1 2])))))
+      (is (some? (#'sym/unfold-split opts (lower '(helper-and v)))))
+      (is (proves? '(helper-and [1 2])))
+      (is (proves? '(helper-and v))))))
