@@ -11,7 +11,8 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [writ.spec.effects :refer [default-forms-of effects-of]]
-            [writ.spec.gen :refer [draw]]))
+            [writ.spec.gen :refer [draw]]
+            [writ.spec.surface :refer [fail!]]))
 
 (def ^:dynamic *log*
   "The calls of faked fns in the run under way, an atom, or nil."
@@ -199,27 +200,41 @@
                  :ns sns}])))
 
 (defn- kernel-results
-  "{law-name kernel-entry} for each shell law of `laws` (each that ran clean), taken to
-  writ's kernel over the shell's sources with each faked fn read as its fake: a law that
-  sets the spec's stores and the shell's atoms with with-vars is checked with them passed as
-  state (writ.lean.clj-model.state).  {} unless opts ask for the kernel."
+  "{:by-law {law-name kernel-entry} :evidence ev} for each shell law of `laws` (each that ran
+  clean), taken to writ's kernel over the shell's sources with each faked fn read as its
+  fake: a law that sets the spec's stores and the shell's atoms with with-vars is checked
+  with them passed as state (writ.lean.clj-model.state).  {:by-law {}} unless opts ask for
+  the kernel."
   [{:keys [e opts tenv]} sns laws]
   (if-let [k (and (seq laws) (:kernel opts))]
     (let [fakes (fake-sources e sns)
           check (requiring-resolve 'writ.lean.clj-model.laws/check-laws)
-          {:keys [results]} (with-bindings {(requiring-resolve 'writ.lean.clj-model.state/*fakes*) fakes}
-                              (check sns
-                                     (vec (for [{:keys [name binders body]} laws]
-                                            {:law name :kind :law :status :tested :prop (list 'forall binders body)}))
-                                     tenv (if (map? k) k {})))]
-      (into {} (map (juxt :law :kernel)) results))
-    {}))
+          {:keys [results evidence]} (with-bindings {(requiring-resolve 'writ.lean.clj-model.state/*fakes*) fakes}
+                                       (check sns
+                                              (vec (for [{:keys [name binders body]} laws]
+                                                     {:law name :kind :law :status :tested :prop (list 'forall binders body)}))
+                                              tenv (if (map? k) k {})))]
+      {:by-law (into {} (map (juxt :law :kernel)) results)
+       :evidence evidence})
+    {:by-law {}}))
 
-(defn check-shell
+(defn validate-shell-law-names!
+  "Fail when any shell law name is not a symbol or is declared more than once."
+  [shell-laws]
+  (doseq [{:keys [name]} shell-laws]
+    (when-not (symbol? name)
+      (fail! "shell law name must be a symbol, got " (pr-str name))))
+  (doseq [[nm entries] (group-by :name shell-laws)
+          :when (< 1 (count entries))]
+    (fail! "shell law `" nm "` is defined more than once; shell law names must be unique"))
+  nil)
+
+(defn check-shell-with-evidence
   "Each shell law and fault of the spec, run against its fakes; each
   shell law that holds on every run, when opts ask for the kernel, taken
-  to it too (:kernel)."
+  to it too (:kernel). Returns {:results [...] :kernel-evidence ev}."
   [{:keys [e] :as st}]
+  (validate-shell-law-names! (:shell-laws e))
   (let [sns (the-ns (:writ.spec/ns e))
         fakes (into {} (map (juxt first second)) (:fakes e))
         stop (set (keys fakes))
@@ -230,15 +245,25 @@
                                                          (first (store-errors what sns stores binders body)))]
                                           [err]
                                           (keep identity [(with-fakes fakes #(law-failure st sl))])))]))
-        kernel (kernel-results st (ns-name sns) (keep (fn [[sl r]] (when (= :ok (:status r)) sl)) laws))]
-    (vec (concat
-           (for [[_ r] laws] (cond-> r (kernel (:name r)) (assoc :kernel (kernel (:name r)))))
-           (for [{:keys [name body binders faults] :as fl} (:faults e)]
-             (result-of name (if-let [err (or (reach-error (str "fault `" name "`") sns body
-                                                           (into stop (keys faults)))
-                                              (first (store-errors (str "fault `" name "`") sns stores binders body)))]
-                               [err]
-                               (vec (keep (fn [[fq tag]]
-                                            (with-fakes (assoc fakes fq (failing fq))
-                                              #(fault-failure st fl fq tag)))
-                                          (sort-by (comp str key) faults))))))))))
+        {kernel :by-law evidence :evidence}
+        (kernel-results st (ns-name sns) (keep (fn [[sl r]] (when (= :ok (:status r)) sl)) laws))]
+    {:results
+     (vec (concat
+            (for [[_ r] laws] (cond-> r (kernel (:name r)) (assoc :kernel (kernel (:name r)))))
+            (for [{:keys [name body binders faults] :as fl} (:faults e)]
+              (result-of name (if-let [err (or (reach-error (str "fault `" name "`") sns body
+                                                            (into stop (keys faults)))
+                                               (first (store-errors (str "fault `" name "`") sns stores binders body)))]
+                                [err]
+                                (vec (keep (fn [[fq tag]]
+                                             (with-fakes (assoc fakes fq (failing fq))
+                                               #(fault-failure st fl fq tag)))
+                                           (sort-by (comp str key) faults))))))))
+     :kernel-evidence evidence}))
+
+(defn check-shell
+  "Each shell law and fault of the spec, run against its fakes; each
+  shell law that holds on every run, when opts ask for the kernel, taken
+  to it too (:kernel)."
+  [st]
+  (:results (check-shell-with-evidence st)))

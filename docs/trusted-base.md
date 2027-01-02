@@ -2351,6 +2351,32 @@ fakes is never reused without them. A store (`writ.spec/store`, registered by
 `surface`) is an atom of the spec's, passed as state like any declared var.
 `state`, `fakes`, `writ.spec` (`fake` keeps its fn form, `store`), `surface`
 and `report` (the shell law's kernel line) moved hashes for this.
+Kernel-checked shell laws' exports and theorems are now carried in the check's
+`:kernel-evidence` (`:shell {:laws […] :export s}`), counted in the kernel
+summary under `:shell` (and printed by `report`), referenced in the bundle's
+content-addressed `:kernel` map as `:shell-laws`, and independently re-admitted
+on top of `Init` by `writ.bundle.kernel/verify` (returning
+`:kernel-shell-checked` and `:kernel-shell-assumes`) while holding both `:laws`
+and `:shell-laws` to the spec's own laws and shell laws (`law-statements`) so
+stray, forged, duplicate, or cross-category law names are refused (#234).
+`:shell` exports are checked for theorem conformance, allowed axioms, and
+declared shell-law membership under the same documented translator trust
+boundary as regular `:laws`: `writ.bundle.kernel` does not re-derive model-body
+correspondence against spec, fake, or target sources, which is re-established
+only by checking the spec again from its sources. Non-symbol and duplicate
+`shell-law` names are rejected at registration (`writ.spec`, `surface`) and
+before checking (`fakes`, `check`).
+For malformed top-level kernel section shapes, direct `writ.bundle.kernel/verify`
+refuses non-vector `:laws` with `:invalid-kernel-section`, while end-to-end
+`writ.bundle/verify` checks `evidence-matches-ref?` first (returning
+`:kernel-evidence-mismatch` for non-vector `:laws` before reaching
+`kernel-checked` / `bad-kernel-section?`) and returns `:invalid-kernel-section`
+for malformed `:export` or `:certificates` shapes (missing or non-string
+`:export` on non-empty `:laws`, stray, scalar, non-map, or explicit `nil`
+`:certificates`, and stray `:export` on shell-only sections) cleanly before
+inspecting certificates.
+`writ.spec`, `surface`, `fakes`, `check`, `bundle`, `bundle/kernel`, and `report` moved
+hashes for this.
 
 One source reader, variadic policy, and explicit source registry live in
 `writ.source` (writ-x9d.7, pinned). `writ.book/read-forms`,

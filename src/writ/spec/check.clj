@@ -20,7 +20,7 @@
             [writ.spec.static :refer [erase-data record-ctors refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
-            [writ.spec.fakes :refer [check-shell]]
+            [writ.spec.fakes :refer [check-shell-with-evidence validate-shell-law-names!]]
             [writ.spec.recorded :refer [check-recorded]]
             [writ.spec.values :refer [check-runners]]
             [writ.spec.adequacy :refer [*named-only* *target-originals* adequacy mutants named-wrong]]
@@ -433,6 +433,7 @@
         deferred (generated/termination-laws e static)
         laws (all-laws spec-ns e deferred laws refs opts)
         _ (validate-law-names! laws)
+        _ (validate-shell-law-names! (:shell-laws e))
         _ (reserved-law-names! e (into (vec (:lemmas proof-e)) (:laws e)))
         publics (set (keys (ns-publics (the-ns target))))]
     (doto (assoc st :refs refs :deferred deferred :laws laws :publics publics
@@ -621,6 +622,7 @@
          ;; evidence to be held to
          :certificates (into (model-check/certificate-shapes spec-ns e)
                              ((requiring-resolve 'writ.spec.action-model/certificate-shapes) spec-ns e))
+         :shell-laws (mapv :name (:shell-laws e))
          ;; what the prover is given, for the laws' replay arguments (replay-args)
          :prover-in (assoc (prover-inputs st (uses-tenv (:uses e)))
                            :opts {:cache false
@@ -991,6 +993,26 @@
         run-errs (graph-run-errors g walked reached run-seed)]
     (graph-summary st g errs rules run-errs)))
 
+(defn- shell-kernel-coverage
+  "The kernel summary of shell-results (those taken to the kernel), or nil."
+  [shell-results]
+  (let [ks (keep :kernel shell-results)]
+    (when (seq ks)
+      {:checked (count (filter #(= :kernel-checked (:status %)) ks))
+       :laws (count ks)
+       :not-checked (into (sorted-map) (frequencies (keep :reason ks)))})))
+
+(defn- fold-shell-kernel
+  "State st with shell kernel evidence and shell kernel summary folded in."
+  [st shell-results shell-ev]
+  (let [shell-cov (shell-kernel-coverage shell-results)]
+    (cond-> st
+      (seq (:laws shell-ev))
+      (update :kernel-evidence #(assoc (or % {}) :shell shell-ev))
+      shell-cov
+      (update :kernel-summary #(assoc (or % {:checked 0 :tested-checked 0 :laws 0 :not-checked {}})
+                                      :shell shell-cov)))))
+
 (defn- with-code-results
   "State st with what the target's calls, flows, machines and graphs
   came to."
@@ -1000,15 +1022,17 @@
         call-results (check-calls e target-forms forms-of)
         flow-results (check-flows e target-forms forms-of)
         machine-results (mapv #(check-machine % e target) (:machines e))
-        graph-results (timed :graphs #(mapv (fn [g] (graph-result st g)) (:graphs e)))]
-    (assoc st :call-results call-results :flow-results flow-results
-           :machine-results machine-results :graph-results graph-results
-           ;; a constructor a fn returns that no form of the spec names
-           :unsaid (unsaid st)
-           :effect-results (check-effects e)
-           :shell-results (check-shell st)
-           :recorded-results (check-recorded e)
-           :runner-results (check-runners e))))
+        graph-results (timed :graphs #(mapv (fn [g] (graph-result st g)) (:graphs e)))
+        {shell-results :results shell-ev :kernel-evidence} (check-shell-with-evidence st)]
+    (-> (assoc st :call-results call-results :flow-results flow-results
+               :machine-results machine-results :graph-results graph-results
+               ;; a constructor a fn returns that no form of the spec names
+               :unsaid (unsaid st)
+               :effect-results (check-effects e)
+               :shell-results shell-results
+               :recorded-results (check-recorded e)
+               :runner-results (check-runners e))
+        (fold-shell-kernel shell-results shell-ev))))
 
 (defn- silent-laws
   "A law of the spec's own that, on its own, tells no stand-in of any fn
@@ -1106,21 +1130,27 @@
          (:law r))))
 
 (defn- kernel-evidence-of
-  "[reference text] of the kernel evidence of the laws writ's kernel
-  checked, the tested ones with the proved: the text of the evidence file,
-  and the bundle's reference to it, with the laws of results whose
-  required proof is the kernel's (:required). nil when the kernel checked
-  none."
-  [kernel-evidence results level spec-ns opts]
+  "[reference text] of the kernel evidence of the laws and shell laws
+  writ's kernel checked, the tested ones with the proved: the text of the
+  evidence file, and the bundle's reference to it, with the laws of results
+  whose required proof is the kernel's (:required). Context map supplies
+  :level, :spec-ns, and :opts. nil when the kernel checked none."
+  [kernel-evidence results {:keys [level spec-ns opts]}]
   (let [ks (vec (:laws kernel-evidence))
+        shell (:shell kernel-evidence)
+        sks (vec (:laws shell))
         required (kernel-required results level)]
-    (when (seq ks)
+    (when (or (seq ks) (seq sks))
       (let [text (hash/pr-full (cond-> {:writ.kernel/evidence 1 :spec spec-ns
-                                        :laws ks :export (:export kernel-evidence)}
+                                        :laws ks}
+                                 (seq ks) (assoc :export (:export kernel-evidence))
                                  (seq (:certificates kernel-evidence))
-                                 (assoc :certificates (:certificates kernel-evidence))))]
+                                 (assoc :certificates (:certificates kernel-evidence))
+                                 (seq sks)
+                                 (assoc :shell {:laws sks :export (:export shell)})))]
         [(cond-> {:file (kernel-evidence-name spec-ns opts) :sha256 (hash/sha256 text)
                   :laws (mapv :law ks)}
+           (seq sks) (assoc :shell-laws (mapv :law sks))
            (seq required) (assoc :required required))
          text]))))
 
@@ -1151,7 +1181,9 @@
                                               :when (and a (= :held st))]
                                           [a s]))})
                    (cond-> (:depth opts) (assoc :depth (:depth opts))))
-        [kref ktext] (when ev (kernel-evidence-of kernel-evidence (:laws r) level spec-ns opts))]
+        [kref ktext] (when ev
+                       (kernel-evidence-of kernel-evidence (:laws r)
+                                           {:level level :spec-ns spec-ns :opts opts}))]
     (cond-> (assoc r :writ.spec/proof-evidence
                    (some-> ev (cond-> kref (assoc :kernel kref)) bundle/artifact))
       ktext (assoc :writ.spec/kernel-evidence ktext))))
