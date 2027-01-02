@@ -504,10 +504,10 @@
 (defn- code-type
   "The type of what f gives arguments of types tys, by its code."
   [ctx f tys]
-  (let [{:keys [params body]} (get-in ctx [:defs f])
+  (let [{:keys [params body] :as d} (get-in ctx [:defs f])
         typing (get-in ctx [:asking :typing])]
     (cond
-      (or (nil? body) (not= (count params) (count tys))) 'Any
+      (or (nil? body) (not= (count params) (count tys)) (not (ty/vector-params-ok? d tys))) 'Any
       ;; an argument that never returns: nor does the call
       (some #{'None} tys) 'None
       (contains? typing [f tys]) (do (asking/lean! ctx [f tys]) (get typing [f tys]))

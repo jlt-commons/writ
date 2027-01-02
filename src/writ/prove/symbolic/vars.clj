@@ -205,11 +205,13 @@
     ;; decided without its elements; reading them gives up, as for Any
     (and (seq? ty) (= 'Vec (first ty)))
     (seqv-of st {:id (symbol (str "%vec" (:n (swap! st update :n inc)))) :args []} (second ty) :vector)
-    ;; any seq, nil among them: opaque, so a law that only passes it
-    ;; along, or a record that holds one, is decided without it; reading
-    ;; it gives up
+    ;; any seq, nil among them: nil or an opaque seqable value, so nil? and
+    ;; truthiness see both cases; reading its elements gives up
     (and (seq? ty) (= 'List (first ty)))
-    (do (give-up-on-nan! (second ty)) {:opaque (fresh! st :int) :seqable true})
+    (do (give-up-on-nan! (second ty))
+        (let [c (fresh! st :bool)]
+          (union-of st [[c {:nil true}]
+                        [[:not c] {:opaque (fresh! st :int) :seqable true :elem-ty (second ty)}]])))
     ;; a map whose keys are of finitely many literals: each of them there or
     ;; not, a Boolean apiece, with a value of its type; no other key
     (and (seq? ty) (= 'Map (first ty)) (= 3 (count ty)) (finite-literals (second ty)))

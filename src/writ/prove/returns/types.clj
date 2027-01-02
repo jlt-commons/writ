@@ -17,6 +17,19 @@
   (and (seq? ty) (contains? '#{List Vec Seq Ne} (first ty))))
 
 (defn vec-type? [ty] (and (seq? ty) (= 'Vec (first ty))))
+
+(defn vector-valued?
+  "Is every value of ty a Clojure vector?"
+  [ty]
+  (or (vec-type? ty) (= 'None ty)))
+
+(defn vector-params-ok?
+  "Do argument types tys satisfy every vector-specialized parameter of def d?"
+  [{:keys [params vector-params]} tys]
+  (or (empty? vector-params)
+      (and (= (count params) (count tys))
+           (every? (fn [[p ty]] (or (not (contains? vector-params p)) (vector-valued? ty)))
+                   (map vector params tys)))))
 (defn- non-nil-seq? [ty] (and (seq? ty) (contains? '#{Vec Seq} (first ty))))
 
 (defn maybe-type? [ty] (and (seq? ty) (= 'Maybe (first ty))))

@@ -30,12 +30,18 @@
   "The clojure.core fns whose value is always a vector."
   '#{vec mapv filterv subvec vector})
 
-(defn- vector-term?
-  "Is term t, as translated, a vector: a vector literal, a call of a fn
-  that makes one, conj or into onto one, or an if of two?"
+(defn- vector-deps
+  "If term t, as translated, is a vector (a vector literal, a call of a fn
+  that makes one, conj or into onto one, or an if of two), returns the set
+  of vector-local parameter symbols it relied on; otherwise nil."
   [t]
-  (boolean (or (:vector (meta t)) (= :vector (t/sq-kind t))
-               (and (= :if (t/head t)) (vector-term? (nth t 2)) (vector-term? (nth t 3))))))
+  (cond
+    (symbol? (:vector (meta t))) #{(:vector (meta t))}
+    (or (:vector (meta t)) (= :vector (t/sq-kind t))) #{}
+    (= :if (t/head t)) (when-let [a (vector-deps (nth t 2))]
+                         (when-let [b (vector-deps (nth t 3))]
+                           (into a b)))
+    :else nil))
 
 (def value-fns
   "The clojure.core fns that may be passed as values: the modelled ones,
@@ -162,19 +168,29 @@
             (if default (term-of ctx env default) [:bottom])
             (reverse clauses))))
 
+(defn- record-vector-deps! [ctx deps]
+  (when (and (seq deps) (:vector-used ctx))
+    (swap! (:vector-used ctx) into deps)))
+
 (defn- core-call-term
   "A call of clojure.core's v on args."
-  [v args]
+  [ctx v args]
   (let [a (first args)]
     (cond
       (contains? vector-fns v) (with-meta (into [:call v] args) {:vector true})
       ;; conj and into add at the end of a vector: to the
       ;; model, its elements then theirs.  conj onto anything else (a set, a
       ;; list) is a call, which symbolic evaluation reads by the value's shape
-      (and (= 'conj v) (seq (rest args)) (vector-term? a))
-      [:sq (reduce (fn [e x] [:eapp e [:econs x t/enil]]) [:elems a] (rest args)) :vector]
-      (and (= 'into v) (= 2 (count args)) (vector-term? a))
-      [:sq [:eapp [:elems a] [:elems (second args)]] :vector]
+      (and (= 'conj v) (seq (rest args)))
+      (if-let [deps (vector-deps a)]
+        (do (record-vector-deps! ctx deps)
+            [:sq (reduce (fn [e x] [:eapp e [:econs x t/enil]]) [:elems a] (rest args)) :vector])
+        (into [:call v] args))
+      (and (= 'into v) (= 2 (count args)))
+      (if-let [deps (vector-deps a)]
+        (do (record-vector-deps! ctx deps)
+            [:sq [:eapp [:elems a] [:elems (second args)]] :vector])
+        (into [:call v] args))
       :else (into [:call v] args))))
 
 (defn- constant-call-term
@@ -194,7 +210,7 @@
            (case k
              :local (into [:ap v] args)
              :own (into [:app v] args)
-             :core (core-call-term v args)
+             :core (core-call-term ctx v args)
              (constant-call-term ctx env f args)))
     :fn (into [:ap (term-of ctx env f)] args)
     ;; (:k m) and (:k m default) are lookups
@@ -407,7 +423,7 @@
   in (:vector-locals ctx) are known to be vectors."
   [ctx locals ast]
   (binding [l/*locals* (into (set locals) (keys (:own ctx)))]
-    (term-of ctx (into {} (map (fn [x] [x (if (contains? (:vector-locals ctx) x) (with-meta x {:vector true}) x)]))
+    (term-of ctx (into {} (map (fn [x] [x (if (contains? (:vector-locals ctx) x) (with-meta x {:vector x}) x)]))
                        locals)
              ast)))
 
@@ -449,6 +465,41 @@
                [q (cond-> d
                     (seq group) (assoc :recursive? true :group group))]))))
 
+(defn- plain-params
+  "A destructured parameter list rewritten as plain positional symbols
+  bound in a leading let; unchanged when already plain or variadic."
+  [params body]
+  (if (and (vector? params) (not (some #{'&} params)) (not-every? symbol? params))
+    (let [ps (vec (map-indexed #(if (symbol? %2) %2 (symbol (str "p__" %1))) params))]
+      [ps (list (list* 'let (vec (mapcat (fn [p q] (when-not (= p q) [p q])) params ps))
+                       body))])
+    [params body]))
+
+(defn- translate-defn
+  "Translate one defn form in ns-sym to its prover def map or {:outside reason}."
+  [ctx ns-sym q name params body]
+  (try
+    (when-not (and (vector? params) (every? symbol? params) (not (some #{'&} params)))
+      (outside! (str "the parameters of `" name "`")))
+    (let [ast (lowered ctx params (if (= 1 (count body)) (first body) (cons 'do body)))
+          used (atom #{})
+          b (ast-term (assoc ctx :current q :recur-target [q []] :ns ns-sym
+                             :vector-locals (vector-params ctx q params)
+                             :vector-used used)
+                      params ast)
+          vp @used]
+      (cond-> {:params params :body b :source {:params params :body ast}
+               :recursive? (boolean (some #(and (= :app (t/head %)) (= q (second %)))
+                                          (t/subterms b)))}
+        (seq vp) (assoc :vector-params vp)))
+    (catch clojure.lang.ExceptionInfo e
+      (cond
+        (outside-reason e) {:outside (outside-reason e)}
+        ;; a form writ.lower rejects, such as a destructuring fn
+        ;; literal, is outside the prover too
+        (:writ/error (ex-data e)) {:outside (str "`" name "`: " (ex-message e))}
+        :else (throw e)))))
+
 (defn defs-of
   "Translate every defn in `forms` (the source of namespace `ns-sym`) into
   {qualified-name {:params :body :recursive? :source}}, :source its params
@@ -457,40 +508,16 @@
   (qualified and unqualified) to its qualified name."
   [ctx ns-sym forms]
   (with-mutual-recursion
-  (merge
-   (into {}
-        (for [f forms
-              :when (and (seq? f) (contains? '#{defn defn-} (first f)))
-              :let [{:keys [name params body]} (defn-parts f)
-                    ;; a destructured parameter is a plain one taken apart
-                    ;; in a let, named by its position so the term is always
-                    ;; the same
-                    [params body] (if (and (vector? params) (not (some #{'&} params))
-                                           (not-every? symbol? params))
-                                    (let [ps (vec (map-indexed #(if (symbol? %2) %2 (symbol (str "p__" %1))) params))]
-                                      [ps (list (list* 'let (vec (mapcat (fn [p q] (when-not (= p q) [p q])) params ps))
-                                                       body))])
-                                    [params body])
-                    q (symbol (str ns-sym) (str name))]]
-          [q (try
-               (when-not (and (vector? params) (every? symbol? params) (not (some #{'&} params)))
-                 (outside! (str "the parameters of `" name "`")))
-               (let [ast (lowered ctx params (if (= 1 (count body)) (first body) (cons 'do body)))
-                     b (ast-term (assoc ctx :current q :recur-target [q []] :ns ns-sym
-                                        :vector-locals (vector-params ctx q params))
-                                 params ast)]
-                 {:params params :body b :source {:params params :body ast}
-                  :recursive? (boolean (some #(and (= :app (t/head %)) (= q (second %)))
-                                             (t/subterms b)))})
-               (catch clojure.lang.ExceptionInfo e
-                 (cond
-                   (outside-reason e) {:outside (outside-reason e)}
-                   ;; a form writ.lower rejects, such as a destructuring fn
-                   ;; literal, is outside the prover too
-                   (:writ/error (ex-data e)) {:outside (str "`" name "`: " (ex-message e))}
-                   :else (throw e))))]))
-   ;; the loops the defns contain, each its own recursive definition
-   @(:extra ctx))))
+    (merge
+      (into {}
+            (for [f forms
+                  :when (and (seq? f) (contains? '#{defn defn-} (first f)))
+                  :let [{:keys [name params body]} (defn-parts f)
+                        [params body] (plain-params params body)
+                        q (symbol (str ns-sym) (str name))]]
+              [q (translate-defn ctx ns-sym q name params body)]))
+      ;; the loops the defns contain, each its own recursive definition
+      @(:extra ctx))))
 
 (defn own-names
   "name -> qualified name for the defns of each [ns-sym forms] pair, under

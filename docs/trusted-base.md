@@ -1247,11 +1247,29 @@ The manifest covers these parts of an end-to-end code claim:
   supports `Any` and named-data element conformance in `val-conforms-one?`;
   `symbolic/views` validates compatible non-scalar elements and `:writes`
   rather than failing scalar-only widening on sorted views over updated
-  `Vec Any` or `Vec Alarm`.
-  `prove.clj`, `prove/check.clj`, `symbolic/coll.clj`, `symbolic/evaluate.clj`,
-  `symbolic/fns.clj`, `symbolic/signature.clj`, `symbolic/unbounded.clj`,
-  `symbolic/value.clj`, `symbolic/vars.clj`, `symbolic/views.clj`,
-  `spec/prop.clj`, and `spec/gen.clj` are repinned for this.
+  `Vec Any` or `Vec Alarm`. `writ.prove.scheme` computes deterministic
+  capture-avoiding case-split and induction field names (`taken-vars` /
+  `fresh-name`) passed identically by search (`prove.clj`) and replay
+  (`prove/check.clj`) so colliding outer binders (such as `x-box1`) cannot be
+  captured by `:data-cases`, `:list-cases`, or `:induction`. Symbolic
+  variables and templates for `(List T)` (`symbolic/vars.clj`,
+  `symbolic/unbounded.clj`) model nullability explicitly as a guarded union of
+  `{:nil true}` and `{:opaque ... :seqable true :elem-ty T}`, and `fit-shape`
+  accepts `{:nil true}` and compatible `:elem-ty` values for `List` slots so
+  `nil?` branches stay reachable and `[:Box nil]` writes remain sound.
+  `symbolic/evaluate.clj` (`seq-scalar-fold`) handles scalar `:int`/`:bool`
+  `reduce` over typed opaque `(List T)` by running one abstract step on a fresh
+  accumulator and element of `T` on the current path (recording any reachable
+  throw under `:total` and requiring every reachable step result to preserve the
+  scalar kind), returning a fresh scalar of that kind and setting `:acc-fold` so
+  `symbolic.clj` and `prove.clj` emit the `"generalising the accumulator"`
+  summary hint without weakening `check-proof` replay or marking over-approximated
+  goals refuted.
+  `prove.clj`, `prove/check.clj`, `prove/scheme.clj`, `prove/symbolic.clj`,
+  `symbolic/coll.clj`, `symbolic/evaluate.clj`, `symbolic/fns.clj`,
+  `symbolic/signature.clj`, `symbolic/unbounded.clj`, `symbolic/value.clj`,
+  `symbolic/vars.clj`, `symbolic/views.clj`, `spec/prop.clj`, and `spec/gen.clj`
+  are repinned for this.
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.
@@ -1341,9 +1359,16 @@ The manifest covers these parts of an end-to-end code claim:
   comparator eligibility independently of collection emptiness (since Jolt
   rejects collection comparators before inspecting the input), and `subvec`
   requires a proven vector value (`(Vec T)`, `vector?`, or vector-returning
-  form) with in-bounds integer indices. `returns/types.clj`,
-  `returns/infer.clj`, `returns/check.clj`, and `returns/core.clj` are
-  repinned for this (#313).
+  form) with in-bounds integer indices. When `writ.prove.translate/defs-of`
+  specializes `conj` or 2-arg `into` on a `(Vec T)` parameter to
+  `[:sq ... :vector]`, it records those parameters in `:vector-params`, and
+  `returns/infer.clj`, `returns/check.clj`, `returns.clj`, and `rewrite.clj`
+  refuse to read or unfold that specialized body unless every `:vector-params`
+  argument is vector-valued (`ty/vector-params-ok?`), preventing a call on a
+  non-vector sequence (such as `(list 1 2)`) from inheriting vector-specialized
+  typing or unfolding. `returns/types.clj`, `returns/infer.clj`,
+  `returns/check.clj`, `returns/core.clj`, `returns.clj`, `rewrite.clj`, and
+  `translate.clj` are repinned for this (#313).
 
   That recursive fns end: a recursive fn's own calls are taken to return
   while its body is read, which says that it returns only if it ends. So it
