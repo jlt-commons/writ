@@ -1272,7 +1272,25 @@ The manifest covers these parts of an end-to-end code claim:
   merged branches agree on it, and `symbolic/coll.clj` (`seqv-get`, `get-value`)
   includes the default argument `dflt` in every `unknown-value` cache key for
   `get`.
-  `prove.clj`, `prove/check.clj`, `prove/scheme.clj`, `prove/symbolic.clj`,
+  `prove/translate.clj` (`strictly`) only omits `writ.prove.term/strict` when
+  `init` is guaranteed non-throwing (a bare symbol, `#{:lit :nil :fn :cfn :dfn}`,
+  or a `:sq` recursively built solely of guaranteed non-throwing items), never
+  discarding potentially throwing calls such as `count`, `first`, or `get`
+  (with `always-read?` also tracking `:loop` bindings/bodies and shadowing, and
+  `prove/rewrite/known.clj` unwrapping `writ.prove.term/strict` in
+  `call-float-free?`, `whole-call?`, `boolean-term?`, and `boolean-app?` since
+  its return value is its body).
+  Map-entry provenance (`:entry true`) is tracked wherever symbolic map entries
+  are constructed (`symbolic/coll.clj`, `symbolic/evaluate.clj`,
+  `symbolic/fns.clj`, `symbolic/unbounded.clj`, `symbolic/views.clj`), preserved
+  across `symbolic/value.clj` merges only when every merged arm carries
+  `:entry true` (and cleared by `conj`/`assoc`), and required by `core-key` and
+  `core-val` so plain 2-element vectors such as data constructors are rejected.
+  Zero-argument `(comp)` in `symbolic/fns.clj` returns an exact-1-arg
+  arity-checked `identity` (`:named [:cfn 'identity]`) so wrong-arity calls in
+  direct or nested folds are rejected.
+  `prove.clj`, `prove/check.clj`, `prove/rewrite/known.clj`,
+  `prove/scheme.clj`, `prove/symbolic.clj`, `prove/translate.clj`,
   `symbolic/coll.clj`, `symbolic/evaluate.clj`, `symbolic/fns.clj`,
   `symbolic/signature.clj`, `symbolic/state.clj`, `symbolic/unbounded.clj`,
   `symbolic/value.clj`, `symbolic/vars.clj`, `symbolic/views.clj`,

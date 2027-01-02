@@ -102,13 +102,36 @@
 (defn- fresh [ctx base]
   (symbol (str base "%" (swap! (:counter ctx) inc))))
 
-(declare term-of)
+(declare term-of non-throwing?)
 
-(def ^:private taking-apart
-  "Core fns that only take a value apart or measure it: on a value of the
-  type the static check gives it they return, and destructuring is made of
-  them."
-  '#{get nth first second rest next seq key val count})
+(defn- non-throwing-elems?
+  "Is element list e built strictly from guaranteed non-throwing items?"
+  [e]
+  (case (t/head e)
+    :enil true
+    :econs (and (non-throwing? (nth e 1)) (non-throwing-elems? (nth e 2)))
+    :eapp (and (non-throwing-elems? (nth e 1)) (non-throwing-elems? (nth e 2)))
+    false))
+
+(defn- non-throwing?
+  "Is term t guaranteed to evaluate without throwing?"
+  [t]
+  (or (symbol? t)
+      (contains? #{:lit :nil :fn :cfn :dfn} (t/head t))
+      (and (= :sq (t/head t)) (non-throwing-elems? (second t)))))
+
+(declare always-read?)
+
+(defn- always-read-bindings?
+  "Does evaluating sequential bindings followed by body always read outer local b?"
+  [b bindings body]
+  (loop [bs bindings]
+    (if-let [[lb init] (first bs)]
+      (cond
+        (always-read? b init) true
+        (= b (strip-meta lb)) false
+        :else (recur (next bs)))
+      (always-read? b body))))
 
 (defn- always-read?
   "Does evaluating AST node ast read local b on every path: b itself, a
@@ -120,7 +143,7 @@
     :if (or (always-read? b (:test ast))
             (and (always-read? b (:then ast)) (always-read? b (:else ast))))
     :invoke (or (always-read? b (:fn ast)) (some #(always-read? b %) (:args ast)))
-    :let (or (some (fn [[_ init]] (always-read? b init)) (:bindings ast)) (always-read? b (:body ast)))
+    (:let :loop) (always-read-bindings? b (:bindings ast) (:body ast))
     :do (or (some #(always-read? b %) (:stmts ast)) (always-read? b (:ret ast)))
     (:vec :vector :set) (boolean (some #(always-read? b %) (:items ast)))
     :map (boolean (some #(always-read? b %) (concat (:keys ast) (:vals ast))))
@@ -132,15 +155,10 @@
     false))
 
 (defn- strictly
-  "body, after init has run: (strict init body), or body when init is a
-  value, or a taking apart of one, that cannot throw."
+  "body, after init has run: (strict init body), or body when init is
+  guaranteed not to throw."
   [init body]
-  (if (or (symbol? init) (contains? #{:lit :nil :fn :cfn :dfn :sq} (t/head init))
-          (and (= :call (t/head init)) (contains? taking-apart (second init))
-               (or (not= 'nth (second init)) (= 5 (count init)))
-               (every? #(or (symbol? %) (contains? #{:lit :nil} (t/head %))
-                            (and (= :call (t/head %)) (contains? taking-apart (second %))))
-                       (drop 2 init))))
+  (if (non-throwing? init)
     body
     [:call 'writ.prove.term/strict init body]))
 

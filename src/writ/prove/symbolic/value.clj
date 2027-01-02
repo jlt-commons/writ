@@ -247,7 +247,8 @@
     ;; the same named fn either way is that fn
     :fn (if (and (:named a) (= (:named a) (:named b))) a (give-up! "a fn value chosen by a test"))
     (cond-> {:vec (mapv #(merge-values st c %1 %2) (:vec a) (:vec b))}
-      (and (:kind a) (= (:kind a) (:kind b))) (assoc :kind (:kind a)))))
+      (and (:kind a) (= (:kind a) (:kind b))) (assoc :kind (:kind a))
+      (and (:entry a) (:entry b)) (assoc :entry true))))
 
 (defn- merge-seqv
   "Two vectors of unknown length with the same slice, merged under c."
@@ -361,7 +362,8 @@
     :opaque {:opaque (fresh! st :int)}
     :set (give-up! "a set of sets")
     :fn (give-up! "a set of fns")
-    {:vec (mapv #(fresh-like st %) (:vec v))})))
+    (cond-> {:vec (mapv #(fresh-like st %) (:vec v))}
+      (:entry v) (assoc :entry true)))))
 
 (defn guarded-elems
   "The guarded elements of a seq whose order is known, or nil."

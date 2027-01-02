@@ -55,6 +55,8 @@
   (cond
     (and (seq? ty) (= 'Tuple (first ty)))
     {:vec (vec (map-indexed (fn [i t] (template st b (conj path i) t args)) (rest ty))) :kind :vector}
+    (and (seq? ty) (= ::entry (first ty)))
+    {:vec (vec (map-indexed (fn [i t] (template st b (conj path i) t args)) (rest ty))) :kind :vector :entry true}
     (and (seq? ty) (= 'Opt (first ty)) (= 2 (count ty)))
     (let [here (uf-at st b (conj path :some) :pred args)]
       (union-of st [[[:not here] {:nil true}] [here (template st b (conj path :val) (second ty) args)]]))
@@ -131,7 +133,7 @@
 
 (defn- data-template
   "template, for a non-recursive parameterless data type ty in (:tenv @st)."
-  [st b path ty args]
+  [st {:keys [b path ty args]}]
   (let [tenv (:tenv @st)
         d (get tenv ty)
         ctors (sort-by str (keys (:ctors d)))]
@@ -172,7 +174,7 @@
       (and (record-type? ty) (seq ty))
       (record-template st b path ty args)
       (and (symbol? ty) (seq (get-in (:tenv @st) [ty :ctors])) (empty? (:params (get (:tenv @st) ty))))
-      (data-template st b path ty args)
+      (data-template st {:b b :path path :ty ty :args args})
       :else (seq-template st b path ty args))))
 
 (defn- record-field-type [r k]
@@ -385,21 +387,21 @@
       (record-type? ty) (every? #(unconstrained-type? tenv seen %) (vals ty))
       (seq? ty)
       (case (first ty)
-        (Tuple Opt Vec List) (every? #(unconstrained-type? tenv seen %) (rest ty))
+        (Tuple Opt Vec List :writ.prove.symbolic.unbounded/entry) (every? #(unconstrained-type? tenv seen %) (rest ty))
         Map (and (= 3 (count ty)) (every? #(unconstrained-type? tenv seen %) (rest ty)))
         false)
       :else false)))
 
 (defn- fit-ctor-fields
   "fit-shape for one constructor's fields against its declared types."
-  [st tenv ty fields ftys]
+  [st {:keys [tenv ty fields ftys]}]
   (when (and (= (count fields) (count ftys))
              (every? #(unconstrained-type? tenv #{ty} %) ftys))
     (fit-each st fields (map loose-type ftys))))
 
 (defn- data-fit-symbolic-tag
   "fit-shape for a data value whose constructor tag is a symbolic keyword term."
-  [st v ty tenv ctors tag-term fields]
+  [st v {:keys [ty tenv ctors tag-term fields]}]
   (let [matching (filterv (fn [[_ info]]
                             (let [ftys (:fields info)]
                               (and (= (count fields) (count ftys))
@@ -421,10 +423,10 @@
 
 (defn- data-fit-concrete-tag
   "fit-shape for a data value whose constructor tag is a concrete keyword code."
-  [st v ty tenv ctors tag fields]
+  [st v {:keys [ty tenv ctors tag fields]}]
   (some (fn [[c info]]
           (when (= (:const tag) (get (:codes @st) (keyword (str c))))
-            (when-let [fitted (fit-ctor-fields st tenv ty fields (:fields info))]
+            (when-let [fitted (fit-ctor-fields st {:tenv tenv :ty ty :fields fields :ftys (:fields info)})]
               (assoc v :vec (into [tag] fitted)))))
         ctors))
 
@@ -437,8 +439,8 @@
           [tag & fields] (:vec v)]
       (when (= :keyword (:ctype tag))
         (if (integer? (:const tag))
-          (data-fit-concrete-tag st v ty tenv ctors tag fields)
-          (data-fit-symbolic-tag st v ty tenv ctors (:const tag) fields))))))
+          (data-fit-concrete-tag st v {:ty ty :tenv tenv :ctors ctors :tag tag :fields fields})
+          (data-fit-symbolic-tag st v {:ty ty :tenv tenv :ctors ctors :tag-term (:const tag) :fields fields}))))))
 
 (defn- opaque-coll-value
   "A sound opaque representation of a collection value written into an Any slot,
@@ -504,6 +506,27 @@
       ;; of a type no template reads an element is never looked at
       v)))
 
+(defn- list-fit-shape
+  "fit-shape, of a (List et)."
+  [v et]
+  (when (or (:nil v)
+            (and (contains? v :opaque) (or (:seq v) (:seqable v))
+                 (or (= 'Any et)
+                     (= et (some-> (:elem-ty v) loose-type)))))
+    v))
+
+(defn- compound-fit-shape
+  "fit-shape, of a compound list type (Opt, Tuple, entry, Vec, Map, List)."
+  [st v ty]
+  (case (when (seq? ty) (first ty))
+    Opt (if (:nil v) v (fit-shape st v (second ty)))
+    Tuple (tuple-fit-shape st v (rest ty))
+    :writ.prove.symbolic.unbounded/entry (when (:entry v) (tuple-fit-shape st v (rest ty)))
+    Vec (vec-fit-shape st v (second ty))
+    Map (map-fit-shape st v ty)
+    List (list-fit-shape v (second ty))
+    nil))
+
 (defn fit-shape
   "Value v adapted to fit a template of loose-type ty, or nil when v may
   not be of that shape.  An element read of a base is of its type, so a
@@ -517,17 +540,7 @@
     (symbol? ty) (scalar-fit-shape st v ty)
     (kind/literal-type? ty) (when (= v (lit-value st ty)) v)
     (record-type? ty) (record-fit-shape st v ty)
-    :else (case (when (seq? ty) (first ty))
-            Opt (if (:nil v) v (fit-shape st v (second ty)))
-            Tuple (tuple-fit-shape st v (rest ty))
-            Vec (vec-fit-shape st v (second ty))
-            Map (map-fit-shape st v ty)
-            List (when (or (:nil v)
-                           (and (contains? v :opaque) (or (:seq v) (:seqable v))
-                                (or (= 'Any (second ty))
-                                    (= (second ty) (some-> (:elem-ty v) loose-type)))))
-                   v)
-            nil)))
+    :else (compound-fit-shape st v ty)))
 
 (defn of-shape?
   "Is every value v may be one a template of loose-type ty can stand for?

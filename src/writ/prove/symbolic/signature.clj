@@ -86,7 +86,7 @@
     (:nil v) [:nil []]
     (contains? v :opaque) [:opaque [(:opaque v)]]
     (:vec v) (when-let [[ks ts] (combine-signatures (map sig-parts (:vec v)))]
-               [[:vec (:kind v) ks] ts])
+               [[:vec (:kind v) (boolean (:entry v)) ks] ts])
     (:map v) (when-let [[ks ts] (sig-entries (:map v))] [[:map (:rest v) ks] ts])
     (:amap v) (let [{:keys [base stores]} (:amap v)]
                 (when-let [[ks ts] (sig-stores stores)]
