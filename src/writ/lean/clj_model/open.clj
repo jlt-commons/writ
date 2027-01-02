@@ -292,6 +292,241 @@
    ['CljM.findKw_dropK_other
     (thm 'CljM.findKw_dropK_other (into '[j :- String, s :- String, c :- CljM.V] other-key)
          '(= (Option CljM.V) (CljM.findKw j (CljM.dropK (CljM.V.vkw s) c)) (CljM.findKw j c)) by-other-key)]
+   ['CljM.findKw_dropK_ne
+    (thm 'CljM.findKw_dropK_ne
+         '[j :- String, k :- CljM.V, c :- CljM.V,
+           h :- (= (Option Bool) (CljM.keq k (CljM.V.vkw j)) (Option.some false))]
+         '(= (Option CljM.V) (CljM.findKw j (CljM.dropK k c)) (CljM.findKw j c))
+         (walk/postwalk-replace
+          {'KW kw-unfolds}
+          '[(induction c) (all_goals (try (rfl))) (all_goals (try (simp_all KW)))
+            (rename_i k2 w t ih1 ih2 ih3)
+            (cases hq (CljM.keq k k2))
+            (all_goals (try (rename_i q))) (all_goals (try (cases q)))
+            (all_goals (try (simp_all KW)))
+            (all_goals (cases k2)) (all_goals (try (simp_all KW)))
+            (all_goals (rename_i x))
+            (all_goals (by_cases hx :- (= String j x)))
+            (all_goals (try (rw [(decide_eq_false hx)])))
+            (all_goals (simp_all KW))]))]
+   ['CljM.findKw_dropK_absent
+    (thm 'CljM.findKw_dropK_absent
+         '[s :- String, k :- CljM.V, c :- CljM.V,
+           h :- (= (Option CljM.V) (CljM.findKw s c) (AT-Option.none CljM.V))]
+         '(= (Option CljM.V) (CljM.findKw s (CljM.dropK k c)) (AT-Option.none CljM.V))
+         (kw-induction '[(cases hkw (CljM.kwIs s k2))
+                         (all_goals (simp_all KW))
+                         (cases hq (CljM.keq k k2))
+                         (all_goals (try (rename_i q))) (all_goals (try (cases q)))
+                         (all_goals (simp_all KW))]
+                       true))]
+   ['CljM.findKw_appendE_absent
+    (thm 'CljM.findKw_appendE_absent
+         '[s :- String, a :- CljM.V, b :- CljM.V,
+           h :- (= (Option CljM.V) (CljM.findKw s a) (AT-Option.none CljM.V))]
+         '(= (Option CljM.V) (CljM.findKw s (CljM.appendE a b)) (CljM.findKw s b))
+         (walk/postwalk-replace
+          {'KW kw-unfolds}
+          '[(revert h) (induction a) (all_goals (try (intro _) (rfl)))
+            (all_goals (simp_all KW)) (all_goals (intro h)) (rename_i k2 w t ih1 ih2 ih3)
+            (cases hkw (CljM.kwIs s k2)) (all_goals (simp_all KW))]))]
+   ['CljM.isSome_false_eq_none
+    (thm 'CljM.isSome_false_eq_none '[o :- (Option CljM.V), h :- (= Bool (Option.isSome o) false)]
+         '(= (Option CljM.V) o (AT-Option.none CljM.V))
+         '[(cases o) (all_goals (simp_all [Option.isSome]))])]
+   ['CljM.isSome_findKw_dropK
+    (thm 'CljM.isSome_findKw_dropK
+         '[s :- String, k :- CljM.V, c :- CljM.V,
+           h :- (= Bool (Option.isSome (CljM.findKw s c)) false)]
+         '(= Bool (Option.isSome (CljM.findKw s (CljM.dropK k c))) false)
+         '[(have hnone := (CljM.isSome_false_eq_none (CljM.findKw s c) h))
+           (rw [(CljM.findKw_dropK_absent s k c hnone)])
+           (rfl)])]
+   ['CljM.isSome_findKw_appendE
+    (thm 'CljM.isSome_findKw_appendE
+         '[s :- String, a :- CljM.V, b :- CljM.V,
+           ha :- (= Bool (Option.isSome (CljM.findKw s a)) false),
+           hb :- (= (Option CljM.V) (CljM.findKw s b) (AT-Option.none CljM.V))]
+         '(= Bool (Option.isSome (CljM.findKw s (CljM.appendE a b))) false)
+         '[(have hnone := (CljM.isSome_false_eq_none (CljM.findKw s a) ha))
+           (rw [(CljM.findKw_appendE_absent s a b hnone)])
+           (rw [hb])
+           (rfl)])]
+   ;; distinct keyword keys in an entry chain: true of every Clojure map and of `CljM.restOf`
+   ;; (`CljM.dedupKw`), kept by dropK, appendE of disjoint chains, assocKw and dissocKw, so
+   ;; `findKw s (dissocKw s c) = none`
+   ['CljM.kwIs_none
+    (thm 'CljM.kwIs_none '[s :- String, k :- CljM.V, h :- (= (Option String) (CljM.kwName k) (AT-Option.none String))]
+         '(= Bool (CljM.kwIs s k) false)
+         '[(cases k) (all_goals (simp_all [CljM.kwName CljM.kwIs]))])]
+   ['CljM.kwIs_some
+    (thm 'CljM.kwIs_some '[s :- String, x :- String, k :- CljM.V, h :- (= (Option String) (CljM.kwName k) (Option.some x))]
+         '(= Bool (CljM.kwIs s k) (== s x))
+         '[(cases k) (all_goals (simp_all [CljM.kwName CljM.kwIs]))])]
+   ['CljM.kwName_eq_some
+    (thm 'CljM.kwName_eq_some '[x :- String, k :- CljM.V, h :- (= (Option String) (CljM.kwName k) (Option.some x))]
+         '(= CljM.V k (CljM.V.vkw x))
+         '[(cases k) (all_goals (simp_all [CljM.kwName]))])]
+   ['CljM.distinctKw
+    (m/defm 'CljM.distinctKw '[[c CljM.V]] 'Bool
+      (m/vm 'c 'Bool true
+            {'ventry [['k 'w 'r]
+                      '(match-as (CljM.kwName k) (Option String) Bool
+                         (none (CljM.distinctKw r))
+                         (some [s] (Bool.and (Bool.not (Option.isSome (CljM.findKw s r))) (CljM.distinctKw r))))]}))]
+   ['CljM.disjointKw
+    (m/defm 'CljM.disjointKw '[[a CljM.V] [b CljM.V]] 'Bool
+      (m/vm 'b 'Bool true
+            {'ventry [['k 'w 'r]
+                      '(match-as (CljM.kwName k) (Option String) Bool
+                         (none (CljM.disjointKw a r))
+                         (some [s] (Bool.and (Bool.not (Option.isSome (CljM.findKw s a))) (CljM.disjointKw a r))))]}))]
+   ['CljM.distinctKw_ventry_kw
+    (thm 'CljM.distinctKw_ventry_kw
+         '[s :- String, w :- CljM.V, r :- CljM.V,
+           hf :- (= (Option CljM.V) (CljM.findKw s r) (AT-Option.none CljM.V)),
+           hr :- (= Bool (CljM.distinctKw r) true)]
+         '(= Bool (CljM.distinctKw (CljM.V.ventry (CljM.V.vkw s) w r)) true)
+         '[(simp [CljM.distinctKw CljM.kwName hf hr Option.isSome])])]
+   ['CljM.disjointKw_ventry_kw
+    (thm 'CljM.disjointKw_ventry_kw
+         '[s :- String, a :- CljM.V, w :- CljM.V, r :- CljM.V,
+           hf :- (= (Option CljM.V) (CljM.findKw s a) (AT-Option.none CljM.V)),
+           hr :- (= Bool (CljM.disjointKw a r) true)]
+         '(= Bool (CljM.disjointKw a (CljM.V.ventry (CljM.V.vkw s) w r)) true)
+         '[(simp [CljM.disjointKw CljM.kwName hf hr Option.isSome])])]
+   ['CljM.distinctKw_dropK
+    (thm 'CljM.distinctKw_dropK
+         '[k :- CljM.V, c :- CljM.V, h :- (= Bool (CljM.distinctKw c) true)]
+         '(= Bool (CljM.distinctKw (CljM.dropK k c)) true)
+         '[(revert h) (induction c) (all_goals (try (intro _) (rfl)))
+           (intro h) (rename_i k2 w t ih1 ih2 ih3)
+           (cases hkn (CljM.kwName k2))
+           (all_goals (try (rename_i x)))
+           (all_goals (cases hq (CljM.keq k k2)))
+           (all_goals (try (rename_i q))) (all_goals (try (cases q)))
+           (all_goals (simp_all [CljM.dropK CljM.distinctKw CljM.isSome_findKw_dropK]))])]
+   ['CljM.distinctKw_dedupKw
+    (thm 'CljM.distinctKw_dedupKw '[e :- CljM.V]
+         '(= Bool (CljM.distinctKw (CljM.dedupKw e)) true)
+         '[(induction e) (all_goals (try (rfl)))
+           (rename_i k2 w t ih1 ih2 ih3)
+           (cases hkn (CljM.kwName k2))
+           (all_goals (simp_all [CljM.dedupKw CljM.distinctKw CljM.kwName CljM.findKw_dropK_self CljM.distinctKw_dropK Option.isSome]))])]
+   ['CljM.distinctKw_restOf
+    (thm 'CljM.distinctKw_restOf '[r :- CljM.V]
+         '(= Bool (CljM.distinctKw (CljM.restOf r)) true)
+         '[(cases r) (all_goals (simp [CljM.restOf CljM.distinctKw CljM.distinctKw_dedupKw]))])]
+   ['CljM.chainQ_dedupKw
+    (thm 'CljM.chainQ_dedupKw '[e :- CljM.V]
+         '(= Bool (CljM.chainQ (CljM.dedupKw e)) true)
+         '[(induction e) (all_goals (try (rfl)))
+           (rename_i k2 w t ih1 ih2 ih3)
+           (cases hkn (CljM.kwName k2))
+           (all_goals (simp_all [CljM.dedupKw CljM.chainQ CljM.chainQ_dropK]))])]
+   ['CljM.chainQ_restOf
+    (thm 'CljM.chainQ_restOf '[r :- CljM.V]
+         '(= Bool (CljM.chainQ (CljM.restOf r)) true)
+         '[(cases r) (all_goals (simp [CljM.restOf CljM.chainQ CljM.chainQ_dedupKw]))])]
+   ['CljM.distinctKw_assocKw
+    (thm 'CljM.distinctKw_assocKw
+         '[s :- String, v :- CljM.V, c :- CljM.V, h :- (= Bool (CljM.distinctKw c) true)]
+         '(= Bool (CljM.distinctKw (CljM.assocKw s v c)) true)
+         '[(revert h) (induction c) (all_goals (try (intro _) (rfl)))
+           (intro h) (rename_i k2 w t ih1 ih2 ih3)
+           (cases hkn (CljM.kwName k2))
+           (have hkw := (CljM.kwIs_none s k2 hkn))
+           (simp_all [CljM.assocKw CljM.distinctKw])
+           (rename_i x)
+           (have hkw := (CljM.kwIs_some s x k2 hkn))
+           (by_cases hx :- (= String s x))
+           (all_goals (try (rw [(decide_eq_true hx)] at hkw)))
+           (all_goals (try (rw [(decide_eq_false hx)] at hkw)))
+           (all_goals (simp_all [CljM.assocKw CljM.distinctKw]))
+           (have hxs (Not (= String x s))) (intro h1) (exact (hx (Eq.symm h1)))
+           (have hne (= Bool (CljM.kwIs x (CljM.V.vkw s)) false))
+           (simp [CljM.kwIs]) (exact hxs)
+           (rw [(CljM.findKw_assocKw_other x s v t hne)])
+           (simp_all)])]
+   ['CljM.distinctKw_dissocKw
+    (thm 'CljM.distinctKw_dissocKw
+         '[s :- String, c :- CljM.V, h :- (= Bool (CljM.distinctKw c) true)]
+         '(= Bool (CljM.distinctKw (CljM.dissocKw s c)) true)
+         '[(revert h) (induction c) (all_goals (try (intro _) (rfl)))
+           (intro h) (rename_i k2 w t ih1 ih2 ih3)
+           (cases hkn (CljM.kwName k2))
+           (have hkw := (CljM.kwIs_none s k2 hkn))
+           (simp_all [CljM.dissocKw CljM.distinctKw])
+           (rename_i x)
+           (have hkw := (CljM.kwIs_some s x k2 hkn))
+           (by_cases hx :- (= String s x))
+           (all_goals (try (rw [(decide_eq_true hx)] at hkw)))
+           (all_goals (try (rw [(decide_eq_false hx)] at hkw)))
+           (all_goals (simp_all [CljM.dissocKw CljM.distinctKw]))
+           (have hxs (Not (= String x s))) (intro h1) (exact (hx (Eq.symm h1)))
+           (have hne (= Bool (CljM.kwIs x (CljM.V.vkw s)) false))
+           (simp [CljM.kwIs]) (exact hxs)
+           (rw [(CljM.findKw_dissocKw_other x s t hne)])
+           (simp_all)])]
+   ['CljM.disjointKw_tl
+    (thm 'CljM.disjointKw_tl
+         '[k :- CljM.V, w :- CljM.V, t :- CljM.V, b :- CljM.V,
+           h :- (= Bool (CljM.disjointKw (CljM.V.ventry k w t) b) true)]
+         '(= Bool (CljM.disjointKw t b) true)
+         '[(revert h) (induction b) (all_goals (try (intro _) (rfl)))
+           (intro h) (rename_i k2 w2 r ih1 ih2 ih3)
+           (cases hkn (CljM.kwName k2))
+           (simp_all [CljM.disjointKw])
+           (rename_i x) (simp_all [CljM.disjointKw])
+           (cases hkw (CljM.kwIs x k)) (all_goals (simp_all [CljM.findKw Option.isSome]))])]
+   ['CljM.findKw_none_of_disjointKw
+    (thm 'CljM.findKw_none_of_disjointKw
+         '[s :- String, w :- CljM.V, t :- CljM.V, b :- CljM.V,
+           h :- (= Bool (CljM.disjointKw (CljM.V.ventry (CljM.V.vkw s) w t) b) true)]
+         '(= (Option CljM.V) (CljM.findKw s b) (AT-Option.none CljM.V))
+         '[(revert h) (induction b) (all_goals (try (intro _) (rfl)))
+           (intro h) (rename_i k2 w2 r ih1 ih2 ih3)
+           (cases hkn (CljM.kwName k2))
+           (have hkw := (CljM.kwIs_none s k2 hkn))
+           (simp_all [CljM.disjointKw CljM.findKw])
+           (rename_i x)
+           (have hkw := (CljM.kwIs_some s x k2 hkn))
+           (by_cases hx :- (= String s x))
+           (all_goals (try (rw [(decide_eq_true hx)] at hkw)))
+           (all_goals (try (rw [(decide_eq_false hx)] at hkw)))
+           (all_goals (simp_all [CljM.disjointKw CljM.findKw CljM.kwIs Option.isSome]))])]
+   ['CljM.distinctKw_appendE
+    (thm 'CljM.distinctKw_appendE
+         '[a :- CljM.V, b :- CljM.V,
+           ha :- (= Bool (CljM.distinctKw a) true),
+           hb :- (= Bool (CljM.distinctKw b) true),
+           hd :- (= Bool (CljM.disjointKw a b) true)]
+         '(= Bool (CljM.distinctKw (CljM.appendE a b)) true)
+         '[(revert hd) (revert ha) (induction a) (all_goals (try (intro _ _) (exact hb)))
+           (intro ha hd) (rename_i k2 w t ih1 ih2 ih3)
+           (have hdt := (CljM.disjointKw_tl k2 w t b hd))
+           (cases hkn (CljM.kwName k2))
+           (simp_all [CljM.appendE CljM.distinctKw])
+           (rename_i x)
+           (have hkeq := (CljM.kwName_eq_some x k2 hkn))
+           (rw [hkeq] at hd)
+           (have hbnone := (CljM.findKw_none_of_disjointKw x w t b hd))
+           (simp_all [CljM.appendE CljM.distinctKw CljM.isSome_findKw_appendE])])]
+   ['CljM.findKw_dissocKw_self
+    (thm 'CljM.findKw_dissocKw_self
+         '[s :- String, c :- CljM.V, h :- (= Bool (CljM.distinctKw c) true)]
+         '(= (Option CljM.V) (CljM.findKw s (CljM.dissocKw s c)) (AT-Option.none CljM.V))
+         '[(revert h) (induction c) (all_goals (try (intro _) (rfl)))
+           (intro h) (rename_i k2 w t ih1 ih2 ih3)
+           (cases hkn (CljM.kwName k2))
+           (have hkw := (CljM.kwIs_none s k2 hkn))
+           (simp_all [CljM.dissocKw CljM.findKw CljM.distinctKw])
+           (rename_i x)
+           (have hkw := (CljM.kwIs_some s x k2 hkn))
+           (by_cases hx :- (= String s x))
+           (all_goals (try (rw [(decide_eq_true hx)] at hkw)))
+           (all_goals (try (rw [(decide_eq_false hx)] at hkw)))
+           (all_goals (simp_all [CljM.dissocKw CljM.findKw CljM.distinctKw CljM.isSome_false_eq_none]))])]
    ;; same over the other entries: two values built from one rest are the same term there,
    ;; and a plain term is the same as itself (CljM.sameId_self); the rest plain is the
    ;; premise a law takes when its proof needs it (writ.lean.clj-model.laws, `plain-rest`)
@@ -338,6 +573,18 @@
          '(= Bool (CljM.plain (CljM.dissocKw s c)) true)
          '[(revert h) (induction c) (all_goals (try (intro _) (rfl))) (all_goals (simp_all [CljM.plain CljM.dissocKw])) (rename_i k2 w t ih1 ih2 ih3)
            (cases hq (CljM.kwIs s k2)) (all_goals (simp_all [CljM.plain CljM.dissocKw]))])]
+   ['CljM.plain_findKw
+    (thm 'CljM.plain_findKw
+         '[s :- String, c :- CljM.V, v :- CljM.V,
+           hp :- (= Bool (CljM.plain c) true),
+           hf :- (= (Option CljM.V) (CljM.findKw s c) (Option.some v))]
+         '(= Bool (CljM.plain v) true)
+         '[(revert hf) (revert hp) (induction c)
+           (all_goals (intro hp hf))
+           (all_goals (simp_all [CljM.findKw]))
+           (rename_i k2 w t ih1 ih2 ih3)
+           (simp [CljM.plain] at hp)
+           (cases hq (CljM.kwIs s k2)) (all_goals (simp_all))])]
    ;; a keyword put in and taken out again, or put in twice: a frame's two sides
    ['CljM.dissocKw_assocKw
     (thm 'CljM.dissocKw_assocKw '[s :- String, v :- CljM.V, c :- CljM.V]

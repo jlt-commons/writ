@@ -160,6 +160,11 @@
               (or (whnfd c) (not (e/has-fvar-flag c))) (recur more whnfd)
               :else (let [w (whnf st c)] (recur (cons w more) (conj whnfd c w))))))))
 
+(defn- plain-rest-or-opaque?
+  "Does `x` touch an open record's other entries or an opaque value read from them?"
+  [st x]
+  (or (on-rest? st x) (boolean (some (:opaque st) (fvar-ids x)))))
+
 (defn- rest-folded?
   "Is x an application the search keeps folded at an open record's other entries: a `restOf`
   of them, a `dropK` of a chain whose whnf is no constructor, an `appendE`, `keysC`, `valsC` or `entriesC` of
@@ -182,7 +187,7 @@
         "CljM.appendE" (and (= 2 (count args)) (rest-chain? (whnf st (first args))))
         ("CljM.keysC" "CljM.valsC" "CljM.entriesC") (and (= 1 (count args)) (rest-chain? (whnf st (first args))))
         ;; whether values that hold them are plain (CljM.sameId_self)
-        "CljM.plain" (and (= 1 (count args)) (on-rest? st x))
+        "CljM.plain" (and (= 1 (count args)) (plain-rest-or-opaque? st x))
         (when-let [[arity i] (chain-ops n)]
           (and (= arity (count args)) (reaches-rest? st (first args) (nth args i))))))))
 
@@ -517,7 +522,9 @@
                (let [[_ pf] (try (a/prove-law (mapv (comp str second) ints) goal '[(intros) (omega)])
                                  (catch clojure.lang.ExceptionInfo t
                                    (when (config/budget-error? t) (throw t))
-                                   (if (some #(or (reads-rest? st (second %)) (some (:opaque st) (fvar-ids (second %)))) facts)
+                                   (if (or (:from-opaque st)
+                                           (seq (:lookups st))
+                                           (some #(or (reads-rest? st (second %)) (some (:opaque st) (fvar-ids (second %)))) facts))
                                      (fail-rest! "a branch reduces to false on a decision about them")
                                      (fail! "a branch reduces to false, and omega does not refute its decisions"))))]
                  (swap! omega-cache assoc goal pf)
@@ -598,6 +605,7 @@
     (case (head-name c)
       "CljM.V.vnil" (refl-bool btrue)
       "CljM.V.ventry" (let [[k w r] args] (some->> (chain-proof st r) (lemma "CljM.chainQ_ventry" k w r)))
+      "CljM.restOf" (apply lemma "CljM.chainQ_restOf" args)
       "CljM.dropK" (apply lemma "CljM.chainQ_dropK" args)
       "CljM.appendE" (let [[a b] args
                            pa (chain-proof st a)
@@ -625,6 +633,108 @@
   [st s s2]
   (= bfalse (whnf-full st (e/app* (const "CljM.kwIs") s (e/app (const "CljM.V.vkw") s2)))))
 
+(defn- eq-trans
+  "Transitivity of equality (`Eq.trans eq1 eq2`) in `Type 0`."
+  [st eq1 eq2]
+  (let [[_ [t lhs mid]] (e/get-app-fn-args (ktc/whnf (:tc st) (ktc/infer-type (:tc st) eq1)))
+        [_ [_ _ rhs]] (e/get-app-fn-args (ktc/whnf (:tc st) (ktc/infer-type (:tc st) eq2)))]
+    (e/app* (const "Eq.trans" [one]) t lhs mid rhs eq1 eq2)))
+
+(def ^:private opt-v-ty (e/app (const "Option" [lvl/zero]) (const "CljM.V")))
+(def ^:private none-v (e/app (const "Option.none" [lvl/zero]) (const "CljM.V")))
+(def ^:private opt-bool-ty (e/app (const "Option" [lvl/zero]) bool-ty))
+(def ^:private some-false (e/app* (const "Option.some" [lvl/zero]) bool-ty bfalse))
+
+(defn- keq-kw-false?
+  "Is `keq j (vkw s)` definitionally `some false` (closed key j distinct from keyword s)?"
+  [st j s]
+  (and (not (e/has-fvar-flag j))
+       (= some-false (whnf-full st (e/app* (const "CljM.keq") j (e/app (const "CljM.V.vkw") s))))))
+
+(defn- non-kw-ctor?
+  "Is k (a whnf) a `CljM.V` constructor other than `CljM.V.vkw`?"
+  [st k]
+  (let [w (whnf st k)
+        n (head-name w)]
+    (boolean (and n (str/starts-with? n "CljM.V.v") (not= "CljM.V.vkw" n)))))
+
+(declare distinct-proof)
+
+(defn- findKw-none-proof
+  "A proof of `findKw s c = none` (keyword s is absent from chain c), or nil."
+  [st s c]
+  (let [c (whnf st c)
+        [_ args] (e/get-app-fn-args c)
+        false-refl (refl-bool bfalse)]
+    (case (head-name c)
+      "CljM.V.vnil" (e/app* (const "Eq.refl" [one]) opt-v-ty none-v)
+      "CljM.V.ventry" (let [[k w r] args
+                            kw-false? (= bfalse (whnf-full st (e/app* (const "CljM.kwIs") s k)))]
+                        (when kw-false?
+                          (when-let [pr (findKw-none-proof st s r)]
+                            (eq-trans st (lemma "CljM.findKw_ventry" s k w r) pr))))
+      "CljM.dropK" (let [[j y] args]
+                     (if (= s (kw-of st j))
+                       (lemma "CljM.findKw_dropK_self" s y)
+                       (some->> (findKw-none-proof st s y) (lemma "CljM.findKw_dropK_absent" s j y))))
+      "CljM.dissocKw" (let [[s2 y] args]
+                        (cond (= s s2) (some->> (distinct-proof st y) (lemma "CljM.findKw_dissocKw_self" s y))
+                              (kw-differs? st s s2)
+                              (when-let [py (findKw-none-proof st s y)]
+                                (eq-trans st (lemma "CljM.findKw_dissocKw_other" s s2 y false-refl) py))
+                              :else nil))
+      "CljM.assocKw" (let [[s2 v y] args]
+                       (when (kw-differs? st s s2)
+                         (when-let [py (findKw-none-proof st s y)]
+                           (eq-trans st (lemma "CljM.findKw_assocKw_other" s s2 v y false-refl) py))))
+      "CljM.appendE" (let [[a b] args
+                           pa (findKw-none-proof st s a)
+                           pb (when pa (findKw-none-proof st s b))]
+                       (when pb
+                         (eq-trans st (lemma "CljM.findKw_appendE_absent" s a b pa) pb)))
+      nil)))
+
+(defn- disjoint-proof
+  "A proof of `disjointKw a b = true` (every keyword key of b is absent from a), or nil."
+  [st a b]
+  (let [b (whnf st b)
+        [_ args] (e/get-app-fn-args b)]
+    (case (head-name b)
+      "CljM.V.vnil" (refl-bool btrue)
+      "CljM.V.ventry" (let [[k w r] args
+                            s (kw-of st k)]
+                        (cond s (when-let [pa (findKw-none-proof st s a)]
+                                  (when-let [pr (disjoint-proof st a r)]
+                                    (lemma "CljM.disjointKw_ventry_kw" s a w r pa pr)))
+                              (non-kw-ctor? st k) (disjoint-proof st a r)
+                              :else nil))
+      nil)))
+
+(defn- distinct-proof
+  "A proof of `distinctKw c = true` (no keyword key repeats in chain c), or nil."
+  [st c]
+  (let [c (whnf st c)
+        [_ args] (e/get-app-fn-args c)]
+    (case (head-name c)
+      "CljM.V.vnil" (refl-bool btrue)
+      "CljM.restOf" (apply lemma "CljM.distinctKw_restOf" args)
+      "CljM.dropK" (let [[k y] args] (some->> (distinct-proof st y) (lemma "CljM.distinctKw_dropK" k y)))
+      "CljM.assocKw" (let [[s2 v y] args] (some->> (distinct-proof st y) (lemma "CljM.distinctKw_assocKw" s2 v y)))
+      "CljM.dissocKw" (let [[s2 y] args] (some->> (distinct-proof st y) (lemma "CljM.distinctKw_dissocKw" s2 y)))
+      "CljM.V.ventry" (let [[k w r] args
+                            s (kw-of st k)]
+                        (cond s (when-let [pf (findKw-none-proof st s r)]
+                                  (when-let [pr (distinct-proof st r)]
+                                    (lemma "CljM.distinctKw_ventry_kw" s w r pf pr)))
+                              (non-kw-ctor? st k) (distinct-proof st r)
+                              :else nil))
+      "CljM.appendE" (let [[a b] args
+                           pa (distinct-proof st a)
+                           pb (when pa (distinct-proof st b))
+                           pd (when pb (disjoint-proof st a b))]
+                       (when pd (lemma "CljM.distinctKw_appendE" a b pa pb pd)))
+      nil)))
+
 (defn- findKw-equation
   "A proof of `findKw s x = rhs` stepping the lookup of keyword s past the head of chain x:
   an entry (by rfl), an assoc or dissoc of a keyword, or the drop of one, the same as s or
@@ -637,14 +747,22 @@
       "CljM.V.ventry" (apply lemma "CljM.findKw_ventry" s args)
       "CljM.assocKw" (let [[s2 v c] args]
                        (cond (= s s2) (lemma "CljM.findKw_assocKw_self" s v c)
-                             (kw-differs? st s s2) (lemma "CljM.findKw_assocKw_other" s s2 v c false-refl)))
+                             (kw-differs? st s s2) (lemma "CljM.findKw_assocKw_other" s s2 v c false-refl)
+                             :else nil))
       "CljM.dissocKw" (let [[s2 c] args]
-                        (when (kw-differs? st s s2) (lemma "CljM.findKw_dissocKw_other" s s2 c false-refl)))
+                        (cond (= s s2) (some->> (distinct-proof st c) (lemma "CljM.findKw_dissocKw_self" s c))
+                              (kw-differs? st s s2) (lemma "CljM.findKw_dissocKw_other" s s2 c false-refl)
+                              :else nil))
       "CljM.dropK" (let [[j c] args
                          s2 (kw-of st j)]
-                     (cond (nil? s2) nil
-                           (= s s2) (lemma "CljM.findKw_dropK_self" s c)
-                           (kw-differs? st s s2) (lemma "CljM.findKw_dropK_other" s s2 c false-refl)))
+                     (cond (= s s2) (lemma "CljM.findKw_dropK_self" s c)
+                           (and s2 (kw-differs? st s s2)) (lemma "CljM.findKw_dropK_other" s s2 c false-refl)
+                           (and (nil? s2) (keq-kw-false? st j s))
+                           (lemma "CljM.findKw_dropK_ne" s j c (e/app* (const "Eq.refl" [one]) opt-bool-ty some-false))
+                           :else nil))
+      "CljM.appendE" (let [[a b] args]
+                       (when-let [pa (findKw-none-proof st s a)]
+                         (lemma "CljM.findKw_appendE_absent" s a b pa)))
       nil)))
 
 (defn- rest-equation
@@ -703,10 +821,38 @@
    "CljM.V.vmap" "CljM.plain_vmap" "CljM.V.vvec" "CljM.plain_vvec" "CljM.V.vlist" "CljM.plain_vlist"
    "CljM.V.vset" "CljM.plain_vset" "CljM.V.vrec" "CljM.plain_vrec"})
 
+(defn- findKw-lift
+  "A proof of `findKw s c-plain = some v` from `h-lookup : findKw s c-found = some v`, where
+  `c-plain` wraps `c-found` in `dropK` layers for keys distinct from `s`; or nil."
+  [st s c-plain [c-found h-lookup]]
+  (if (ktc/def-eq? (:tc st) c-plain c-found)
+    h-lookup
+    (let [c-w (whnf st c-plain)]
+      (when (= "CljM.dropK" (head-name c-w))
+        (let [[_ inner] (e/get-app-args c-w)]
+          (when-let [eq-inner (findKw-lift st s inner [c-found h-lookup])]
+            (when-let [eq-drop (findKw-equation st [s c-w])]
+              (eq-trans st eq-drop eq-inner))))))))
+
+(declare plain-proof)
+
+(defn- opaque-plain-proof
+  "A proof of `plain v = true` when local `v` was bound by splitting `findKw s c = some v`
+  and `c` (or a `dropK` wrapper of it) is plain (`CljM.plain_findKw`); or nil."
+  [st v [s c-found h-lookup]]
+  (or (when-let [hp (plain-proof st c-found)]
+        (lemma "CljM.plain_findKw" s c-found v hp h-lookup))
+      (some (fn [[hf d bval]]
+              (when (and (= bval btrue) (= "CljM.plain" (head-name d)))
+                (let [c-plain (first (e/get-app-args d))]
+                  (when-let [eq (findKw-lift st s c-plain [c-found h-lookup])]
+                    (lemma "CljM.plain_findKw" s c-plain v (e/fvar hf) eq)))))
+            (:facts st))))
+
 (defn- plain-proof
   "A proof of `plain c = true`, c an open record's other entries (a whnf), from the branch's
   fact that they are plain (the law's premise, writ.lean.clj-model.laws `*plain-rest*`), through
-  the ops on them that keep them so (CljM.plain_dropK, _appendE, _assocKw, _dissocKw); or nil."
+  the ops on them that keep them so (CljM.plain_dropK, _appendE, _assocKw, _dissocKw, _findKw); or nil."
   [st c]
   (let [c (whnf st c)
         [_ args] (e/get-app-fn-args c)
@@ -717,10 +863,14 @@
                                    (e/fvar h)))
                    (:facts st))]
     (or fact
+        (when-let [entry (and (e/fvar? c) (get (:opaque-from st) (e/fvar-id c)))]
+          (opaque-plain-proof st c entry))
         (case (head-name c)
           "CljM.dropK" (let [[k y] args] (some->> (sub y) (lemma "CljM.plain_dropK" k y)))
           "CljM.dissocKw" (let [[s2 y] args] (some->> (sub y) (lemma "CljM.plain_dissocKw" s2 y)))
-          "CljM.appendE" (let [[a b] args pa (sub a) pb (when pa (sub b))]
+          "CljM.appendE" (let [[a b] args
+                               pa (sub a)
+                               pb (when pa (sub b))]
                            (when pb (lemma "CljM.plain_appendE" a b pa pb)))
           "CljM.assocKw" (let [[s2 v y] args
                                pv (when-not (on-rest? st v)
@@ -906,6 +1056,23 @@
   "The constructors of `CljM.V` and their fields' types, in order."
   (mapv (fn [[c fs]] [(str "CljM.V." c) (mapv (fn [[_ t]] (const (str t))) fs)]) m/ctors))
 
+(defn- split-local-body
+  "Prove one branch of `split-local`, re-binding the reverted lookup equation when casing an
+  opaque value obtained from `findKw`."
+  [st {:keys [body id opaque-hyp prods]} v]
+  (if opaque-hyp
+    (let [[k hty] opaque-hyp
+          hid (new-id)
+          hty' (e/instantiate1 (e/abstract1 hty id) v)
+          h-expr (e/fvar hid)
+          _ (ktc/add-local! (:tc st) hid (nm "h") hty')
+          st (-> st
+                 (update :lctx red/lctx-add-local hid (nm "h") hty')
+                 (update :lookups assoc k h-expr)
+                 (assoc :from-opaque true))]
+      (abstract-lam (nm "h") hty' (prove-flat st (e/instantiate1 body v) prods) hid))
+    (prove-flat st (e/instantiate1 body v) prods)))
+
 (defn- split-local
   "`I.casesOn` on the local `x` of an Option, Prod or List type that blocks `r` (a record's
   value codec matches its Opt fields, a collection its elements), or of a value of Any
@@ -917,17 +1084,26 @@
   (let [id (e/fvar-id x)
         lv (e/const-levels h)
         any ({"CljM.AnyV" :any "CljM.V" :part} i)
-        motive (e/lam (nm "z") ty (e/abstract1 (eq-bool r btrue) id) :default)
+        opaque-entry (when (= "CljM.V" i) (get (:opaque-from st) id))
+        opaque-hyp (when opaque-entry
+                     [(nth opaque-entry 3) (ktc/infer-type (:tc st) (nth opaque-entry 2))])
+        goal-ty (if opaque-hyp
+                  (e/arrow (second opaque-hyp) (eq-bool r btrue))
+                  (eq-bool r btrue))
+        motive (e/lam (nm "z") ty (e/abstract1 goal-ty id) :default)
         body (e/abstract1 r id)
         branch (fn [ctor fields & [tail]]
                  (let [fs (mapv (fn [t] [(new-id) t]) fields)
                        st (reduce (fn [s [fid t]] (add-local s fid (nm "y") t any)) st fs)
                        st (cond-> st tail (update :tails conj (first (peek fs))))
                        v (apply e/app* (const ctor lv) (concat targs (map (comp e/fvar first) fs)))
-                       more (concat (keep (fn [[fid t]] (when (= "Prod" (head-name t)) (e/fvar fid))) fs) prods)]
-                   (reduce (fn [acc [fid t]] (abstract-lam (nm "y") t acc fid))
-                           (prove-flat st (e/instantiate1 body v) more) (rseq fs))))
-        cases (fn [& minors] (apply e/app* (const (str i ".casesOn") (cons lvl/zero lv)) (concat targs [motive x] minors)))]
+                       more (concat (keep (fn [[fid t]] (when (= "Prod" (head-name t)) (e/fvar fid))) fs) prods)
+                       pf (split-local-body st {:body body :id id :opaque-hyp opaque-hyp :prods more} v)]
+                   (reduce (fn [acc [fid t]] (abstract-lam (nm "y") t acc fid)) pf (rseq fs))))
+        cases (fn [& minors]
+                (let [pf (apply e/app* (const (str i ".casesOn") (cons lvl/zero lv))
+                                (concat targs [motive x] minors))]
+                  (if opaque-entry (e/app pf (nth opaque-entry 2)) pf)))]
     (case i
       "Option" (cases (branch "Option.none" []) (branch "Option.some" [(first targs)]))
       "Prod" (cases (branch "Prod.mk" targs))
@@ -946,7 +1122,8 @@
   (`findKw`) that blocks `r`: they may hold it or not, so each case is proved, keeping its
   equation (`h : t = none`, `h : t = some y`), with which a later lookup of the key is
   rewritten (`:lookups`), as Lean's `cases h : t` does; the value in the second a fresh
-  local (`:opaque`), no part of the record's chain."
+  local (`:opaque` and top-level caseable via `:anys`, its fields `:part`), no part of the
+  record's chain."
   [st r t]
   (let [ty (ktc/whnf (:tc st) (ktc/infer-type (:tc st) t))
         [h [targ]] (e/get-app-fn-args ty)
@@ -954,25 +1131,52 @@
         z (new-id)
         eq-to (fn [v] (e/app* (const "Eq" [one]) ty t v))
         motive (e/lam (nm "z") ty (e/abstract1 (e/arrow (eq-to (e/fvar z)) (eq-bool (replace-term r t (e/fvar z)) btrue)) z) :default)
-        k (lookup-key st (e/get-app-args t))
-        branch (fn [st v]
+        targs (e/get-app-args t)
+        k (lookup-key st targs)
+        branch (fn [st v & [y-id]]
                  (let [hid (new-id)
                        hty (eq-to v)
+                       h-expr (e/fvar hid)
                        _ (ktc/add-local! (:tc st) hid (nm "h") hty)
-                       st (-> st
-                              (update :lctx red/lctx-add-local hid (nm "h") hty)
-                              (update :lookups assoc k (e/fvar hid)))]
+                       st (cond-> (-> st
+                                      (update :lctx red/lctx-add-local hid (nm "h") hty)
+                                      (update :lookups assoc k h-expr))
+                            y-id (update :opaque-from assoc y-id [(first targs) (second targs) h-expr k]))]
                    (abstract-lam (nm "h") hty (prove st (replace-term r t v)) hid)))
         y (new-id)
         _ (ktc/add-local! (:tc st) y (nm "y") targ)
         st-y (-> st
                  (update :lctx red/lctx-add-local y (nm "y") targ)
                  (update :params conj [y (nm "y") targ])
-                 (update :opaque conj y))
+                 (update :opaque conj y)
+                 (update :anys conj y))
         none-pf (branch st (e/app (const "Option.none" lv) targ))
-        some-pf (abstract-lam (nm "y") targ (branch st-y (e/app* (const "Option.some" lv) targ (e/fvar y))) y)]
+        some-pf (abstract-lam (nm "y") targ (branch st-y (e/app* (const "Option.some" lv) targ (e/fvar y)) y) y)]
     (e/app (e/app* (const "Option.casesOn" (cons lvl/zero lv)) targ motive t none-pf some-pf)
            (e/app* (const "Eq.refl" [one]) ty t))))
+
+(defn- prove-stuck
+  "Handle a stuck whnf `r` (exposed to `[r blk bs]`) for `lhs` in branch `st`. Returns
+  `[:reduced x]` when a decision reduced in place, else `[:proof pf]`."
+  [st lhs [r blk bs]]
+  (cond
+    (and (e/fvar? blk) (contains? (:bools st) (e/fvar-id blk))) [:proof (split-bool st r blk)]
+    (same-folded? blk) [:proof (same-step st r blk)]
+    ;; an open record's other entries: a lemma, or no proof
+    (or (rest-folded? st blk) (rest-chain? blk)) [:proof (rest-step st r blk)]
+    (and (on-rest? st blk) (not (decide-app? blk))) (fail-rest! "on a match")
+    (decide-app? blk) (at-decision st r blk)
+    ;; a match on a local of an Option, Prod or List: its cases
+    ;; (lhs, not its whnf: an op its reduction unfolded is folded again where the
+    ;; case makes an open record's other entries a local)
+    (caseable st blk) [:proof (split-local st lhs (caseable st blk) blk)]
+    ;; stuck on something else (a match on a parameter of another type): the
+    ;; innermost Bool on the way to it
+    (and bs (bool-in st bs)) [:proof (split-bool st r (bool-in st bs))]
+    (and bs (seq (fvar-ids bs))) [:proof (split-at st r bs)]
+    ;; a value read from the other entries, which nothing here knows
+    (or (:from-opaque st) (some (:opaque st) (fvar-ids blk))) (fail-rest! "on a value one of them holds")
+    :else (fail! "stuck on no Bool")))
 
 (defn- prove
   "A proof of `lhs = true` in the branch `st`."
@@ -984,26 +1188,8 @@
       (= r btrue) (refl-bool btrue)
       (= r bfalse) (e/app* (const "False.elim" [lvl/zero]) (eq-bool lhs btrue) (refute st))
       :else
-      (let [[r blk bs] (expose st r)]
-        (cond
-          (and (e/fvar? blk) (contains? (:bools st) (e/fvar-id blk))) (split-bool st r blk)
-          (same-folded? blk) (same-step st r blk)
-          ;; an open record's other entries: a lemma, or no proof
-          (or (rest-folded? st blk) (rest-chain? blk)) (rest-step st r blk)
-          (and (on-rest? st blk) (not (decide-app? blk))) (fail-rest! "on a match")
-          (decide-app? blk) (let [[k x] (at-decision st r blk)]
-                              (if (= :reduced k) (recur (whnf st x)) x))
-          ;; a match on a local of an Option, Prod or List: its cases
-          ;; (lhs, not its whnf: an op its reduction unfolded is folded again where the
-          ;; case makes an open record's other entries a local)
-          (caseable st blk) (split-local st lhs (caseable st blk) blk)
-          ;; stuck on something else (a match on a parameter of another type): the
-          ;; innermost Bool on the way to it
-          (and bs (bool-in st bs)) (split-bool st r (bool-in st bs))
-          (and bs (seq (fvar-ids bs))) (split-at st r bs)
-          ;; a value read from the other entries, which nothing here knows
-          (some (:opaque st) (fvar-ids blk)) (fail-rest! "on a value one of them holds")
-          :else (fail! "stuck on no Bool"))))))
+      (let [[k x] (prove-stuck st lhs (expose st r))]
+        (if (= :reduced k) (recur (whnf st x)) x)))))
 
 (defn proof
   "A proof term of `goal` (`∀ p…, lhs = true`, closed) by reduction and splits (see the
@@ -1034,6 +1220,7 @@
                     :full-cache (java.util.HashMap.)
                     :omega-cache (atom {})
                     :opaque #{}
+                    :opaque-from {}
                     :anys #{}
                     :lookups {}
                     ;; no open record, nothing for `rest-folded?` to look at

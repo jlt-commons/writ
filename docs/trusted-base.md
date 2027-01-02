@@ -2555,6 +2555,30 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
 translator's destructuring and its reading of host members moved out of
 `translate.clj` unchanged, to `destructure.clj` and `hosts.clj`, pinned.
 
+Open-record keyword deduplication and rest-value lookup proofs (#250):
+- **`CljM.kwName`, `CljM.dedupKw`, and `CljM.restOf` (`clj_model.clj`, pinned):**
+  `CljM.restOf` now passes a map parameter's entry chain through `CljM.dedupKw`,
+  which drops duplicate keyword entries via `CljM.dropK (CljM.V.vkw s)` while
+  leaving every non-keyword key (including `##NaN`, doubles, strings, integers,
+  collections, and records) untouched (`CljM.keq_kw` is total and false on every
+  non-keyword key). Every real Clojure map has distinct keys, so `CljM.dedupKw`
+  is the identity on the encoding of every real map, and `CljM.openRec` and
+  `boundary/record-codec` still cover every open record conforming to the record
+  type without needing an extra law assumption.
+- **Untrusted proof producers (`open.clj`, `split.clj`):** `open.clj` proves
+  `CljM.distinctKw` preservation (`distinctKw_restOf`, `distinctKw_dropK`,
+  `distinctKw_ventry_kw`, `distinctKw_appendE`, `distinctKw_assocKw`,
+  `distinctKw_dissocKw`), `CljM.findKw_dissocKw_self` (so `find`/`get`/keyword
+  lookup/`contains?` of `:c` after `(dissoc m :c)` checks on open records,
+  including 9+ field value-codec open records), and `CljM.plain_findKw` (so
+  guarded `(writ.spec/same (get m :c) (val (find m :c)))` checks under
+  `*plain-rest*`, while unguarded and `=` forms that fail on absent `:c` or
+  `{:a 1 :c ##NaN}` remain refused). `split.clj` also allows top-level casing of
+  a value bound by `findKw` while reverting its lookup equation so typed guards
+  such as `(integer? (get m :c))` discharge `(= (get m :c) (val (find m :c)))`
+  soundly. `clj_model.clj` is repinned for `CljM.kwName`, `CljM.dedupKw`, and
+  `CljM.restOf`.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and
