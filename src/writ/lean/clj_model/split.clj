@@ -27,8 +27,10 @@
     dissoc of a key the record names rewritten by the lemmas that it is absent there; of a
     keyword it does not name, by the keyword's total op (`findKw`, `assocKw`, `dissocKw`),
     which a later lookup steps through; a lookup the other entries decide cased,
-    `Option.casesOn` keeping its equation, the found value a local no lemma speaks of;
-    anything else refused at once (`:open-record`).
+    `Option.casesOn` keeping its equation, the found value proved plain when the other
+    entries are (`CljM.plain_findKw`) and open to one top-level `CljM.V` constructor case
+    with its lookup equation preserved (its fields not cased again); anything else refused
+    at once (`:open-record`).
   A Bool cased above and met again in a branch is rewritten by its `h` (`h ▸`), not cased
   again.  A branch that reduces to `false` is closed by `False.elim` of omega's proof that
   the branch's decisions that are Int comparisons (`of_decide_eq_true h : p`,
@@ -671,8 +673,8 @@
       "CljM.V.ventry" (let [[k w r] args
                             kw-false? (= bfalse (whnf-full st (e/app* (const "CljM.kwIs") s k)))]
                         (when kw-false?
-                          (when-let [pr (findKw-none-proof st s r)]
-                            (eq-trans st (lemma "CljM.findKw_ventry" s k w r) pr))))
+                          (when-let [tail-proof (findKw-none-proof st s r)]
+                            (eq-trans st (lemma "CljM.findKw_ventry" s k w r) tail-proof))))
       "CljM.dropK" (let [[j y] args]
                      (if (= s (kw-of st j))
                        (lemma "CljM.findKw_dropK_self" s y)
@@ -704,8 +706,8 @@
       "CljM.V.ventry" (let [[k w r] args
                             s (kw-of st k)]
                         (cond s (when-let [pa (findKw-none-proof st s a)]
-                                  (when-let [pr (disjoint-proof st a r)]
-                                    (lemma "CljM.disjointKw_ventry_kw" s a w r pa pr)))
+                                  (when-let [tail-proof (disjoint-proof st a r)]
+                                    (lemma "CljM.disjointKw_ventry_kw" s a w r pa tail-proof)))
                               (non-kw-ctor? st k) (disjoint-proof st a r)
                               :else nil))
       nil)))
@@ -724,8 +726,8 @@
       "CljM.V.ventry" (let [[k w r] args
                             s (kw-of st k)]
                         (cond s (when-let [pf (findKw-none-proof st s r)]
-                                  (when-let [pr (distinct-proof st r)]
-                                    (lemma "CljM.distinctKw_ventry_kw" s w r pf pr)))
+                                  (when-let [tail-proof (distinct-proof st r)]
+                                    (lemma "CljM.distinctKw_ventry_kw" s w r pf tail-proof)))
                               (non-kw-ctor? st k) (distinct-proof st r)
                               :else nil))
       "CljM.appendE" (let [[a b] args
