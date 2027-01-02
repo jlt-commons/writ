@@ -172,6 +172,18 @@
   [path {:keys [file]}]
   (io/file (or (.getParentFile (.getAbsoluteFile (io/file path))) (io/file ".")) file))
 
+(defn- bad-kernel-section?
+  "Whether evidence ev has an invalid top-level section shape that
+  writ.bundle.kernel/verify must refuse as :invalid-kernel-section before
+  inspecting :certificates."
+  [ev]
+  (or (not (map? ev))
+      (and (empty? (:laws ev))
+           (or (contains? ev :export) (contains? ev :certificates)))
+      (and (contains? ev :certificates)
+           (not (and (vector? (:certificates ev))
+                     (every? map? (:certificates ev)))))))
+
 (defn- kernel-checked
   "result with the laws and shell laws evidence ev (read from file f) says
   writ's kernel checked, checked again, and the ones among them writ only
@@ -185,8 +197,9 @@
         allowed-laws (set (keys (:statuses bundle)))
         allowed-shell (set (::shell-laws result))
         expected (set (::certificates result))
-        stray (first (remove #(contains? expected (select-keys % [:invariant :property :system :obligations]))
-                             (:certificates ev)))
+        stray (when-not (bad-kernel-section? ev)
+                (first (remove #(contains? expected (select-keys % [:invariant :property :system :obligations]))
+                               (:certificates ev))))
         k (when-not stray ((requiring-resolve 'writ.bundle.kernel/verify) ev allowed-laws allowed-shell))
         checked (set (:kernel-checked k))]
     (cond

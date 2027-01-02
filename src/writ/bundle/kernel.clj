@@ -419,6 +419,11 @@
       (let [sh (check-shell-section section shell-laws)]
         (if (:ok sh) (combine-sections main sh) sh)))))
 
+(defn- valid-certificates-shape? [section]
+  (or (not (contains? section :certificates))
+      (let [cs (:certificates section)]
+        (and (vector? cs) (every? map? cs)))))
+
 (defn verify
   "Check a bundle's :kernel section on top of Init. {:ok true :kernel-checked [law …]} or
   {:ok false :error k :detail d}. bundle-laws is the set of the bundle's law names, and
@@ -435,6 +440,7 @@
              (not (set? bundle-laws))
              (not (set? shell-laws))
              (not (valid-law-entries? laws))
+             (not (valid-certificates-shape? section))
              (and (empty? laws)
                   (or (not (contains? section :shell))
                       (contains? section :export)

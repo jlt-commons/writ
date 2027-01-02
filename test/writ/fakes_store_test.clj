@@ -241,6 +241,28 @@
                        (edit-ev ev #(assoc-in % [:shell :certificates] nil))))
             "explicit :certificates nil inside :shell evidence is refused")
         (is (= :invalid-kernel-section
+               (forged "top-certs-scalar.bundle"
+                       (edit-ev ev #(assoc % :certificates :bad))))
+            "scalar top-level :certificates on non-empty :laws is refused cleanly")
+        (is (= :invalid-kernel-section
+               (forged "top-certs-nonmap.bundle"
+                       (edit-ev ev #(assoc % :certificates [:bad]))))
+            "non-map top-level :certificates on non-empty :laws is refused cleanly")
+        (is (= :invalid-kernel-section
+               (forged "top-certs-nil.bundle"
+                       (edit-ev ev #(assoc % :certificates nil))))
+            "explicit top-level :certificates nil on non-empty :laws is refused cleanly")
+        (is (= :invalid-kernel-section
+               (:error (bk/verify (assoc evm :certificates :bad)
+                                  #{'an-order-holds-its-sku-and-qty 'order:total}
+                                  #{'saves-the-order-under-its-number})))
+            "writ.bundle.kernel refuses scalar :certificates on non-empty :laws")
+        (is (= :invalid-kernel-section
+               (:error (bk/verify (assoc evm :certificates [:bad])
+                                  #{'an-order-holds-its-sku-and-qty 'order:total}
+                                  #{'saves-the-order-under-its-number})))
+            "writ.bundle.kernel refuses non-map :certificates on non-empty :laws")
+        (is (= :invalid-kernel-section
                (:error (bk/verify (assoc-in evm [:shell :certificates] nil)
                                   #{'an-order-holds-its-sku-and-qty 'order:total}
                                   #{'saves-the-order-under-its-number})))
@@ -349,9 +371,17 @@
         (is (= [] (:kernel-shell-checked m)))
         (is (= :evidence-missing (get-in m [:kernel-unverified :reason])))
         (is (= ['saves-the-order-under-its-number] (get-in m [:kernel-unverified :shell-laws])))))
-    (testing "stray top-level export with empty :laws is refused"
-      (let [ev' (edit-ev ev #(assoc % :export (get-in % [:shell :export])))]
-        (is (= :invalid-kernel-section (:error (verify-copy "shell-only-stray-export.bundle" (rebind b ev') ev'))))))
+    (testing "stray top-level export or certificates with empty :laws are refused"
+      (doseq [[label edit]
+              [["stray-export" #(assoc % :export (get-in % [:shell :export]))]
+               ["stray-certs" #(assoc % :certificates [{}])]
+               ["scalar-certs" #(assoc % :certificates :bad)]
+               ["nil-export" #(assoc % :export nil)]
+               ["nil-certs" #(assoc % :certificates nil)]]]
+        (let [ev' (edit-ev ev edit)]
+          (is (= :invalid-kernel-section
+                 (:error (verify-copy (str "shell-only-" label ".bundle") (rebind b ev') ev')))
+              label))))
     (testing "tampered shell export on shell-only bundle is refused"
       (let [first-thm (first (keep (fn [l] (when (str/starts-with? l "{\"thm\"") (json/read-str l)))
                                    (str/split-lines (get-in evm [:shell :export]))))
