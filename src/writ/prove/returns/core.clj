@@ -56,8 +56,8 @@
   (and (ty/integer-type? ty)
        (or (= 'None ty)
            (and (t/int-lit? x) (<= Long/MIN_VALUE (second x) Long/MAX_VALUE))
-           (and (= :call (head x)) (contains? '#{count bit-shift-left bit-shift-right} (second x)))
-           (and (true-at? ctx [:call '<= [:lit Long/MIN_VALUE] x])
+           (and (= :call (head x)) (contains? '#{bit-shift-left bit-shift-right} (second x)))
+           (and (or (= 'Nat ty) (true-at? ctx [:call '<= [:lit Long/MIN_VALUE] x]))
                 (true-at? ctx [:call '<= x [:lit Long/MAX_VALUE]])))))
 
 (defn- long-ints? [{:keys [ctx args tys]}]
@@ -137,6 +137,21 @@
 (defn- comparable-type? [ty]
   (contains? '#{Int Nat String Keyword Symbol Bool Nil None} (ty/bare ty)))
 
+(defn- comparator-fn?
+  "Is cmp guaranteed to evaluate to a Clojure fn usable as a Comparator,
+  independently of whether the input collection has any elements?"
+  [cmp]
+  (case (head cmp)
+    (:cfn :dfn :fn) true
+    :call (case (second cmp)
+            complement (= 3 (count cmp))
+            comp (case (count (subvec cmp 2))
+                   0 true
+                   1 (comparator-fn? (nth cmp 2))
+                   true)
+            false)
+    false))
+
 (defn- sort-by-returns? [{:keys [ctx args tys fn-returns?]}]
   (case (count args)
     2 (let [[kf coll] args, [_ c-ty] tys, e (ty/elem c-ty)]
@@ -145,6 +160,7 @@
              (comparable-type? (infer/fn-type ctx kf [e]))))
     3 (let [[kf cmp coll] args, [_ _ c-ty] tys, e (ty/elem c-ty)]
         (and (readable-type? ctx c-ty)
+             (comparator-fn? cmp)
              (fn-returns? kf [e] coll)
              (let [k-ty (infer/fn-type ctx kf [e])]
                (and (fn-returns? cmp [k-ty k-ty] nil)
@@ -205,26 +221,12 @@
            (and (some? leaf-ty)
                 (fn-returns? f (into [leaf-ty] (subvec tys 3)) nil))))))
 
-(defn- map-val-type [ty]
-  (let [b (ty/bare ty)]
-    (cond (contains? '#{Nil None} b) 'None
-          (ty/map-of? b) (nth b 2)
-          :else 'Any)))
-
 (defn- merge-with-returns? [{:keys [ctx args tys fn-returns?]}]
   (let [[f] args, m-tys (rest tys)]
-    (cond (= 1 (count args)) true
-          (= 2 (count args)) true
+    (cond (zero? (count args)) false
+          (<= (count args) 2) true
           (not (every? ty/mapping? m-tys)) false
-          :else
-          (loop [acc (map-val-type (first m-tys)), [m-ty & more] (rest m-tys)]
-            (if-not m-ty
-              true
-              (let [v2 (map-val-type m-ty)]
-                (if (or (= 'None acc) (= 'None v2))
-                  (recur (ty/join acc v2) more)
-                  (and (fn-returns? f [acc v2] nil)
-                       (recur (ty/join (ty/join acc v2) (infer/fn-type ctx f [acc v2])) more)))))))))
+          :else (some? (infer/merge-with-val-type ctx f m-tys #(fn-returns? f [%1 %2] nil))))))
 
 (defn- pair-vectors? [x]
   (when-let [items (infer/seq-items x)]

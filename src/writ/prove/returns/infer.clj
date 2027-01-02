@@ -275,8 +275,23 @@
           (ty/map-of? b) (nth b 2)
           :else 'Any)))
 
+(defn merge-with-val-type
+  "The widened value type of merging maps of types m-tys left-to-right
+  with f under ctx.  When on-merge is given, calls (on-merge acc v2)
+  before each merge and returns nil early if it returns falsy."
+  ([ctx f m-tys] (merge-with-val-type ctx f m-tys nil))
+  ([ctx f m-tys on-merge]
+   (loop [acc (map-val-type (first m-tys)), [m-ty & more] (rest m-tys)]
+     (if-not m-ty
+       acc
+       (let [v2 (map-val-type m-ty)]
+         (cond (or (= 'None acc) (= 'None v2)) (recur (ty/join acc v2) more)
+               (and on-merge (not (on-merge acc v2))) nil
+               :else (recur (ty/join (ty/join acc v2) (fn-type ctx f [acc v2])) more)))))))
+
 (defn- merge-with-type [ctx [f & _ :as args] [_ & m-tys]]
-  (cond (= 1 (count args)) 'Nil
+  (cond (zero? (count args)) 'Any
+        (= 1 (count args)) 'Nil
         (= 2 (count args)) (if (ty/mapping? (first m-tys)) (first m-tys) 'Any)
         (not (every? ty/mapping? m-tys)) 'Any
         :else
@@ -284,13 +299,7 @@
           (if (empty? maps)
             'Nil
             (let [k-ty (ty/join-all (map second maps))
-                  v-ty (reduce (fn [acc m-ty]
-                                 (let [v2 (map-val-type m-ty)]
-                                   (if (or (= 'None acc) (= 'None v2))
-                                     (ty/join acc v2)
-                                     (ty/join (ty/join acc v2) (fn-type ctx f [acc v2])))))
-                               (map-val-type (first m-tys))
-                               (rest m-tys))
+                  v-ty (merge-with-val-type ctx f m-tys)
                   res (list 'Map k-ty v-ty)]
               (if (some #(or (ty/map-of? %) (map? %)) m-tys) res (ty/maybe res)))))))
 
