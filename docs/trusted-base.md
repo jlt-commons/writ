@@ -1275,7 +1275,128 @@ The manifest covers these parts of an end-to-end code claim:
   arguments of the types it declares. A proof that rests on one names the
   contract or the assumption (`uses!`). `writ.prove.returns.core` lists, for
   each clojure.core fn, the arguments at which it returns; a fn that is not
-  there is not known to.
+  there is not known to. Its table now covers the remaining 20 core fns the
+  prover translates (`assoc-in`, `bit-shift-left`, `bit-shift-right`,
+  `butlast`, `comp`, `complement`, `disj`, `get-in`, `into`, `key`,
+  `keyword`, `map-indexed`, `merge-with`, `name`, `sort-by`, `subvec`,
+  `update`, `update-in`, `val`, `zipmap`), together with `(Set T)` and
+  namespaced internal type heads `::Seq`, `::Ne`, `::Entry`, `::HashMap`,
+  and `::HashSet` in `writ.prove.returns.types` and
+  `writ.prove.returns.infer` (preventing any collision with user-defined
+  `(data Entry ...)`, `(data Seq ...)`, or `(data Ne ...)` symbols;
+  separating strict Clojure vectors `(Vec T)` whose length fits in 32-bit
+  `int` from general non-nil sequences `(::Seq T)` including lists, `range`,
+  `repeat`, and lazy seqs; and distinguishing unsorted maps/sets
+  `::HashMap`/`::HashSet` produced by `{...}`/`#{...}`/`hash-map`/
+  `array-map`/`zipmap`/`hash-set` (and `set` on non-sorted inputs, since
+  `(set sorted-set)` returns the sorted set unchanged) and preserved across
+  unsorted map/set updates from bare `(Map K V)` / `(Set T)` / record `{:k T}` parameters,
+  which admit `sorted-map`/`sorted-set`/`sorted-*-by` values whose
+  comparators throw on incompatible keys or elements). Because comparing a
+  `sorted-map` against a map with incompatible keys using `=` also invokes
+  the sorted map's comparator and throws on key equality (even inside
+  `array-map`, colliding `hash-map`/`hash-set` buckets, `zipmap`, `set`, and
+  `distinct`), `writ.prove.returns.types/eq-safe?` recursively checks that a
+  type (including recursive `data` types via cycle guard) contains no bare
+  `Map`, `Set`, record map `{...}`, or `Any`. Every map/set lookup, mutation,
+  merge, and construction operation (`get` on map/set, `get-in` along map/set
+  steps, `contains?`, `assoc`, `assoc-in`, `update`, `update-in`, `dissoc`,
+  `disj`, `conj` onto set, `into` onto map/set, `merge`, `merge-with`,
+  `hash-map`, `array-map`, `hash-set`, `zipmap`, `set`, `distinct`, and
+  `(distinct)` transducers) as well as higher-order keyword and `hash-set`
+  application in `writ.prove.returns.check` requires equality-safe stored map
+  keys / set elements AND incoming keys / elements (while keeping `get` on
+  `sequence?`/`scalar?`/`data?` safe since those never compare keys with `=`).
+  Likewise, 2-arg `=`, `not=`, and `writ.prove.term/same` (`eq-returns?`)
+  require either operand to be scalar (or `None`, since scalar-vs-sorted-collection
+  equality never invokes comparators in Jolt) or both operands to be
+  equality-safe (`term-eq-safe?` / `eq-safe?`), preventing both direct
+  `(= {:a 1} sorted-map)` and higher-order `(merge-with = {:a {1 2}} {:a sorted-map})`
+  throws. When checking whether an induction hypothesis or lemma ran in the
+  current goal (`returns/ran`, `returns/ran?`, `returns/check.clj`,
+  `scheme/those-that-returned`), calls that ran in both branches of an `:if`
+  (set intersection) and calls in ran (non-`:unran-facts`) facts are included,
+  `ran?` matches 2-arg `=` in `equality*`'s canonical operand order (with
+  2-arg `not=` delegating to `=` in `call-returns?`), `ran-whole?` accepts
+  any call whose return type is strict (`ty/whole-type?`, recursively excluding
+  lazy sequence types, open records, tuples, and `Any` while accepting scalars,
+  strict collections of whole types, and `data` types whose constructor fields
+  are whole), and `prove.clj` skips the `case-context-after` search shortcut
+  whenever a parent induction hypothesis has not yet returned.
+  Accordingly, `get`
+  (arity 2/3, including direct keyword invocation `(:k m)` lowered to `get`
+  in `writ.prove.translate`) requires a comparator-free target (and eq-safe
+  keys on maps/sets); `contains?`
+  (arity 2) requires an unsorted mapping or unsorted set; `conj` requires a
+  sequence or unsorted set target; `disj` (arity >= 2) requires an unsorted
+  set or `nil`; `assoc` (odd arity >= 3) and `dissoc` (arity >= 2; 1-arg
+  `dissoc` returns its argument without invoking a comparator) require an
+  unsorted mapping target; `merge` (arity >= 2; 0/1-arg `merge` returns
+  without invoking a comparator) requires all arguments to be unsorted
+  mappings; `into` (arity 2/3) requires a sequence, unsorted set, or
+  unsorted map target; `update`, `assoc-in`, and `update-in` require every
+  traversed container along the path (including empty path `[]`, which
+  invokes `(assoc m nil ...)`) to be an unsorted mapping; `get-in` requires
+  an empty path or comparator-free containers at every lookup step;
+  `merge-with` (arity >= 3) requires all arguments after the combining
+  function to be unsorted mappings (so a custom-comparator sorted map holding
+  distinct keys that are hash-equal in the destination map cannot trigger an
+  unchecked callback collision, and `merge-with-type` widens the value type
+  to `Any` whenever any map may be sorted); and higher-order keyword and
+  `hash-set` application in `writ.prove.returns.check` require
+  comparator-free, equality-safe targets/elements alongside `comp`/`complement`
+  application. `bit-shift-left`, `bit-shift-right`, and `repeat` require
+  operands (and `repeat`'s count) to be proven within signed 64-bit `Long`
+  range (literals, shift results, or terms with proven lower and
+  `<= Long/MAX_VALUE` upper bounds — `count` is not exempt because Jolt
+  computes exact `BigInt` lengths for large `range`s and throws on
+  out-of-range `BigInt` shift operands and `repeat` counts); 2-arg `drop`
+  requires a count `<= Integer/MAX_VALUE` (Jolt's `IDrop` casts positive
+  counts to 32-bit `int`), and `nth` requires proven signed 32-bit `Int`
+  indices (on 2-arg `nth`, a `vector-valued?` `(Vec T)` target or a literal
+  sequence with known length `<= Integer/MAX_VALUE` also suffices since
+  `0 <= i < (count x)`, while `(::Seq T)` / `(List T)` targets are not exempt
+  because they may hold a large `range`). `sort-by` validates
+  comparator eligibility independently of collection emptiness (since Jolt
+  rejects collection comparators before inspecting the input), and `subvec`
+  requires a proven vector value (`(Vec T)`, `vector?`, or vector-returning
+  form) with in-bounds integer indices. When `writ.prove.translate/defs-of`
+  specializes `conj` or 2-arg `into` on a `(Vec T)` parameter to
+  `[:sq ... :vector]`, it strips source metadata from parameter and local
+  symbols, uses private namespaced markers (`::vector` / `::vector-deps`) so
+  user metadata such as `^:vector` cannot trigger specialization, and records
+  the relied-upon parameters in `:vector-params`. The guarded operations that
+  type, return-check, unfold, prune, split, or symbolically evaluate a def's
+  specialized `:body` — `returns/infer.clj`, `returns/check.clj`,
+  `returns.clj`, `rewrite.clj` (`unfold` and `prune`), `rewrite/known.clj`
+  (`int-valued?`), `symbolic.clj` (`unfold-split`), and
+  `symbolic/evaluate.clj` (`app-body`, via `sym-vector?`) — refuse to use
+  that specialized body unless every `:vector-params` argument is
+  vector-valued, preventing a call on a non-vector sequence (such as
+  `(list 1 2)`) from inheriting vector-specialized typing, rewriting,
+  splitting, or symbolic evaluation. Likewise, `rewrite/known.clj`'s
+  `form-has-type?` and `recognized-type?`, `scheme.clj`'s `recognizers`
+  (wrapping `(Vec T)` checks in `vector?` so nested `(Vec T)` inside
+  compound recognizers rejects concrete lists too, with `rewrite.clj`'s
+  `kind-rule` recognizing `(Vec T)`-typed variables as vectors), and
+  `rewrite.clj`'s `recognizer-rule` require vector-ness (`vector-arg?` /
+  `vector?`) for `(Vec T)` matches on concrete lists, symbolic tails
+  `[:sq sym]`, and sublist call forms (`rest`, `filter`, etc.), so
+  `(Vec T)`-typed lemmas cannot instantiate on non-vector sequences while
+  `(List T)` behavior is preserved. For `[:elems v]` (produced by vector-specialized
+  2-arg `into`, `vec`, `concat`, and `cons`), `returns/check.clj` accepts any
+  `core/readable-type?` (sequences, maps, sets, strings, and data values,
+  matching `term.clj`'s `seq` evaluation), and `rewrite.clj`'s `nth-rule`
+  guards `:elems` with `sequential-term?` so `(nth (into [] m) 0)` and
+  `(nth (vec m) 0)` never unsoundly rewrite to `(nth m 0)` on maps or sets.
+  The remaining body-inspection predicates
+  (`reduced-free?`, `seq-only-param?`, `float-free?`, and `boolean-app?`)
+  inspect bodies only for structural properties invariant to list-vs-vector
+  `conj` ordering (never introducing `reduced`, floats/NaNs, or booleans, and
+  preserving sequence element membership). `prove.clj`, `returns/types.clj`,
+  `returns/infer.clj`, `returns/check.clj`, `returns/core.clj`, `returns.clj`,
+  `rewrite.clj`, `rewrite/known.clj`, `scheme.clj`, `symbolic.clj`,
+  `symbolic/evaluate.clj`, and `translate.clj` are repinned for this (#313).
 
   That recursive fns end: a recursive fn's own calls are taken to return
   while its body is read, which says that it returns only if it ends. So it

@@ -529,6 +529,41 @@
      sort distinct butlast first second last nth subvec filterv
      get keys vals hash-map array-map assoc dissoc merge})
 
+(defn vector-arg?
+  "Is term a guaranteed to evaluate to a Clojure vector?"
+  [ctx a]
+  (or (= :vector (t/sq-kind a))
+      (let [ty (term-type ctx a)] (and (seq? ty) (= 'Vec (first ty))))
+      (true? (get (:facts ctx) [:call 'vector? a]))
+      (and (= :call (head a)) (contains? '#{vector vec mapv filterv subvec} (second a)))
+      (and (= :call (head a)) (contains? '#{conj assoc update} (second a))
+           (<= 3 (count a)) (vector-arg? ctx (nth a 2)))
+      (and (= :call (head a)) (= 'into (second a))
+           (or (= 2 (count a)) (and (<= 3 (count a)) (vector-arg? ctx (nth a 2)))))
+      (and (= :if (head a)) (vector-arg? ctx (nth a 2)) (vector-arg? ctx (nth a 3)))))
+
+(defn vector-params-ok?
+  "Do arguments args satisfy every vector-specialized parameter of def d?"
+  [ctx {:keys [params vector-params]} args]
+  (or (empty? vector-params)
+      (and (= (count params) (count args))
+           (every? (fn [[p a]] (or (not (contains? vector-params p)) (vector-arg? ctx a)))
+                   (map vector params args)))))
+
+(declare int-valued?)
+
+(defn- app-int-valued?
+  "int-valued? of a call of a definition, guarding any vector-specialized params."
+  [ctx t seen]
+  (let [[_ f & args] t
+        d (get-in ctx [:defs f])]
+    (boolean
+      (and (:params d) (:body d) (= (count args) (count (:params d)))
+           (vector-params-ok? ctx d args)
+           (or (contains? seen f)
+               (int-valued? ctx (t/subst (:body d) (zipmap (:params d) args))
+                            (conj seen f)))))))
+
 (defn- int-valued?
   "Is term t an integer: int-term? knows it, or it is integer arithmetic,
   linear or not, on such terms, or a choice between such terms, or a call
@@ -548,13 +583,7 @@
             (seq (drop 2 t)) (every? #(int-valued? ctx % seen) (drop 2 t)))
        (= :bottom (head t))
        (and (= :if (head t)) (int-valued? ctx (nth t 2) seen) (int-valued? ctx (nth t 3) seen))
-       (and (= :app (head t))
-            (let [[_ f & args] t
-                  d (get-in ctx [:defs f])]
-              (and (:params d) (:body d) (= (count args) (count (:params d)))
-                   (or (contains? seen f)
-                       (int-valued? ctx (t/subst (:body d) (zipmap (:params d) args))
-                                    (conj seen f)))))))))
+       (and (= :app (head t)) (app-int-valued? ctx t seen)))))
 
 (declare float-free?)
 
@@ -959,39 +988,48 @@
       (when-let [[el] (elem-type ctx (last u))] [el true])
       :else nil)))
 
+(defn- seq-form-has-type?
+  "Does sequence/sublist term u have (List T) or (Vec T) type ty?
+  Vec requires u to be a proven vector (vector-arg?)."
+  [ctx ty u]
+  (when (and (seq? ty) (contains? '#{List Vec} (first ty)))
+    (let [el (second ty)]
+      (and (or (= 'List (first ty)) (vector-arg? ctx u))
+           (or (and (= :sq (head u)) (symbol? (second u))
+                    (= {:writ/elems el} (get-in ctx [:types (second u)])))
+               (and (= :call (head u))
+                    (let [[t non-nil?] (elem-type ctx u)]
+                      (and (= t el) (or non-nil? (= 'List (first ty)))))))))))
+
 (defn- form-has-type?
   "Does u's form give it type ty: a part its form types, a call of a fn
   whose return type is taken at its word, a tail of a list of ty's
   elements, or a sublist of one?"
   [ctx ty u]
-  (let [el (fn [t] (when (and (seq? t) (contains? '#{List Vec} (first t))) (second t)))]
-    (or ;; a part its form types: a constructor's field, (nth s 1) an Expr
-        ;; where s is a :neg
-        (and (vector? u) (not (symbol? u)) (= ty (term-type ctx u)))
-        ;; a call of a fn whose return type is taken at its word
-        (and (= :app (head u)) (= ty (get-in ctx [:trusted-rets (second u)]))
-             (if-let [used (:trusted-used ctx)]
-               (do (swap! used conj (second u)) true)
-               true))
-        (and (= :sq (head u)) (symbol? (second u)) (el ty)
-             (= {:writ/elems (el ty)} (get-in ctx [:types (second u)])))
-        ;; a sublist of a list of its elements: never nil, so a Vec too
-        (and (el ty) (= :call (head u))
-             (let [[t non-nil?] (elem-type ctx u)]
-               (and (= t (el ty)) (or non-nil? (= 'List (first ty)))))))))
+  (or ;; a part its form types: a constructor's field, (nth s 1) an Expr
+      ;; where s is a :neg
+      (and (vector? u) (not (symbol? u)) (= ty (term-type ctx u)))
+      ;; a call of a fn whose return type is taken at its word
+      (and (= :app (head u)) (= ty (get-in ctx [:trusted-rets (second u)]))
+           (if-let [used (:trusted-used ctx)]
+             (do (swap! used conj (second u)) true)
+             true))
+      (seq-form-has-type? ctx ty u)))
 
 (defn- recognized-type?
   "Is u of type ty by what ty's recognizer, or for Int and Nat the
-  integer reasoning, says of it?"
+  integer reasoning, says of it?  (Vec T) also requires u to be a proven
+  vector (vector-arg?)."
   [ctx ty u]
   (case ty
     Int (int-term? ctx u)
     Nat (and (int-term? ctx u)
              (true? (truthiness ctx (normalize ctx [:call '<= [:lit 0] u]))))
-    (let [c (get-in ctx [:recognizers :checks ty])]
-      (cond (= :any c) true
-            (nil? c) false
-            :else (true? (truthiness ctx (normalize ctx (t/subst c {'%x u}))))))))
+    (when (or (not (and (seq? ty) (= 'Vec (first ty)))) (vector-arg? ctx u))
+      (let [c (get-in ctx [:recognizers :checks ty])]
+        (cond (= :any c) true
+              (nil? c) false
+              :else (true? (truthiness ctx (normalize ctx (t/subst c {'%x u})))))))))
 
 (defn has-type?
   "Is term u known to be of type ty?  A variable of that type is; an

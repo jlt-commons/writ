@@ -340,7 +340,9 @@
   builds on."
   ([opts g hyps depth] (prove-goal opts g hyps depth nil))
   ([opts g hyps depth parent]
-   (let [[ctx vacuous n :as here] (if (and parent (not (sc/reads-what-returned? opts)) (not (unrolls? (nth parent 2))))
+   (let [[ctx vacuous n :as here] (if (and parent (not (sc/reads-what-returned? opts))
+                                           (every? :returned (:ih (first parent)))
+                                           (not (unrolls? (nth parent 2))))
                                     (sc/case-context-after opts parent hyps)
                                     (sc/case-context opts g hyps))
          split (delay (split-candidate n ctx))

@@ -54,6 +54,7 @@
 (def match-term k/match-term)
 (def inert-rule? k/inert-rule?)
 (def asked-limit k/asked-limit)
+(def vector-params-ok? k/vector-params-ok?)
 
 ;; --- computed rules --------------------------------------------------------------
 
@@ -85,7 +86,7 @@
 (defn- lt [ctx a b]
   [:le (lin->term (lin+ (lin+ (lin-of ctx b) (lin* -1 (lin-of ctx a))) {:c -1 :m {}}))])
 
-(declare seq-value?)
+(declare seq-value? sequential-term?)
 
 (defn- nth-rule [ctx v i d]
   (let [miss (if (= ::none d) [:bottom] d)]
@@ -101,9 +102,10 @@
                      (if (= ::none d)
                        [:call 'nth [:sq (nth e 2)] [:lit (dec i)]]
                        [:call 'nth [:sq (nth e 2)] [:lit (dec i)] d]))
-          :elems (if (= ::none d)
-                   [:call 'nth (second e) [:lit i]]
-                   [:call 'nth (second e) [:lit i] d])
+          :elems (when (sequential-term? ctx (second e))
+                   (if (= ::none d)
+                     [:call 'nth (second e) [:lit i]]
+                     [:call 'nth (second e) [:lit i] d]))
           nil))
       :else nil)))
 
@@ -413,6 +415,16 @@
       (and (= :lit (head t)) (not (coll? (second t))))
       (int-term? ctx t)))
 
+(defn- vec-var? [ctx a]
+  (let [ty (when (symbol? a) (get-in ctx [:types a]))]
+    (and (seq? ty) (= 'Vec (first ty)))))
+
+(defn- vector-kind [ctx a k a-set?]
+  (cond (or (= :vector k) (vec-var? ctx a)) [:lit true]
+        (= :seq k) [:lit false]
+        (or a-set? (built-map? ctx a) (not-a-collection? ctx a)) [:lit false]
+        :else nil))
+
 (defn- kind-rule
   "vector?, map? and set? of a value whose kind is known: a sequential of
   known kind, a map built as one, a set, or a value that is no collection.  A
@@ -423,10 +435,7 @@
     (let [k (t/sq-kind a)
           a-set? (and (= :call (head a)) (= 'hash-set (second a)))]
       (case f
-        vector? (cond (= :vector k) [:lit true]
-                      (= :seq k) [:lit false]
-                      (or a-set? (built-map? ctx a) (not-a-collection? ctx a)) [:lit false]
-                      :else nil)
+        vector? (vector-kind ctx a k a-set?)
         map? (cond (built-map? ctx a) [:lit true]
                    (or (= :sq (head a)) a-set? (not-a-collection? ctx a)) [:lit false]
                    :else nil)
@@ -836,6 +845,7 @@
   (let [[_ f & args] x
         d (get-in ctx [:defs f])]
     (when (and d (= (count (:params d)) (count args))
+               (vector-params-ok? ctx d args)
                (not (contains? @(:stuck ctx) x)))
       (let [body (t/subst (:body d) (zipmap (:params d) args))
             open? (delay (and (= :if (head body))
@@ -875,7 +885,8 @@
         (and ty (or (and (symbol? u) (= ty (get-in ctx [:types u])))
                     (and (= :sq (head u)) (symbol? (second u)) (seq? ty)
                          (contains? '#{List Vec} (first ty))
-                         (= {:writ/elems (second ty)} (get-in ctx [:types (second u)])))))
+                         (= {:writ/elems (second ty)} (get-in ctx [:types (second u)]))
+                         (or (= 'List (first ty)) (k/vector-arg? ctx u)))))
         [:lit true]
         (and (contains? (get-in ctx [:recognizers :lists]) r) (= :sq (head u)))
         (let [e (second u)]
@@ -1039,7 +1050,8 @@
      (let [[_ f m & more] x
            d (when (= :app (head m)) (get-in ctx [:defs (second m)]))]
        (when (and (contains? '#{count nth} f) d (not (:recursive? d)) (:params d)
-                  (= (count (:params d)) (count (drop 2 m))))
+                  (= (count (:params d)) (count (drop 2 m)))
+                  (vector-params-ok? ctx d (drop 2 m)))
          (when-let [y (prune ctx (into [:call f (t/subst (:body d) (zipmap (:params d) (drop 2 m)))] more))]
            (swap! (:unfolded ctx) conj (second m))
            (burn! ctx)
