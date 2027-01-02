@@ -1278,8 +1278,8 @@ The manifest covers these parts of an end-to-end code claim:
   discarding potentially throwing calls such as `count`, `first`, or `get`
   (with `always-read?` also tracking `:loop` bindings/bodies and shadowing, and
   `prove/rewrite/known.clj` unwrapping `writ.prove.term/strict` in
-  `call-float-free?`, `whole-call?`, `boolean-term?`, and `boolean-app?` since
-  its return value is its body).
+  `call-int-valued?`, `call-float-free?`, `whole-call?`, `boolean-term?`, and
+  `boolean-app?` since its return value is its body).
   Map-entry provenance (`:entry true`) is tracked wherever symbolic map entries
   are constructed (`symbolic/coll.clj`, `symbolic/evaluate.clj`,
   `symbolic/fns.clj`, `symbolic/unbounded.clj`, `symbolic/views.clj`), preserved
