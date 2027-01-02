@@ -112,27 +112,30 @@
   declarations to the env it returns only when it succeeds: when f throws, the session is left
   as it was, none of f's declarations in it. The env is persistent, so the copy costs nothing.
 
-  The commit is a compare-and-set of the session's env against the one f started from. When
-  another thread changed the session meanwhile, f runs again on the changed env, so a commit
-  never drops a declaration made alongside it; restoring a saved env on failure would. A build
-  inside a build stages on the outer one's copy and commits with it. Returns f's value."
+  The commit is a compare-and-set of the session's env against the one f started from,
+  synchronized on the session atom with the initial snapshot and structure-registry merge so a
+  concurrent session reset cannot publish between env and registry updates. When another thread
+  changed the session meanwhile, f runs again on the changed env, so a commit never drops a
+  declaration made alongside it; restoring a saved env on failure would. A build inside a build
+  stages on the outer one's copy and commits with it. Returns f's value."
   [f]
   (let [session state/lean-env
         structs ingest/structure-registry]
     (loop [tries 1]
-      (let [base @session
-            structs-base @structs
+      (let [[base structs-base] (locking session [@session @structs])
             staged (atom base)
             staged-structs (atom structs-base)
             v (binding [state/lean-env staged
                         ansatz-env staged
                         ingest/structure-registry staged-structs
                         structure-registry staged-structs]
-                (f))]
+                (f))
+            committed? (locking session
+                         (when (compare-and-set! session base @staged)
+                           (swap! structs merge (changed-entries structs-base @staged-structs))
+                           true))]
         (cond
-          (compare-and-set! session base @staged)
-          (do (swap! structs merge (changed-entries structs-base @staged-structs))
-              v)
+          committed? v
 
           (< tries max-commit-tries) (recur (inc tries))
 

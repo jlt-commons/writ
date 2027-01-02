@@ -124,7 +124,7 @@
   {:path "src/writ/lean/clj_model/hosts.clj"
    :sha256 "0ae87f30dccb90dcbf29c7677b9f823c3a986c0769bf4a15504b103c3a3d2dfb"}
   {:path "src/writ/lean/clj_model/laws.clj"
-   :sha256 "510484c51e2e02baf0e74ebb784d0ef9eabb928a2a8050cfdf8e01c79f02b916"}
+   :sha256 "72b2e6d3dbcdf11c3661b7dceba87ee4c5b8731ad905febef77bfa4d296d1384"}
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "c835344cd678978522613fbddc46efdc3002dbbbfb3c203af63b14f9eec1d289"}
   {:path "src/writ/lean/clj_model/rules.clj"

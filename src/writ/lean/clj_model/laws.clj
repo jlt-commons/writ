@@ -1198,9 +1198,12 @@
     (when-not (model-session? @state/lean-env)
       (when-not @base-env (build-session!))
       (let [e @base-env
-            structs @base-structs]
-        (when (identical? e (swap! state/lean-env #(if (model-session? %) % e)))
-          (reset! ingest/structure-registry structs))))
+            structs @base-structs
+            session state/lean-env]
+        (locking session
+          (when-not (model-session? @session)
+            (reset! session e)
+            (reset! ingest/structure-registry structs)))))
     :ready))
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────

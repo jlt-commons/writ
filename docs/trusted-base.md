@@ -2045,14 +2045,15 @@ entry, and `:require` is judged on writ's status alone. What a
   `ensure-composition-base!` as well as `ensure-session!` and `check-laws`,
   initializing `build-session!` in a fresh private session so unrelated
   `ingest/structure-registry` entries never enter `base-structs` while
-  `ensure-session!` publishes both `base-env` and `base-structs`, and binding
-  both `*declaration-scope*` and a fresh `writ.lean.core/*answers-in*` per
-  scoped session so private environments are not retained process-wide), under
-  the `:kernel` options' limits, as one build, and dropped afterwards so earlier
-  systems never inflate a later composition's heartbeats or leak declarations
-  into the process's session; past the limits it is `:not-checked` with reason
-  `:budget` or `:timeout`, none of its declarations kept. Neither limit makes a
-  check pass: they only ever stop one.
+  `ensure-session!` publishes both `base-env` and `base-structs` atomically
+  under the per-session lock shared with `writ.lean.core/atomically`, and
+  binding both `*declaration-scope*` and a fresh `writ.lean.core/*answers-in*`
+  per scoped session so private environments are not retained process-wide),
+  under the `:kernel` options' limits, as one build, and dropped afterwards so
+  earlier systems never inflate a later composition's heartbeats or leak
+  declarations into the process's session; past the limits it is `:not-checked`
+  with reason `:budget` or `:timeout`, none of its declarations kept. Neither
+  limit makes a check pass: they only ever stop one.
 - The pinned changes that came with counting a traversal's size (writ-3b9): the
   heartbeat budget and the safety stop moved from `writ.kernel.reduce` to
   `writ.kernel.budget` (pinned), which `writ.kernel.expr` needs and

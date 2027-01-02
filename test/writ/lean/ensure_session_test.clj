@@ -76,3 +76,106 @@
         (reset! @#'laws/composition-env saved-comp)
         (reset! state/lean-env saved-env)
         (reset! ingest/structure-registry saved-structs)))))
+
+(deftest ensure-session-and-atomically-publish-env-and-registry-together
+  (is (= :ready (laws/ensure-session!)))
+  (let [base @@#'laws/base-env
+        base-structs @@#'laws/base-structs
+        saved-env @state/lean-env
+        saved-structs @ingest/structure-registry
+        stale-key "EnsureSessionRace.Stale"]
+    (try
+      ;; 1. Deterministic interleaving at the exact point ensure-session! publishes state/lean-env:
+      ;; a racing atomically build must not commit against base and then lose its structure-registry
+      ;; entry to ensure-session!'s registry reset.
+      (let [struct-key "EnsureSessionRace.Published"
+            env-published (promise)
+            build-done (promise)]
+        (a/init! @test-env/env)
+        (reset! ingest/structure-registry {stale-key {:fields ['stale]}})
+        (add-watch state/lean-env ::ensure-race
+                   (fn [_ _ _ new-val]
+                     (when (identical? new-val base)
+                       (deliver env-published true)
+                       (deref build-done 100 nil))))
+        (try
+          (let [f-ensure (future (laws/ensure-session!))
+                f-build (future
+                          (deref env-published 10000 nil)
+                          (try
+                            (a/atomically
+                             (fn []
+                               (swap! state/lean-env env/update-extension ::race {} assoc struct-key true)
+                               (swap! ingest/structure-registry assoc struct-key {:fields ['x]})
+                               :built))
+                            (finally
+                              (deliver build-done true))))]
+            (is (= :ready @f-ensure))
+            (is (= :built @f-build))
+            (is (realized? env-published))
+            (is (has? "CljM.decSym"))
+            (is (true? (get (env/get-extension @state/lean-env ::race {}) struct-key)))
+            (is (= {:fields ['x]} (get @ingest/structure-registry struct-key))
+                "committed structure-registry entry must not be wiped by ensure-session!")
+            (is (= {:fields ['x]} (get @a/structure-registry struct-key)))
+            (is (not (contains? @ingest/structure-registry stale-key)))
+            (is (every? (fn [[k v]] (= v (get @ingest/structure-registry k))) base-structs)))
+          (finally
+            (remove-watch state/lean-env ::ensure-race))))
+      ;; 2. An atomically build already in flight when ensure-session! runs retries on the
+      ;; newly published model session and keeps both its env and structure-registry updates.
+      (let [struct-key "EnsureSessionRace.InFlight"
+            in-flight (promise)
+            ensure-done (promise)
+            attempts (atom 0)]
+        (a/init! @test-env/env)
+        (reset! ingest/structure-registry {stale-key {:fields ['stale]}})
+        (let [f-build (future
+                        (a/atomically
+                         (fn []
+                           (when (= 1 (swap! attempts inc))
+                             (deliver in-flight true)
+                             (deref ensure-done 10000 nil))
+                           (swap! state/lean-env env/update-extension ::race {} assoc struct-key true)
+                           (swap! ingest/structure-registry assoc struct-key {:fields ['y]})
+                           :built)))
+              f-ensure (future
+                         (deref in-flight 10000 nil)
+                         (try
+                           (laws/ensure-session!)
+                           (finally
+                             (deliver ensure-done true))))]
+          (is (= :ready @f-ensure))
+          (is (= :built @f-build))
+          (is (>= @attempts 2))
+          (is (has? "CljM.decSym"))
+          (is (true? (get (env/get-extension @state/lean-env ::race {}) struct-key)))
+          (is (= {:fields ['y]} (get @ingest/structure-registry struct-key)))
+          (is (not (contains? @ingest/structure-registry stale-key)))))
+      ;; 3. Repeated free-running concurrent trials: env commit and structure-registry entry
+      ;; never diverge (never env-present with registry-missing).
+      (dotimes [i 25]
+        (let [struct-key (str "EnsureSessionRace.Trial" i)
+              start (promise)]
+          (a/init! @test-env/env)
+          (reset! ingest/structure-registry {stale-key {:fields ['stale]}})
+          (let [f-ensure (future (deref start 10000 nil) (laws/ensure-session!))
+                f-build (future
+                          (deref start 10000 nil)
+                          (a/atomically
+                           (fn []
+                             (swap! state/lean-env env/update-extension ::race {} assoc struct-key true)
+                             (swap! ingest/structure-registry assoc struct-key {:fields ['z]})
+                             :built)))]
+            (deliver start true)
+            (is (= :ready @f-ensure))
+            (is (= :built @f-build))
+            (is (has? "CljM.decSym"))
+            (is (not (contains? @ingest/structure-registry stale-key)))
+            (let [in-env? (true? (get (env/get-extension @state/lean-env ::race {}) struct-key))
+                  in-reg? (= {:fields ['z]} (get @ingest/structure-registry struct-key))]
+              (is (= in-env? in-reg?)
+                  (str "trial " i ": env and structure-registry must stay consistent"))))))
+      (finally
+        (reset! state/lean-env saved-env)
+        (reset! ingest/structure-registry saved-structs)))))
