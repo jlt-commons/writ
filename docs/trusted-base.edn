@@ -172,11 +172,11 @@
   {:path "src/writ/prove/returns/check.clj"
    :sha256 "dc65409ec1c6aaf1ac63e34eb82ab4a0150b0f3f2d10d9f366734d15e37c9ffe"}
   {:path "src/writ/prove/returns/core.clj"
-   :sha256 "51c58f17192ee4a416a514de0083a6aad664e84e627ff0ce6a034e2883b75046"}
+   :sha256 "d36c0ff498dd0e946c3f226e1318deb46c08fb024248004abd91d5e03c5a4907"}
   {:path "src/writ/prove/returns/infer.clj"
-   :sha256 "135b30364bd8e194a07b18911d4ea8f60cefee1ddb7d9438423f21d1d92ed9aa"}
+   :sha256 "2fd5011b6c5c5d04a91de309cba52557ae68f31b3f16cc5bae806a32fa4d68c2"}
   {:path "src/writ/prove/returns/types.clj"
-   :sha256 "da099de4bc456add3c5750914329e8ba159962376a651b106bcb061ff2694ed4"}
+   :sha256 "b52c8ae549cbcdfdbaf293c7197cc23d5f410c515664de63371e6428504308d4"}
   {:path "src/writ/prove/rewrite.clj"
    :sha256 "b154168a6afb2977904edb038d12d85aebd0d2ddee4090b020a79e974dbc3543"}
   {:path "src/writ/prove/rewrite/known.clj"
