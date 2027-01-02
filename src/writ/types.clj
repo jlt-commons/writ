@@ -119,18 +119,25 @@
       (= data exp) (= data act)
       (= exp act)
       (not (known? exp tenv))
-      (= 'Any exp)
+      (contains? '#{Any Any!} exp)
       ;; Any is also what inference writes for a return it could not work
       ;; out (a local fn's), so as an actual it is unknown, and unknowns pass
-      (= 'Any act)))
+      (contains? '#{Any Any!} act)))
+
+(def ^:private finite-float-types '#{Float Double})
+(def ^:private bang-float-types '#{Float! Double!})
+(def ^:private float-types '#{Float Double Float! Double!})
+(def ^:private numeric-types '#{Nat Int Float Double Float! Double!})
 
 (defn- widens?
-  "Nat widens to Int, a String is a finite seq of chars, Float and Double
-  widen to each other, and function types are not compared."
+  "Nat widens to Int, a String is a finite seq of chars, finite Float/Double
+  widen to each other and to Float!/Double! (never from ! back to finite),
+  and function types are not compared."
   [exp act]
   (or (and (= 'Int exp) (= 'Nat act))
       (and (= '(List Char) exp) (= 'String act))
-      (and (contains? '#{Float Double} exp) (contains? '#{Float Double} act))
+      (and (contains? finite-float-types exp) (contains? finite-float-types act))
+      (and (contains? bang-float-types exp) (contains? float-types act))
       (and (kind/function-type? exp) (kind/function-type? act))))
 
 (defn- empty-map-compat?
@@ -217,7 +224,7 @@
     :else t))
 
 (defn- unknown-type? [t]
-  (or (nil? t) (= data t) (= infinite t) (= 'Any t)))
+  (or (nil? t) (= data t) (= infinite t) (contains? '#{Any Any!} t)))
 
 (defn- subst-type
   "Type t with each type variable bound in m, {var [type arg-index]},
@@ -228,19 +235,43 @@
         (map? t) (update-vals t #(subst-type % m))
         :else t))
 
-(defn- join [a b tenv]
+(defn- numeric-union
+  "Combine optional integer and float parts into a single type or (Or I F)."
+  [int-ty float-ty]
   (cond
-    (= a b) a
-    ;; branches of literals, or of choices of them: each one they may be
-    (and (some? a) (some? b) (every? kind/literal-type? (concat (members a) (members b))))
-    (let [ms (distinct (concat (members a) (members b)))]
-      (if (next ms) (apply list 'Or ms) (first ms)))
-    ;; a literal beside another type is a value of its base type
-    (some #(or (or-type? %) (kind/literal-type? %)) [a b])
-    (join (widen-literal a) (widen-literal b) tenv)
-    (and (contains? '#{Nat Int} a) (contains? '#{Nat Int} b)) 'Int
-    (and (data? a tenv) (data? b tenv)) data
-    :else nil))
+    (and int-ty float-ty) (list 'Or int-ty float-ty)
+    float-ty float-ty
+    int-ty int-ty
+    :else data))
+
+(defn- join-numeric
+  "Least upper bound of numeric types (including (Or ...) of them),
+  preserving mixed integer/float choices and keeping Float!/Double!
+  distinct from finite Float/Double. Returns nil if any member is not
+  a known numeric type."
+  [ts]
+  (let [ms (mapcat members ts)]
+    (when (and (seq ts) (every? #(contains? numeric-types %) ms))
+      (let [int-ty (cond (some #(= 'Int %) ms) 'Int
+                         (some #(= 'Nat %) ms) 'Nat)
+            flt-ty (cond (some #(contains? bang-float-types %) ms) 'Double!
+                         (some #(contains? finite-float-types %) ms) 'Double)]
+        (numeric-union int-ty flt-ty)))))
+
+(defn- join [a b tenv]
+  (let [nj (when (and (some? a) (some? b)) (join-numeric [a b]))]
+    (cond
+      (= a b) a
+      ;; branches of literals, or of choices of them: each one they may be
+      (and (some? a) (some? b) (every? kind/literal-type? (concat (members a) (members b))))
+      (let [ms (distinct (concat (members a) (members b)))]
+        (if (next ms) (apply list 'Or ms) (first ms)))
+      nj nj
+      ;; a literal beside another type is a value of its base type
+      (some #(or (or-type? %) (kind/literal-type? %)) [a b])
+      (join (widen-literal a) (widen-literal b) tenv)
+      (and (data? a tenv) (data? b tenv)) data
+      :else nil)))
 
 ;; --- core fns ------------------------------------------------------------
 
@@ -279,16 +310,32 @@
       (contains? '#{iterate cycle} f)
       (and (contains? lazy-transforms f) (some #(= infinite %) args))))
 
+(defn- definite-float? [t]
+  (let [ms (members t)]
+    (and (seq ms) (every? #(contains? float-types %) ms))))
+
+(defn- mixed-arith-ret [f args ms]
+  (let [int-ty (if (or (and (= 'abs f) (= 1 (count args)))
+                       (and (contains? numeric-nat f) (not-any? #(= 'Int %) ms)))
+                 'Nat
+                 'Int)
+        flt-ty (if (some #(contains? bang-float-types %) ms) 'Double! 'Double)]
+    (numeric-union int-ty flt-ty)))
+
 (defn- numeric-ret [f args]
-  (cond
-    (and (contains? '#{max min} f) (seq args) (every? #(contains? '#{Float Double} %) args)) 'Double
-    (and (not (contains? '#{max min} f)) (some #(contains? '#{Float Double} %) args)) 'Double
-    ;; integers are exact (they promote), so an integer's abs is a Nat
-    (and (= 'abs f) (= 1 (count args)) (contains? '#{Nat Int} (first args))) 'Nat
-    (and (contains? numeric-nat f) (seq args) (every? #(= 'Nat %) args)) 'Nat
-    (every? #(contains? '#{Nat Int} %) args) 'Int
-    ;; a number either way (or a throw): Data, width unknown
-    :else data))
+  (if (contains? '#{max min} f)
+    (or (join-numeric args) data)
+    (let [ms (mapcat members args)]
+      (cond
+        (some definite-float? args)
+        (if (some #(contains? bang-float-types %) ms) 'Double! 'Double)
+        ;; integers are exact (they promote), so an integer's abs is a Nat
+        (and (= 'abs f) (= 1 (count args)) (contains? '#{Nat Int} (first args))) 'Nat
+        (and (contains? numeric-nat f) (seq args) (every? #(= 'Nat %) args)) 'Nat
+        (every? #(contains? '#{Nat Int} %) args) 'Int
+        (and (seq args) (every? #(contains? numeric-types %) ms)) (mixed-arith-ret f args ms)
+        ;; a number either way (or a throw): Data, width unknown
+        :else data))))
 
 (defn- seq-ret [args tenv]
   (let [c (first args)]
@@ -334,7 +381,7 @@
 (defn lit-type [v]
   (cond
     (integer? v) (if (neg? v) 'Int 'Nat)
-    (or (double? v) (float? v)) 'Double
+    (or (double? v) (float? v)) (if (Double/isFinite v) 'Double 'Double!)
     (string? v) 'String
     (char? v) 'Char
     (boolean? v) 'Bool
@@ -350,7 +397,7 @@
   '#{first second last nth nthnext nthrest rest next seq peek get ffirst
      fnext nnext subvec count})
 
-(def ^:private not-callable '#{Nat Int Bool String Char Float Double Unit})
+(def ^:private not-callable '#{Nat Int Bool String Char Float Double Float! Double! Unit})
 
 (defn- check-reusable! [nm b t tenv]
   (when (and (= :w (ann/quantity-of b)) (not (temp? b)))

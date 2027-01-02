@@ -373,15 +373,68 @@
         (is (= #{:ok :err} (set (map :tag ps))))))))
 
 (deftest integers-do-not-widen-to-float-or-double
-  (testing "returning Nat or Int where Double or Float is declared is rejected statically"
+  (testing "returning Nat or Int where Double/Float/Double!/Float! is declared is rejected statically"
     (doseq [[ret body] [['Double '(1)]
                         ['Float '(1)]
+                        ['Double! '(1)]
+                        ['Float! '(1)]
                         ['Double '(-1)]
-                        ['Float '(-1)]]]
+                        ['Float '(-1)]
+                        ['Double! '(-1)]
+                        ['Float! '(-1)]]]
       (let [m (check-msg 'bad-ret [] (list* ':- ret body))]
         (is (some? m) (str ret " " body))
-        (is (re-find #"returns (Double|Float) but its body has type (Nat|Int)" m) m))))
+        (is (re-find #"returns (Double!?|Float!?) but its body has type (Nat|Int)" m) m))))
   (testing "Float and Double still widen to each other and mixed arithmetic returns Double"
     (is (w/check 'ok-double '[x :- Float] '(:- Double x)))
     (is (w/check 'ok-float '[x :- Double] '(:- Float x)))
-    (is (w/check 'ok-add '[n :- Int, x :- Double] '(:- Double (+ n x))))))
+    (is (w/check 'ok-add '[n :- Int, x :- Double] '(:- Double (+ n x)))))
+  (testing "mixed min/max preserves (Or Nat Double) / (Or Int Double) in both orders"
+    (doseq [[body rejected-rets accepted-rets]
+            [['((min 1 2.0)) '[Double Float Double! Bool Nat Int] '[(Or Nat Double) (Or Double Nat) (Or Int Double) (Or Nat Double!)]]
+             ['((min 2.0 1)) '[Double Float Double! Bool Nat Int] '[(Or Nat Double) (Or Double Nat) (Or Int Double)]]
+             ['((max 1 2.0)) '[Double Float Double! Bool Nat Int] '[(Or Nat Double) (Or Int Double)]]
+             ['((max 2.0 1)) '[Double Float Double! Bool Nat Int] '[(Or Nat Double) (Or Int Double)]]
+             ['((max -1 2.0)) '[Double Float Double! Bool Nat Int (Or Nat Double)] '[(Or Int Double) (Or Double Int) (Or Int Float) (Or Int Double!)]]
+             ['((max 2.0 -1)) '[Double Float Double! Bool Nat Int (Or Nat Double)] '[(Or Int Double) (Or Double Int)]]
+             ['((min -1 2.0)) '[Double Float Double! Bool Nat Int (Or Nat Double)] '[(Or Int Double) (Or Double Int)]]
+             ['((min 2.0 -1)) '[Double Float Double! Bool Nat Int (Or Nat Double)] '[(Or Int Double) (Or Double Int)]]]]
+      (doseq [ret rejected-rets]
+        (let [m (check-msg 'bad-minmax [] (list* ':- ret body))]
+          (is (some? m) (str ret " " body))
+          (is (re-find #"has type \(Or (Nat|Int) Double\)" m) m)))
+      (doseq [ret accepted-rets]
+        (is (w/check 'ok-minmax [] (list* ':- ret body)) (str ret " " body)))))
+  (testing "nonfinite literals and Float!/Double! cannot widen to finite Float/Double"
+    (doseq [[params ret body]
+            [['[] 'Double '(##Inf)]
+             ['[] 'Double '(##-Inf)]
+             ['[] 'Double '(##NaN)]
+             ['[] 'Float '(##Inf)]
+             ['[] 'Float '(##NaN)]
+             ['[x :- Double!] 'Double '(x)]
+             ['[x :- Float!] 'Double '(x)]
+             ['[x :- Double!] 'Float '(x)]
+             ['[x :- Float!] 'Float '(x)]
+             ['[x :- Double!] 'Double '((+ x 1.0))]
+             ['[x :- Double!] 'Double '((min x 1.0))]
+             ['[c :- Bool] 'Double '((if c 1.0 ##Inf))]]]
+      (let [m (check-msg 'bad-bang params (list* ':- ret body))]
+        (is (some? m) (str params " -> " ret " " body))
+        (is (re-find #"returns (Double|Float) but its body has type (Double!|Float!)" m) m))))
+  (testing "finite Float/Double widen to Float!/Double! and nonfinite literals fit Float!/Double!"
+    (doseq [[params ret body]
+            [['[] 'Double! '(##Inf)]
+             ['[] 'Double! '(##-Inf)]
+             ['[] 'Double! '(##NaN)]
+             ['[] 'Float! '(##Inf)]
+             ['[] 'Float! '(##NaN)]
+             ['[x :- Double] 'Double! '(x)]
+             ['[x :- Float] 'Double! '(x)]
+             ['[x :- Double] 'Float! '(x)]
+             ['[x :- Float] 'Float! '(x)]
+             ['[x :- Double!] 'Float! '(x)]
+             ['[x :- Float!] 'Double! '(x)]
+             ['[x :- Double!] 'Double! '((+ x 1.0))]
+             ['[c :- Bool] 'Double! '((if c 1.0 ##Inf))]]]
+      (is (w/check 'ok-bang params (list* ':- ret body)) (str params " -> " ret " " body)))))

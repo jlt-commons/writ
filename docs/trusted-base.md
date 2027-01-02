@@ -2560,21 +2560,35 @@ Float/Double conformance aligned to floats only (#305):
   (`(and (float? v) (Double/isFinite v))`), rejecting integers, BigInts,
   ratios, `##NaN`, `##Inf`, and `##-Inf`, and checks `Float!` and `Double!`
   with `float?` (any float, including `##NaN`, `##Inf`, and `##-Inf`, still
-  rejecting integers and ratios), matching generators and `CljM.encFloat`.
-  `host-scalar` keeps `CljM.Num` for assumed host members because host interop
-  is not wrapped at runtime and may still return integers unchecked (such as
-  `Math/round`), and `built.clj` continues to exclude `Double`/`Float` from
-  `:build-base?` because 32-bit floats are outside `CljM.encFloat`'s `vdouble`
-  image.
-- `writ.types` no longer widens `Nat` or `Int` to `Float`/`Double`, and only
-  infers `Double` for `min`/`max` when all arguments are `Float`/`Double`, so
-  static type checking rejects returning an integer where `Double`/`Float` is
-  declared.
+  rejecting integers and ratios). The generators (`finite-double` for
+  `Float`/`Double`, `nan-double` for `Float!`/`Double!`) draw only 64-bit
+  doubles within the corresponding conformer and within `CljM.encFloat`'s
+  `vdouble` image, whereas runtime conformance also accepts 32-bit
+  `java.lang.Float` values that lie outside `CljM.encFloat`'s `vdouble`
+  image; `built.clj` therefore continues to exclude `Double`/`Float`/`Double!`/
+  `Float!` from `:build-base?`. In the kernel model (`laws.clj` `base-cases`
+  `:float`), all four float types quantify over unrestricted kernel `Float`
+  (64-bit IEEE `vdouble`, including `##NaN`, `##Inf`, `##-Inf`, and `-0.0`),
+  which is a sound overapproximation of generated 64-bit finite doubles for
+  `Float`/`Double` (though 32-bit `java.lang.Float` values remain outside
+  `vdouble`). `host-scalar` keeps `CljM.Num` for assumed host members because
+  host interop is not wrapped at runtime and may still return integers
+  unchecked (such as `Math/round`).
+- `writ.types` and `writ.spec.static` no longer widen `Nat` or `Int` to
+  `Float`/`Double`/`Float!`/`Double!`, preserve mixed `min`/`max` result
+  types as `(Or Nat Double)` / `(Or Int Double)` (or `Double!` when a `!`
+  float is present) rather than falling back to `data`, classify non-finite
+  float literals (`##NaN`, `##Inf`, `##-Inf`) as `Double!`, preserve
+  `Float!`/`Double!` through `unbang` (which now erases only `Any!` to `Any`),
+  and allow widening from finite `Float`/`Double` to unrestricted
+  `Float!`/`Double!` but never vice versa.
 - `writ.prove.scheme` no longer maps `Float`/`Double` to `number?` in
-  `scalar-checks` (while keeping them excluded from `type-var?`), preventing
-  lemmas over `Double`/`Float` from instantiating at integer terms.
-`type_rep.clj`, `types.clj`, `boundary.clj`, `built.clj`, and `scheme.clj` are
-repinned for these changes.
+  `scalar-checks` (while keeping `Float`, `Double`, `Float!`, `Double!`
+  excluded from `type-var?`), preventing lemmas over any of the four float
+  types from instantiating at integer terms while keeping variables of the
+  declared float type eligible.
+`type_rep.clj`, `types.clj`, `spec/static.clj`, `boundary.clj`, `built.clj`,
+and `scheme.clj` are repinned for these changes.
 
 ## Below Writ
 

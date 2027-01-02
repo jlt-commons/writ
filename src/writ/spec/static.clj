@@ -258,7 +258,7 @@
                             (into {} (for [[k sig] anns] [k (to-brands (dissoc sig :clauses))]))
                             brands
                             (map to-brands data)))
-          ;; to the type checker a ! type is its plain type: NaN is a Double
+          ;; Any! is Any to the type checker; Float!/Double! stay distinct from finite Float/Double
           anns (into {} (map (fn [[k sig]] [k (unbang (erase sig refs))])) anns)
           own-names (set (map second data))
           data (mapv #(unbang (erase-data % refs))
@@ -470,9 +470,10 @@
       :else t)))
 
 (defn- unbang
-  "t with each ! type as the type it adds NaN to."
+  "t with Any! as Any; Float! and Double! stay distinct from finite
+  Float and Double."
   [t]
-  (walk/postwalk #(get '{Any! Any Double! Double Float! Float} % %) t))
+  (walk/postwalk #(if (= 'Any! %) 'Any %) t))
 
 (defn erase-data
   "A data form with refinements in its field types erased; the type's and
