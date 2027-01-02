@@ -654,12 +654,13 @@
       ;; one instantiated at some indices only can be met by a model no value is
       (when (and *refuted* (= :invalid (:result r))
                  (empty? (:quants @st)) (empty? (:prefixes @st))
-                 (empty? (:pair-quants @st)) (empty? (:key-steps @st)))
+                 (empty? (:pair-quants @st)) (empty? (:key-steps @st))
+                 (not (:acc-fold @st)))
         (reset! *refuted* true))
       (record-profile! profile)
       (when (and *why* (not= :valid (:result r)))
         (swap! *why* conj (str "solver: " (:result r) " " (pr-str (select-keys r [:reason :model])))))
-      (when (= :valid (:result r)) [(:certificate r) used]))))
+      (when (= :valid (:result r)) [(:certificate r) used (boolean (:acc-fold @st))]))))
 
 (defn- and-form?
   "Is term h an (and a b), as it is read: (if a b false), or (if a b a)
@@ -717,8 +718,8 @@
         gs (vec (keep-indexed (fn [i h] (when (guard? opts h) i)) split))
         refuted (atom false)]
     (or (when (seq gs)
-          (when-let [[c used] (prove-under opts (without split gs) g)]
-            [(assoc c :without-hyps gs) used]))
+          (when-let [[c used acc-fold?] (prove-under opts (without split gs) g)]
+            [(assoc c :without-hyps gs) used acc-fold?]))
         ;; a counter-model under all the hypotheses, not fewer, refutes the goal
         (binding [*refuted* refuted] (prove-under opts hyps g))
         ;; a goal the solver could not settle whole, in smaller parts, unless the
@@ -807,13 +808,13 @@
           (assoc s :split [:unfold f (:split s)] :used (conj (or (:used s) #{}) f)))))))
 
 (defn- prove-split
-  "[certificate used] proving each goal of split s, or nil."
+  "[certificate used acc-fold?] proving each goal of split s, or nil."
   [opts {:keys [split goals used]}]
-  (loop [gs goals, cs [], acc (or used #{})]
+  (loop [gs goals, cs [], acc (or used #{}), acc-fold? false]
     (if-let [[h g] (first gs)]
-      (when-let [[c u] (prove opts h g)]
-        (recur (rest gs) (conj cs c) (into acc u)))
-      [{:split split :parts cs} acc])))
+      (when-let [[c u af?] (prove opts h g)]
+        (recur (rest gs) (conj cs c) (into acc u) (or acc-fold? af?)))
+      [{:split split :parts cs} acc acc-fold?])))
 
 (defn- prove-parts
   "Goal g proved in parts (splits), each a smaller formula, as [certificate used] or nil;

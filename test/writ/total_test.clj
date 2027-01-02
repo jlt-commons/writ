@@ -148,3 +148,32 @@
               replay (check/check-proof (assoc opts :total total?) g (:trace res))]
           (is (:proved res) (str "total?=" total?))
           (is (:ok replay) (pr-str replay)))))))
+
+(deftest scalar-fold-over-list-totality
+  (let [[defs own]
+        (prover/definitions
+         [['writ.total-test.folds
+           '[(ns writ.total-test.folds)
+             (defn sum-list [xs] (reduce + 0 xs))
+             (defn throw-before-sum [xs] (let [_ (nth [] 0)] (reduce + 0 xs)))
+             (defn throw-on-elem [xs] (reduce (fn [a x] (if (= x 3) (nth [] 0) (+ a x))) 0 xs))
+             (defn bad-acc-type [xs] (reduce (fn [a x] (if (= x 3) "oops" (+ a x))) 0 xs))
+             (defn throw-on-neg-acc [xs] (reduce (fn [a x] (if (neg? a) (nth [] 0) (+ a x))) 0 xs))]]])
+        check-total (fn [fname]
+                      (let [q (symbol "writ.total-test.folds" (name fname))
+                            prop (list 'forall '[xs (List Nat)] (list 'or (list q 'xs) true))
+                            res (prover/prove-law {:prop prop :defs defs :own own :tenv {}
+                                                   :target 'writ.total-test.folds :total true})
+                            g (sc/goal (tr/context own) '[xs] (list 'or (list q 'xs) true))]
+                        [res g]))]
+    (testing "total scalar fold over (List Nat) is proved symbolically, replays, and hints accumulator"
+      (let [[res g] (check-total 'sum-list)
+            replay (check/check-proof {:defs defs :tenv {} :types '{xs (List Nat)} :total true}
+                                      g (:trace res))]
+        (is (:proved res) (pr-str res))
+        (is (:ok replay) (pr-str replay))
+        (is (str/includes? (:summary res) "generalising the accumulator") (:summary res))))
+    (testing "folds that throw before, throw on an element, break accumulator kind, or depend on acc invariant are not proved total"
+      (doseq [fname '[throw-before-sum throw-on-elem bad-acc-type throw-on-neg-acc]]
+        (let [[res] (check-total fname)]
+          (is (not (:proved res)) (str fname ": " (pr-str res))))))))

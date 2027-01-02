@@ -3,16 +3,16 @@
   defn of the target or the spec applied to values, and the clojure.core
   fns that call back into evaluation."
   (:require [writ.prove.term :as t :refer [head]]
-            [writ.prove.symbolic.state :refer [give-up! step! fresh! define! conj-f throws! record-throw!
+            [writ.prove.symbolic.state :refer [give-up! conj-all step! fresh! define! conj-f throws! record-throw!
                                                path-mark facts! off-path on-path read-pol! with-pol flip-pol
-                                               pruned guarded expand-atoms path-contradicts? flat fold
+                                               pruned guarded expand-atoms path-atoms path-contradicts? flat fold
                                                intern-cached! cached-vars same-term?]]
             [writ.prove.symbolic.value :refer [lit-value alts shape *same* marks unmark merge-values lift lift2
                                                truth int-of guarded-elems note-walk! seq-of opaque-seq?
-                                               check-opaque-seq! concrete opaque-rest]]
+                                               check-opaque-seq! concrete opaque-rest give-up-on-nan!]]
             [writ.prove.symbolic.unbounded :refer [plain-type template max-gen seq-len seq-count seq-nth seq-rest
                                                    seq-append view-of as-view plus?]]
-            [writ.prove.symbolic.vars :refer [witness-key]]
+            [writ.prove.symbolic.vars :refer [witness-key var-value]]
             [writ.prove.symbolic.coll :refer [same-equal with-same ordered amap-lookup run-steps from-concrete
                                               apply-fn]]
             [writ.prove.symbolic.views :refer [negated view-agg]]
@@ -655,6 +655,33 @@
                                    :unchanged unchanged :rest-ok? rest-ok?}))
     (merge-values st (define! st :bool [:= n 0]) init out-nz)))
 
+(defn- seq-scalar-fold
+  "(reduce step-fn init xs) for an opaque seqable (List T) and scalar :int or :bool init:
+  abstract the accumulator to a fresh scalar of the same kind and the element to a fresh
+  value of (:elem-ty xs), run one abstract step on the current path so any reachable throw
+  is recorded, and verify every reachable step result preserves that scalar kind."
+  [st step-fn init xs]
+  (let [kind (cond (contains? init :int) :int
+                   (contains? init :bool) :bool)
+        elem-ty (:elem-ty xs)]
+    (when-not kind
+      (give-up! "reduce over a collection of unknown order"))
+    (give-up-on-nan! elem-ty)
+    (let [acc (if (= :int kind) {:int (fresh! st :int)} {:bool (fresh! st :bool)})
+          facts (atom [])
+          elem (var-value st facts elem-ty (:tenv @st) 'elem)
+          _ (swap! st update :defs conj-all @facts)
+          res (guarded st (fn [a] (apply-fn st step-fn [a elem])) acc)
+          atoms (path-atoms st (:path @st))
+          live (filterv (fn [[g _]] (not (path-contradicts? atoms g))) (alts res))]
+      (when-not (and (seq live)
+                     (every? (fn [[_ v]] (and (map? v) (contains? v kind))) live))
+        (give-up! "reduce over a collection of unknown order"))
+      (swap! st assoc :acc-fold true)
+      (if (= :int kind)
+        {:int (fresh! st :int)}
+        {:bool (fresh! st :bool)}))))
+
 (defn- reduced-from
   "(reduce a b xs)."
   [st a b xs]
@@ -676,6 +703,8 @@
                      (seqv-record-fold st a init xs)
                      (give-up! "reduce over a collection of unknown order")))
               b)
+        (and (:opaque xs) (:seqable xs) (:elem-ty xs))
+        (lift st (fn [init] (seq-scalar-fold st a init xs)) b)
         :else (give-up! "reduce over a collection of unknown order")))
 
 (defn- core-reduce [st _ [a b c :as args]]

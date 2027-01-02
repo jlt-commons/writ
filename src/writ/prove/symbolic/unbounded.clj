@@ -64,7 +64,9 @@
     (do (give-up-on-nan! (second ty))
         (let [here (uf-at st b (conj path :some) :pred args)]
           (union-of st [[[:not here] {:nil true}]
-                        [here {:opaque (uf-at st b (conj path :val) :fn args) :seqable true}]])))
+                        [here {:opaque (uf-at st b (conj path :val) :fn args)
+                               :seqable true
+                               :elem-ty (second ty)}]])))
     (and (seq? ty) (or (= 'Map (first ty)) (kind/index-type? ty)))
     (amap-of st {:id [(:id b) path] :args args} ty)
     :else (give-up! (str "a map of unknown size holding values of type " (pr-str ty)))))
@@ -520,7 +522,11 @@
             Tuple (tuple-fit-shape st v (rest ty))
             Vec (vec-fit-shape st v (second ty))
             Map (map-fit-shape st v ty)
-            List (when (or (:nil v) (and (contains? v :opaque) (or (:seq v) (:seqable v)))) v)
+            List (when (or (:nil v)
+                           (and (contains? v :opaque) (or (:seq v) (:seqable v))
+                                (or (= 'Any (second ty))
+                                    (= (second ty) (some-> (:elem-ty v) loose-type)))))
+                   v)
             nil)))
 
 (defn of-shape?

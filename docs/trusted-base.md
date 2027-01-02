@@ -1254,14 +1254,22 @@ The manifest covers these parts of an end-to-end code claim:
   captured by `:data-cases`, `:list-cases`, or `:induction`. Symbolic
   variables and templates for `(List T)` (`symbolic/vars.clj`,
   `symbolic/unbounded.clj`) model nullability explicitly as a guarded union of
-  `{:nil true}` and `{:opaque ... :seqable true}`, and `fit-shape` accepts
-  `{:nil true}` for `List` slots so `nil?` branches stay reachable and
-  `[:Box nil]` writes remain sound.
-  `prove.clj`, `prove/check.clj`, `prove/scheme.clj`, `symbolic/coll.clj`,
-  `symbolic/evaluate.clj`, `symbolic/fns.clj`, `symbolic/signature.clj`,
-  `symbolic/unbounded.clj`, `symbolic/value.clj`, `symbolic/vars.clj`,
-  `symbolic/views.clj`, `spec/prop.clj`, and `spec/gen.clj` are repinned for
-  this.
+  `{:nil true}` and `{:opaque ... :seqable true :elem-ty T}`, and `fit-shape`
+  accepts `{:nil true}` and compatible `:elem-ty` values for `List` slots so
+  `nil?` branches stay reachable and `[:Box nil]` writes remain sound.
+  `symbolic/evaluate.clj` (`seq-scalar-fold`) handles scalar `:int`/`:bool`
+  `reduce` over typed opaque `(List T)` by running one abstract step on a fresh
+  accumulator and element of `T` on the current path (recording any reachable
+  throw under `:total` and requiring every reachable step result to preserve the
+  scalar kind), returning a fresh scalar of that kind and setting `:acc-fold` so
+  `symbolic.clj` and `prove.clj` emit the `"generalising the accumulator"`
+  summary hint without weakening `check-proof` replay or marking over-approximated
+  goals refuted.
+  `prove.clj`, `prove/check.clj`, `prove/scheme.clj`, `prove/symbolic.clj`,
+  `symbolic/coll.clj`, `symbolic/evaluate.clj`, `symbolic/fns.clj`,
+  `symbolic/signature.clj`, `symbolic/unbounded.clj`, `symbolic/value.clj`,
+  `symbolic/vars.clj`, `symbolic/views.clj`, `spec/prop.clj`, and `spec/gen.clj`
+  are repinned for this.
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.

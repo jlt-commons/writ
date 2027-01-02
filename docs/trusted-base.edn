@@ -160,7 +160,7 @@
   {:path "src/writ/proposition.clj"
    :sha256 "001b415952ad4dc687a42830c30f59ae70a78292de5304df1dc000dcf0a7f8b1"}
   {:path "src/writ/prove.clj"
-   :sha256 "1139854b25c1880c52cf648ff2c452b2b7c29792de3fd73d2e856143deb25884"}
+   :sha256 "758c00224db468fd5f6a94a050da91e463aeabf871f2618bb812f90d039aaf45"}
   {:path "src/writ/prove/check.clj"
    :sha256 "48b5e742770dc9bf94d1cdc2af32f84d06fd339c0d6f79f2474e088f9a33839c"}
   {:path "src/writ/prove/ends.clj"
@@ -194,11 +194,11 @@
   {:path "src/writ/prove/smt.clj"
    :sha256 "001a68b29fd630abc912beeb3413416736a7c9f25fce3fb35bfb4b436eef1393"}
   {:path "src/writ/prove/symbolic.clj"
-   :sha256 "fd896404015da4c38289f0a1e3956d34fb8f10e64cff5503ba68468d2f459f17"}
+   :sha256 "b89ef2eb5f4d5a6a9133303658ff0546b0eab419114c1504523c365b71e9b1eb"}
   {:path "src/writ/prove/symbolic/coll.clj"
    :sha256 "aae12b4138217b097bdca6add62fedb142e60f5b3c00f2a4cf76041d82c2f776"}
   {:path "src/writ/prove/symbolic/evaluate.clj"
-   :sha256 "598becfdd63fe09b71f07c037138753cc51ccc9efad1a36d3b48e758124aa7c4"}
+   :sha256 "f9d656d40d2e2d8c872ff4de5780505ac17be35a143c9fe3f269cd1c6038c2ad"}
   {:path "src/writ/prove/symbolic/fns.clj"
    :sha256 "135c7342e5d5f36e237927866cccb11c2c9a21fe1f36c8c4f05b9d52cb3ccb56"}
   {:path "src/writ/prove/symbolic/signature.clj"
@@ -206,11 +206,11 @@
   {:path "src/writ/prove/symbolic/state.clj"
    :sha256 "5351bb07a46809308aa842b996cacfc014260965592e53eb04ba62fd5703431a"}
   {:path "src/writ/prove/symbolic/unbounded.clj"
-   :sha256 "6cc5e88725d37893a525f2bfe07bd7d1d973fea24e3113f88e16297ee3c71ca9"}
+   :sha256 "9b1c47fff86c669543b30f9461c8687b34096dea35be9af28ae98fa897ac0687"}
   {:path "src/writ/prove/symbolic/value.clj"
    :sha256 "6ed0ad185376d5e1988177a325c8362a3d149102b3693e4bbb41f39065b2138e"}
   {:path "src/writ/prove/symbolic/vars.clj"
-   :sha256 "dd3d7fb9da31991d67e69401d725801b3375a5373080ac310b0e414ee19b4fb5"}
+   :sha256 "caaecbc51b56832fbf244a65906295cd36d5da8ce9023569d18ff72454abae84"}
   {:path "src/writ/prove/symbolic/views.clj"
    :sha256 "bd8986f3a961945185a3e8aaac9abc3f124ac2992b45de6a73e1ee041805ebc8"}
   {:path "src/writ/prove/term.clj"
