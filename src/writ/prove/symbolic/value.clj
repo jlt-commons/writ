@@ -59,10 +59,19 @@
   [s]
   [(boolean (:clj-set s)) (boolean (:distinct s)) (boolean (:ordered s)) (:kind s)])
 
+(defn- vec-tag
+  "When v is a vector headed by a concrete keyword literal, its code; else nil."
+  [v]
+  (when (and (:vec v) (= :vector (:kind v)) (seq (:vec v)))
+    (let [h (first (:vec v))]
+      (when (and (= :keyword (:ctype h)) (integer? (:const h)))
+        (:const h)))))
+
 (defn- merge-key
   "What must agree for two values to merge into one: their shape, a
-  constant's kind so the kinds of an Any stay apart, a map's open tail,
-  and a set's observable collection flags."
+  constant's kind so the kinds of an Any stay apart, a tagged vector's
+  literal keyword head so equal-arity data constructors stay apart, a
+  map's open tail, and a set's observable collection flags."
   [v]
   (cond (contains? v :const) [:const (:ctype v)]
         ;; a record's value and a map that holds no other keys stay apart
@@ -71,6 +80,7 @@
         ;; a seq of chars stays apart from a value of any other kind, so
         ;; what each holds is still asked of the one it is
         (contains? v :opaque) [:opaque (:chars v)]
+        (vec-tag v) [:vec (count (:vec v)) (vec-tag v)]
         :else (shape v)))
 
 (def ^:dynamic *same*
@@ -471,9 +481,13 @@
 (defn num-test
   "The formula of a numeric test of vs.  On an opaque value -- a double, or
   a value it throws on -- the test is some boolean the solver may choose:
-  that only adds models, so a formula valid over them holds."
+  that only adds models, so a formula valid over them holds.  Under :total
+  an opaque value may be a collection or other non-number that throws, so
+  the check gives up."
   [st op vs f]
-  (if (some opaque? vs) (unknown! st op vs :bool) (decided (f))))
+  (if (some opaque? vs)
+    (if (:total @st) (give-up! (str op " on a value of type Any")) (unknown! st op vs :bool))
+    (decided (f))))
 
 (defn compare-int [op a b]
   [op (int-of a) (int-of b)])

@@ -1219,11 +1219,21 @@ The manifest covers these parts of an end-to-end code claim:
   constructor a tagged vector of its field templates, choosing the
   constructor by an uninterpreted tag when there are several), so
   `step-view` under `:total` can check callbacks over collections of data
-  elements (such as `(Vec Alarm)` in `alarms_spec`, #308). `of-shape?`
-  checks `Any`, literal types, and data types strictly (accepting a
-  constructor vector only when its tag, arity, and fields match and its
-  field types add no extra `:defs` facts such as `Nat` or `Or`).
-  `symbolic/unbounded.clj` is repinned for this.
+  elements (such as `(Vec Alarm)` in `alarms_spec`, #308).
+  `writ.spec.prop/conforms-data?` (and `writ.spec.gen/other-keys-in-data`)
+  require `simple-keyword?` on constructor tags so runtime conformance
+  rejects namespaced constructor keywords (such as `:other/Alarm`),
+  matching `data-template`, generators, and `case`. `value/merge-key` keeps
+  vectors with distinct concrete keyword heads apart so equal-arity
+  constructors retain their guarded alternatives, `unbounded/fit-shape`
+  validates both concrete and symbolic constructor tags under their guards
+  and adapts concrete collections written into `Any` slots soundly via
+  `Any`'s `:opaque` alternative (used by `fns/seqv-assoc` for both written
+  values and `:sfx` elements), and `value/num-test` gives up on `:opaque`
+  under `:total` so numeric tests on non-numeric `Any` values cannot be
+  claimed total. `symbolic/unbounded.clj`, `symbolic/value.clj`,
+  `symbolic/fns.clj`, `spec/prop.clj`, and `spec/gen.clj` are repinned for
+  this.
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.

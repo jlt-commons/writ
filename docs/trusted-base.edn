@@ -200,15 +200,15 @@
   {:path "src/writ/prove/symbolic/evaluate.clj"
    :sha256 "223a1342e47eb1314209391165552a696ebb0569a984f702e438bd9d4f5c973b"}
   {:path "src/writ/prove/symbolic/fns.clj"
-   :sha256 "0b616b723c3276e436760cb09f314a445e59b7d2020616e33adce1fabee0e3a7"}
+   :sha256 "0c51fe51dbfaabbea73960fa60a3a75d0124b8da1cec94d99b5009f02c85fb42"}
   {:path "src/writ/prove/symbolic/signature.clj"
    :sha256 "4d07be82dcbbecc96c4e5fbbc6d8fa91d0d25e4d3b9984e7a1c0606f29e7b338"}
   {:path "src/writ/prove/symbolic/state.clj"
    :sha256 "5351bb07a46809308aa842b996cacfc014260965592e53eb04ba62fd5703431a"}
   {:path "src/writ/prove/symbolic/unbounded.clj"
-   :sha256 "a746149e13af42d2d6ebd06653c5d6f3218f1fd9f487c8a40181ad0c5761e339"}
+   :sha256 "bef728df7767c20e6779782ad80c64ab5ba77d9897b45677363da93c651f8f10"}
   {:path "src/writ/prove/symbolic/value.clj"
-   :sha256 "e70ca05639507a17dc904759153adac4b1ffc520f249e8acb2c0290d2a5800e7"}
+   :sha256 "ce0eeed18e3cd8d66e98eb169d2903ea92c97aae13144a412b923e637b06ba3a"}
   {:path "src/writ/prove/symbolic/vars.clj"
    :sha256 "131f71c55946c9238982e495e7a2674412a397f6ed590a0c91b99f2630733c60"}
   {:path "src/writ/prove/symbolic/views.clj"
@@ -290,7 +290,7 @@
   {:path "src/writ/spec/fit.clj"
    :sha256 "7f85ff8692e3336d7027d2cf66fc7926d6ecadeaa35bf0f4c3cc206ca13cfda7"}
   {:path "src/writ/spec/gen.clj"
-   :sha256 "5e1a4bd42fdd9a4e8c8ea2b3845f8108d53a8f5197dcf12958dc6e2e40eb213c"}
+   :sha256 "9c3b4bfc2980ee361c1eff1dab0f81c1219323fed44e8e333395983bcad8012e"}
   {:path "src/writ/spec/generated.clj"
    :sha256 "3d7b839bafd7e33ac6c308673c28a029a75d163e73bf983792f03b931ba087df"}
   {:path "src/writ/spec/graph.clj"
@@ -330,7 +330,7 @@
   {:path "src/writ/spec/probe.clj"
    :sha256 "6fc9180c252c027c94cb62843f275c63f31e81ccce5abcdc56165455bfd93fce"}
   {:path "src/writ/spec/prop.clj"
-   :sha256 "69a8368b00607be6d61356bfd3a032489606a6b981dc8fed1c88b78f6e281eef"}
+   :sha256 "bdc535a5123988c24d336228fcf32522f40eda7425c31a79883bdfb9f7807078"}
   {:path "src/writ/spec/prove.clj"
    :sha256 "6c2dac1b8dc7bf83830f472984276471ce0423f423dc5304018b63702966ea0e"}
   {:path "src/writ/spec/recorded.clj"

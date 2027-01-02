@@ -3,11 +3,12 @@
   built of, the template an element read of one is, slices of a vector, and
   the views that walk every entry."
   (:require [writ.kind :as kind]
-            [writ.prove.symbolic.state :refer [give-up! fresh! define! code! fold]]
+            [writ.prove.symbolic.state :refer [give-up! fresh! define! code! fold
+                                               on-path path-atoms path-contradicts? path-used!]]
             [writ.prove.symbolic.value :refer [ctype-of lit-value identified give-up-on-nan! union-of
-                                               merge-values]]))
+                                               merge-values forced? self-equal? unknown!]]))
 
-(declare template amap-of of-shape? seqv-of)
+(declare template amap-of fit-shape of-shape? seqv-of)
 
 ;; --- maps of any size -------------------------------------------------------------
 ;;
@@ -251,43 +252,103 @@
       (list 'Map (second ty) (loose-type (nth ty 2)))
       :else (apply list (first ty) (map loose-type (rest ty))))))
 
-(defn- record-of-shape?
-  "of-shape?, of a record type."
+(defn- guard-impossible?
+  "Is guard g impossible on the current path, noting that the path was used?"
+  [st g]
+  (cond
+    (false? g) true
+    (path-contradicts? (path-atoms st (:path @st)) g) (do (path-used! st) true)
+    :else (forced? st [:not g])))
+
+(defn- fit-all
+  "fit-shape on each of xs against ty, returning the fitted vector or nil."
+  [st xs ty]
+  (let [ys (mapv #(fit-shape st % ty) xs)]
+    (when (every? some? ys) ys)))
+
+(defn- fit-each
+  "fit-shape pairwise on xs and tys, returning the fitted vector or nil."
+  [st xs tys]
+  (when (= (count xs) (count tys))
+    (let [ys (mapv #(fit-shape st %1 %2) xs tys)]
+      (when (every? some? ys) ys))))
+
+(defn- fit-union
+  "fit-shape on a :union value, dropping alternatives whose guard is
+  impossible on the current path and failing if any reachable one does not fit."
+  [st gvs ty]
+  (loop [rem gvs, acc []]
+    (if-let [[g alt] (first rem)]
+      (if-let [fitted (fit-shape st alt ty)]
+        (recur (next rem) (conj acc [g fitted]))
+        (when (guard-impossible? st g)
+          (recur (next rem) acc)))
+      (union-of st acc))))
+
+(defn- record-has-required?
+  "Does map value v have an unconditional entry for every non-Opt key of ty?"
   [st v ty]
-  (and (:map v)
-       (every? (fn [[_ k _]] (integer? (or (:const k) (:int k)))) (:map v))
-       (every? (fn [[k kt]]
-                 (let [opt? (and (seq? kt) (= 'Opt (first kt)))
-                       here (filter (fn [[p k2 _]] (and (not (false? p)) (= k2 (lit-value st k)))) (:map v))]
-                   (and (or opt? (some (comp true? first) here))
-                        (every? (fn [[_ _ x]] (of-shape? st x kt)) here))))
-               ty)))
+  (every? (fn [[k kt]]
+            (let [opt? (and (seq? kt) (= 'Opt (first kt)))
+                  lk (lit-value st k)]
+              (or opt? (some (fn [[p k2 _]] (and (true? p) (= k2 lk))) (:map v)))))
+          ty))
 
-(defn- all-of-shape? [st xs ty]
-  (every? #(of-shape? st % ty) xs))
+(defn- fit-record-entry
+  "fit-shape for one entry [p k2 x] of a record value against by-key."
+  [st by-key [p k2 x :as entry]]
+  (if-let [kt (when-not (false? p) (get by-key k2))]
+    (when-let [x' (if (true? p)
+                    (fit-shape st x kt)
+                    (on-path st p #(fit-shape st x kt)))]
+      [p k2 x'])
+    entry))
 
-(defn- tuple-of-shape?
-  "of-shape?, of a (Tuple ...) of types tys."
+(defn- record-fit-shape
+  "fit-shape, of a record type."
+  [st v ty]
+  (when (and (:map v)
+             (every? (fn [[_ k _]] (integer? (or (:const k) (:int k)))) (:map v))
+             (record-has-required? st v ty))
+    (let [by-key (into {} (for [[k kt] ty] [(lit-value st k) kt]))
+          es (mapv #(fit-record-entry st by-key %) (:map v))]
+      (when (every? some? es)
+        (assoc v :map es)))))
+
+(defn- tuple-fit-shape
+  "fit-shape, of a (Tuple ...) of types tys."
   [st v tys]
-  (and (:vec v) (= :vector (:kind v)) (= (count (:vec v)) (count tys))
-       (every? true? (map #(boolean (of-shape? st %1 %2)) (:vec v) tys))))
+  (when (and (:vec v) (= :vector (:kind v)))
+    (when-let [xs (fit-each st (:vec v) tys)]
+      (assoc v :vec xs))))
 
-(defn- vec-of-shape?
-  "of-shape?, of a (Vec et)."
+(defn- vec-fit-shape
+  "fit-shape, of a (Vec et)."
   [st v et]
-  (or (and (:vec v) (= :vector (:kind v)) (all-of-shape? st (:vec v) et))
-      (and (:seqv v) (= :vector (:kind (:seqv v)))
-           (= et (loose-type (:et (:seqv v))))
-           (all-of-shape? st (:sfx (:seqv v)) et))))
+  (cond
+    (and (:vec v) (= :vector (:kind v)))
+    (when-let [xs (fit-all st (:vec v) et)]
+      (assoc v :vec xs))
+    (and (:seqv v) (= :vector (:kind (:seqv v)))
+         (= et (loose-type (:et (:seqv v)))))
+    (when-let [xs (fit-all st (:sfx (:seqv v)) et)]
+      (assoc-in v [:seqv :sfx] xs))))
 
-(defn- map-of-shape?
-  "of-shape?, of a (Map K V) ty."
+(defn- map-fit-shape
+  "fit-shape, of a (Map K V) ty."
   [st v ty]
-  (let [{:keys [kt vt index stores]} (:amap v)]
-    (and (:amap v)
-         (= ty (if index (list 'Map (loose-type kt) (loose-type vt)) (loose-type (list 'Map kt vt))))
-         (all-of-shape? st (map second stores) (second ty))
-         (all-of-shape? st (map #(nth % 3) (remove (comp false? #(nth % 2)) stores)) (nth ty 2)))))
+  (when (:amap v)
+    (let [{:keys [kt vt index stores]} (:amap v)]
+      (when (= ty (if index (list 'Map (loose-type kt) (loose-type vt)) (loose-type (list 'Map kt vt))))
+        (let [ss (mapv (fn [[g k p w]]
+                         (when-let [k' (fit-shape st k (second ty))]
+                           (if (false? p)
+                             [g k' p w]
+                             (when-let [w' (fit-shape st w (nth ty 2))]
+                               [g k' p w']))))
+                       stores)]
+          (when (every? some? ss)
+            (assoc-in v [:amap :stores] ss)))))))
 
 (defn- unconstrained-type?
   "Does template for ty add no facts to :defs beyond its value's shape?"
@@ -309,55 +370,111 @@
         false)
       :else false)))
 
-(defn- data-of-shape?
-  "of-shape?, of a non-recursive parameterless data type ty."
-  [st v ty]
-  (let [tenv (:tenv @st)
-        ctors (get-in tenv [ty :ctors])]
-    (boolean
-      (and (:vec v) (= :vector (:kind v)) (seq (:vec v))
-           (let [[tag & fields] (:vec v)]
-             (and (= :keyword (:ctype tag)) (integer? (:const tag))
-                  (some (fn [[c info]]
-                          (let [ftys (:fields info)]
-                            (and (= (:const tag) (get (:codes @st) (keyword (str c))))
-                                 (= (count fields) (count ftys))
-                                 (every? #(unconstrained-type? tenv #{ty} %) ftys)
-                                 (every? true? (map #(boolean (of-shape? st %1 (loose-type %2))) fields ftys)))))
-                        ctors)))))))
+(defn- fit-ctor-fields
+  "fit-shape for one constructor's fields against its declared types."
+  [st tenv ty fields ftys]
+  (when (and (= (count fields) (count ftys))
+             (every? #(unconstrained-type? tenv #{ty} %) ftys))
+    (fit-each st fields (map loose-type ftys))))
 
-(defn- scalar-of-shape?
-  "of-shape?, of a type named by a symbol."
+(defn- data-fit-symbolic-tag
+  "fit-shape for a data value whose constructor tag is a symbolic keyword term."
+  [st v ty tenv ctors tag-term fields]
+  (let [matching (filterv (fn [[_ info]]
+                            (let [ftys (:fields info)]
+                              (and (= (count fields) (count ftys))
+                                   (every? #(unconstrained-type? tenv #{ty} %) ftys))))
+                          (sort-by (comp str key) ctors))]
+    (when (seq matching)
+      (let [coded (mapv (fn [[c info]] [(code! st (keyword (str c))) (:fields info)]) matching)
+            valid (into [:or false] (map (fn [[ck _]] [:= tag-term ck]) coded))]
+        (when (forced? st valid)
+          (loop [rem coded, acc []]
+            (if-let [[ck ftys] (first rem)]
+              (let [g [:= tag-term ck]]
+                (if (guard-impossible? st g)
+                  (recur (next rem) acc)
+                  (when-let [fitted (on-path st g #(fit-each st fields (map loose-type ftys)))]
+                    (recur (next rem)
+                           (conj acc [g (assoc v :vec (into [{:const ck :ctype :keyword}] fitted))])))))
+              (union-of st acc))))))))
+
+(defn- data-fit-concrete-tag
+  "fit-shape for a data value whose constructor tag is a concrete keyword code."
+  [st v ty tenv ctors tag fields]
+  (some (fn [[c info]]
+          (when (= (:const tag) (get (:codes @st) (keyword (str c))))
+            (when-let [fitted (fit-ctor-fields st tenv ty fields (:fields info))]
+              (assoc v :vec (into [tag] fitted)))))
+        ctors))
+
+(defn- data-fit-shape
+  "fit-shape, of a non-recursive parameterless data type ty."
+  [st v ty]
+  (when (and (:vec v) (= :vector (:kind v)) (seq (:vec v)))
+    (let [tenv (:tenv @st)
+          ctors (get-in tenv [ty :ctors])
+          [tag & fields] (:vec v)]
+      (when (= :keyword (:ctype tag))
+        (if (integer? (:const tag))
+          (data-fit-concrete-tag st v ty tenv ctors tag fields)
+          (data-fit-symbolic-tag st v ty tenv ctors (:const tag) fields))))))
+
+(defn- opaque-coll-value
+  "A sound opaque representation of a collection value written into an Any slot."
+  [st v]
+  {:opaque (if (self-equal? v) (unknown! st ::opaque-coll v :int) (fresh! st :int))})
+
+(defn- any-fit-shape
+  "fit-shape, of Any: scalars and opaque values pass directly; concrete
+  collections are represented soundly via Any's opaque alternative."
+  [st v]
+  (cond
+    (or (contains? v :int) (contains? v :const) (contains? v :bool) (:nil v) (contains? v :opaque)) v
+    (or (:vec v) (:map v) (:set v) (:amap v) (:seqv v) (:mmap v)) (opaque-coll-value st v)
+    :else nil))
+
+(defn- scalar-fit-shape
+  "fit-shape, of a type named by a symbol."
   [st v ty]
   (case ty
-    Int (contains? v :int)
-    Bool (contains? v :bool)
+    Int (when (contains? v :int) v)
+    Bool (when (contains? v :bool) v)
     (Keyword String Char Symbol)
-    (= (:ctype v) ('{Keyword :keyword String :string Char :char Symbol :symbol} ty))
-    Any (or (contains? v :int) (contains? v :const) (contains? v :bool) (:nil v) (contains? v :opaque))
+    (when (= (:ctype v) ('{Keyword :keyword String :string Char :char Symbol :symbol} ty)) v)
+    Any (any-fit-shape st v)
     (if (and (seq (get-in (:tenv @st) [ty :ctors])) (empty? (:params (get (:tenv @st) ty))))
-      (data-of-shape? st v ty)
+      (data-fit-shape st v ty)
       ;; of a type no template reads an element is never looked at
-      true)))
+      v)))
+
+(defn fit-shape
+  "Value v adapted to fit a template of loose-type ty, or nil when v may
+  not be of that shape.  An element read of a base is of its type, so a
+  base must not be said to hold a value that is not; concrete collections
+  written into an Any slot are represented soundly via Any's opaque
+  alternative."
+  [st v ty]
+  (cond
+    (= :bottom v) :bottom
+    (:union v) (fit-union st (:union v) ty)
+    (symbol? ty) (scalar-fit-shape st v ty)
+    (kind/literal-type? ty) (when (= v (lit-value st ty)) v)
+    (record-type? ty) (record-fit-shape st v ty)
+    :else (case (when (seq? ty) (first ty))
+            Opt (if (:nil v) v (fit-shape st v (second ty)))
+            Tuple (tuple-fit-shape st v (rest ty))
+            Vec (vec-fit-shape st v (second ty))
+            Map (map-fit-shape st v ty)
+            List (when (contains? v :opaque) v)
+            nil)))
 
 (defn of-shape?
   "Is every value v may be one a template of loose-type ty can stand for?
   An element read of a base is of its type, so a base must not be said to
   hold a value that is not."
   [st v ty]
-  (cond
-    (= :bottom v) true
-    (:union v) (all-of-shape? st (map second (:union v)) ty)
-    (symbol? ty) (scalar-of-shape? st v ty)
-    (kind/literal-type? ty) (= v (lit-value st ty))
-    (record-type? ty) (record-of-shape? st v ty)
-    :else (case (when (seq? ty) (first ty))
-            Opt (or (:nil v) (of-shape? st v (second ty)))
-            Tuple (tuple-of-shape? st v (rest ty))
-            Vec (vec-of-shape? st v (second ty))
-            Map (map-of-shape? st v ty)
-            List (contains? v :opaque)
-            false)))
+  (boolean (fit-shape st v ty)))
 
 (defn seqv-of
   "A vector of unknown length of elements of type et over base b, whole."

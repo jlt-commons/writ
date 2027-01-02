@@ -10,7 +10,7 @@
                                                opaque-seq? num-test compare-int literal-ite? through-defs
                                                scale-ite unknown! kind-is? sequential-value? map-value?
                                                opaque-count opaque-rest opaque-seq]]
-            [writ.prove.symbolic.unbounded :refer [loose-type of-shape? seq-elem seq-count within! seq-nth seq-first
+            [writ.prove.symbolic.unbounded :refer [loose-type fit-shape seq-elem seq-count within! seq-nth seq-first
                                                    seq-rest seq-last seq-append view-of as-view range-view
                                                    note-compare! plus?]]
             [writ.prove.symbolic.vars :refer [each-alt opaque-first]]
@@ -592,11 +592,17 @@
           y {:seqv {:base b :off 0 :len n :sfx [] :kind :vector :et et}}
           in (within! st k n)
           mark (path-mark st)
-          w (on-path st in
-              (fn [] (pruned st
-                       (fn [] (lift st (fn [z] (if (of-shape? st z et) z
-                                                   (give-up! "a vector given an element of another type")))
-                                    v)))))
+          fit-elem (fn [val]
+                     (lift st (fn [z] (or (fit-shape st z et)
+                                          (give-up! "a vector given an element of another type")))
+                           val))
+          fitted (on-path st in
+                   (fn [] (pruned st
+                            (fn [] [(fit-elem v)
+                                    (if (seq (:sfx (:seqv x)))
+                                      (update-in x [:seqv :sfx] #(mapv fit-elem %))
+                                      x)]))))
+          [w x'] (if (= :bottom fitted) [:bottom x] fitted)
           ;; w is v on this path only, when the path left some of v out
           at (if (= mark (path-mark st)) true (into [:and in] (:path @st)))]
       (swap! st update :prefixes (fnil conj [])
@@ -604,7 +610,7 @@
               :fact (with-same (fn [j] [:=> (conj-f at [:and [:<= 0 j] [:< j n]])
                              (truth (lift2 st (fn [p q] {:bool (equal st p q)})
                                            (seq-elem st y j)
-                                           (merge-values st (define! st :bool [:= j k]) w (second (seq-nth st x j)))))]))})
+                                           (merge-values st (define! st :bool [:= j k]) w (second (seq-nth st x' j)))))]))})
       (record-throw! st [:not [:and [:<= 0 k] [:<= k n]]])
       (merge-values st in (if (= :bottom w) :bottom y)
                     (merge-values st (define! st :bool [:= k n]) (seq-append x [v]) :bottom)))))

@@ -492,4 +492,73 @@
           "assoc of negative field into (Vec Item) with Nat field")
       (is (not (prove-total '(forall [t (Vec Node)]
                                (or (filterv (fn [x] (case (first x) :Leaf true :Branch false)) t) true))))
-          "recursive data type gives up cleanly"))))
+          "recursive data type gives up cleanly"))
+    (testing "equal-arity constructor round-trip and symbolic-tag assoc"
+      (is (prove-total '(forall [t (Vec Ev)]
+                          (=> (pos? (count t))
+                              (or (filterv (fn [x] (case (first x)
+                                                     :Ping (pos? (second x))
+                                                     :Pong (string? (second x))))
+                                           (assoc t 0 (nth t 0)))
+                                  true))))
+          "round-trip (assoc t 0 (nth t 0)) over equal-arity constructors")
+      (is (prove-total '(forall [t (Vec Ev)]
+                          (=> (pos? (count t))
+                              (= (nth (assoc t 0 (nth t 0)) 0) (nth t 0))))
+                       :total false)
+          "round-trip equality after assoc over equal-arity constructors")
+      (is (prove-total '(forall [t (Vec Ev)]
+                          (forall [c Bool]
+                            (=> (pos? (count t))
+                                (or (filterv (fn [x] (case (first x)
+                                                       :Ping (pos? (second x))
+                                                       :Pong (string? (second x))))
+                                             (assoc t 0 (if c [:Ping 1] [:Pong "a"])))
+                                    true)))))
+          "assoc of conditional equal-arity constructors")
+      (is (prove-total '(forall [t (Vec Ev)]
+                          (=> (pos? (count t))
+                              (let [e (nth t 0)]
+                                (or (filterv (fn [x] (case (first x)
+                                                       :Ping (pos? (second x))
+                                                       :Pong (string? (second x))))
+                                             (assoc t 0 [(first e) (second e)]))
+                                    true)))))
+          "assoc with reconstructed symbolic tag and guarded field")
+      (is (not (prove-total '(forall [t (Vec Ev)]
+                               (forall [c Bool]
+                                 (=> (pos? (count t))
+                                     (or (filterv (fn [x] (case (first x)
+                                                            :Ping (pos? (second x))
+                                                            :Pong (string? (second x))))
+                                                  (assoc t 0 [(if c :Ping :Pong) 1]))
+                                         true))))))
+          "symbolic tag with wrong field type for one branch stays refused"))
+    (testing "concrete collection writes into Any fields"
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (=> (pos? (count t))
+                              (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k] x] (not= k 0))))
+                                           (assoc t 0 [:Alarm {:id 1} nil]))
+                                  true))))
+          "assoc with map in Any field")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (=> (pos? (count t))
+                              (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k v] x] (and (not= k 0) (some? v)))))
+                                           (assoc t 0 [:Alarm [1 {:a 2}] #{:k}]))
+                                  true))))
+          "assoc with nested vector/map/set in Any fields")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (=> (pos? (count t))
+                              (not= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0)) 42)))
+                       :total false)
+          "collection written to Any field is distinct from scalar")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (=> (pos? (count t))
+                              (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k] x] (not= k 0))))
+                                           (assoc (conj t [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]))
+                                  true))))
+          "assoc after conj with collection in Any field")
+      (is (not (prove-total '(forall [t (Vec Alarm)]
+                               (=> (pos? (count t))
+                                   (or (pos? (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0))) true)))))
+          "numeric test on collection written to Any field stays refused under :total"))))
