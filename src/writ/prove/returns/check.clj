@@ -61,7 +61,8 @@
 (def ^:private whole-valued
   "The clojure.core fns whose value, when they return, holds nothing put
   off that may throw, their arguments holding nothing such."
-  '#{first second last nth get seq next vec vector list conj assoc dissoc merge hash-map keys vals sort identity})
+  '#{first second last butlast nth get get-in seq next vec vector list conj assoc assoc-in
+     dissoc disj merge hash-map array-map hash-set set keys vals key val sort subvec zipmap identity})
 
 (defn- ran-whole?
   "Did call t, whose first k parts are its head and name, run, with all its
@@ -99,6 +100,20 @@
               ctx [[:call '<= lo x] [:call '< x hi]]))
     ctx))
 
+(declare fn-returns?)
+
+(defn- comp-returns?
+  "Does (comp f1 ... fk) return at arguments of types tys, the last an
+  element of coll?"
+  [ctx calls depth fs tys coll]
+  (cond (empty? fs) (= 1 (count tys))
+        (= 1 (count fs)) (fn-returns? ctx calls depth (first fs) tys coll)
+        :else (loop [g (peek fs), more (rseq (pop fs)), arg-tys tys, c coll]
+                (and (fn-returns? ctx calls depth g arg-tys c)
+                     (if (empty? more)
+                       true
+                       (recur (first more) (next more) [(infer/fn-type ctx g arg-tys)] nil))))))
+
 (defn- fn-returns?
   "Does f, a fn as a term, return at arguments of types tys, the last an
   element of coll?"
@@ -110,8 +125,13 @@
           (= :dfn (head f)) (whole? ctx calls (into [:app (second f)] vars) depth)
           (= :fn (head f)) (and (= (count (second f)) (count tys))
                                 (whole? ctx calls (t/subst (nth f 2) (zipmap (second f) vars)) depth))
-          ;; a set called, as some's is
-          (= :call (head f)) (and (= 'hash-set (second f)) (= 1 (count tys)) (whole? ctx calls f depth))
+          (= :lit (head f)) (and (keyword? (second f)) (<= 1 (count tys) 2))
+          (= :call (head f))
+          (case (second f)
+            hash-set (and (= 1 (count tys)) (whole? ctx calls f depth))
+            complement (and (= 3 (count f)) (fn-returns? ctx calls depth (nth f 2) tys coll))
+            comp (comp-returns? ctx calls depth (subvec f 2) tys coll)
+            false)
           :else false)))
 
 (defn- counts
@@ -209,6 +229,21 @@
                  (core/returns? ctx f args #(fn-returns? ctx calls depth %1 %2 %3))
                  (app-returns? ctx calls f args depth))))))
 
+(defn- applied-call-returns?
+  "Does applying a computed core fn value f (hash-set, complement or comp)
+  to args return?"
+  [ctx calls f args depth]
+  (case (second f)
+    hash-set (= 1 (count args))
+    complement (and (= 3 (count f)) (whole? ctx calls (into [:ap (nth f 2)] args) depth))
+    comp (let [fs (subvec f 2)]
+           (cond (empty? fs) (= 1 (count args))
+                 (= 1 (count fs)) (whole? ctx calls (into [:ap (first fs)] args) depth)
+                 :else (whole? ctx calls
+                               (reduce (fn [acc g] [:ap g acc]) (into [:ap (peek fs)] args) (rseq (pop fs)))
+                               depth)))
+    false))
+
 (defn- applied-returns? [ctx calls [_ f & args :as t] depth]
   (and (every? #(whole? ctx calls % depth) (rest t))
        (or (ran-whole? ctx calls 1 t depth)
@@ -217,6 +252,8 @@
              :cfn (whole? ctx calls (into [:call (second f)] args) depth)
              :fn (and (= (count (second f)) (count args)) (pos? depth)
                       (whole? ctx calls (t/subst (nth f 2) (zipmap (second f) args)) (dec depth)))
+             :lit (and (keyword? (second f)) (<= 1 (count args) 2))
+             :call (applied-call-returns? ctx calls f args depth)
              false))))
 
 (defn- if-returns? [ctx calls [_ c then else] depth]

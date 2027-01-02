@@ -25,6 +25,16 @@
     :econs (some->> (list-items (nth e 2)) (cons (nth e 1)))
     nil))
 
+(defn seq-items
+  "The element terms of a literal sequence term x (nil, [:sq ...], vector or
+  list call), or nil when x is open."
+  [x]
+  (case (head x)
+    :nil []
+    :sq (some-> (list-items (second x)) vec)
+    :call (when (contains? '#{vector list} (second x)) (subvec x 2))
+    nil))
+
 (defn- constructed-type
   "The data type of which a literal sequence with these items is a value."
   [ctx items]
@@ -123,7 +133,7 @@
 (defn- vec-of [ty] (list 'Vec ty))
 
 (defn- first-type [ctx [x] [ty]]
-  (if (ty/sequence? ty)
+  (if (ty/collection? ty)
     (some-elem ctx x ty)
     (or (k/term-type ctx [:call 'nth x [:lit 0]])
         (cond (ty/tuple-type? ty) (second ty)
@@ -131,12 +141,15 @@
         'Any)))
 
 (defn- second-type [ctx [x] [ty]]
-  (if (ty/seq-type? ty)
+  (if (ty/collection? ty)
     (ty/join 'Nil (ty/elem ty))
-    (or (k/term-type ctx [:call 'nth x [:lit 1]]) (field-type ctx x 1) 'Any)))
+    (or (k/term-type ctx [:call 'nth x [:lit 1]])
+        (when (and (ty/tuple-type? ty) (< 2 (count ty))) (nth ty 2))
+        (field-type ctx x 1)
+        'Any)))
 
 (defn- last-type [ctx [x] [ty]]
-  (if (ty/sequence? ty) (some-elem ctx x ty) 'Any))
+  (if (ty/collection? ty) (some-elem ctx x ty) 'Any))
 
 (defn- part-type
   "The type of element i of x, a tuple or a value of a data type."
@@ -157,10 +170,35 @@
 
 (defn- get-type [ctx [m k default] [ty]]
   (cond (and (map? ty) (= :lit (head k)) (contains? ty (second k))) (get ty (second k))
-        (not (ty/map-of? ty)) 'Any
-        default (ty/join (nth ty 2) (type-of ctx default))
-        (true-at? ctx [:call 'contains? m k]) (nth ty 2)
-        :else (ty/join 'Nil (nth ty 2))))
+        (= 'Nil ty) (if default (type-of ctx default) 'Nil)
+        (ty/map-of? (ty/bare ty))
+        (let [v (nth (ty/bare ty) 2)]
+          (cond default (ty/join v (type-of ctx default))
+                (and (ty/map-of? ty) (true-at? ctx [:call 'contains? m k])) v
+                :else (ty/join 'Nil v)))
+        (ty/set-of? (ty/bare ty))
+        (let [e (second (ty/bare ty))]
+          (if default (ty/join e (type-of ctx default)) (ty/join 'Nil e)))
+        :else 'Any))
+
+(defn- get-in-step
+  "One step of get-in along key k from [cur missed?]; nil when open."
+  [[cur missed?] k]
+  (let [b (ty/bare cur)]
+    (cond (or (= 'None cur) (= 'Nil b)) ['None true]
+          (and (map? b) (= :lit (head k)) (contains? b (second k)))
+          [(get b (second k)) (or missed? (ty/maybe-type? cur))]
+          (ty/map-of? b) [(nth b 2) true]
+          :else nil)))
+
+(defn- get-in-type [ctx [_ ks default] [m-ty]]
+  (let [path (seq-items ks)]
+    (cond (nil? path) 'Any
+          (empty? path) m-ty
+          :else
+          (if-let [[cur missed?] (reduce #(or (get-in-step %1 %2) (reduced nil)) [m-ty false] path)]
+            (if missed? (ty/join cur (if default (type-of ctx default) 'Nil)) cur)
+            'Any))))
 
 (def ^:private empty-map '(Map None None))
 (def ^:private any-map '(Map Any Any))
@@ -171,6 +209,17 @@
   [m kvs]
   (reduce (fn [[_ k v] [k2 v2]] (list 'Map (ty/join k k2) (ty/join v v2))) m (partition 2 kvs)))
 
+(defn- assoc-one
+  "The type of (assoc m k v) when m has type m-ty and k, v have k-ty, v-ty."
+  [m-ty k k-ty v-ty]
+  (let [b (ty/bare m-ty)]
+    (cond (map? m-ty) (if (and (= :lit (head k)) (contains? m-ty (second k)) (ty/fits? v-ty (get m-ty (second k))))
+                        m-ty any-map)
+          (map? b) any-map
+          (ty/map-of? b) (with-entries b [k-ty v-ty])
+          (= 'Nil b) (with-entries empty-map [k-ty v-ty])
+          :else 'Any)))
+
 (defn- assoc-type [ctx [_ & kvs] [ty & tys]]
   (let [kept? (fn [[k v]] (and (= :lit (head k)) (contains? ty (second k))
                                (ty/fits? (type-of ctx v) (get ty (second k)))))]
@@ -179,9 +228,36 @@
           (= 'Nil ty) (with-entries empty-map tys)
           :else 'Any)))
 
+(defn- update-type [ctx [m k f & _ :as args] [m-ty k-ty _ & more-tys]]
+  (if (and (<= 3 (count args)) (ty/mapping? m-ty))
+    (assoc-one m-ty k k-ty (fn-type ctx f (into [(call-type ctx 'get [m k])] more-tys)))
+    'Any))
+
+(defn- assoc-in-type [ctx [_ ks v] [m-ty _ v-ty]]
+  (if (ty/mapping? m-ty)
+    (let [path (seq-items ks)]
+      (if (= 1 (count path))
+        (assoc-one m-ty (first path) (type-of ctx (first path)) v-ty)
+        any-map))
+    'Any))
+
+(defn- update-in-type [ctx [m ks f & _ :as args] [m-ty _ _ & more-tys]]
+  (if (and (<= 3 (count args)) (ty/mapping? m-ty))
+    (let [path (seq-items ks)]
+      (if (= 1 (count path))
+        (let [k (first path)]
+          (assoc-one m-ty k (type-of ctx k) (fn-type ctx f (into [(call-type ctx 'get [m k])] more-tys))))
+        any-map))
+    'Any))
+
 (defn- dissoc-type [_ _ [ty]]
   (cond (or (= 'Nil ty) (ty/map-of? ty)) ty
         (map? ty) any-map
+        :else 'Any))
+
+(defn- disj-type [_ args [ty]]
+  (cond (= 1 (count args)) ty
+        (or (= 'Nil ty) (ty/set-of? (ty/bare ty))) ty
         :else 'Any))
 
 (defn- merge-type [_ _ tys]
@@ -192,6 +268,31 @@
           (empty? maps) 'Nil
           (some ty/map-of? tys) (ty/join-all maps)
           :else (ty/maybe (ty/join-all maps)))))
+
+(defn- map-val-type [ty]
+  (let [b (ty/bare ty)]
+    (cond (contains? '#{Nil None} b) 'None
+          (ty/map-of? b) (nth b 2)
+          :else 'Any)))
+
+(defn- merge-with-type [ctx [f & _ :as args] [_ & m-tys]]
+  (cond (= 1 (count args)) 'Nil
+        (= 2 (count args)) (if (ty/mapping? (first m-tys)) (first m-tys) 'Any)
+        (not (every? ty/mapping? m-tys)) 'Any
+        :else
+        (let [maps (remove #(contains? '#{Nil None} %) (map #(let [b (ty/bare %)] (if (map? b) any-map b)) m-tys))]
+          (if (empty? maps)
+            'Nil
+            (let [k-ty (ty/join-all (map second maps))
+                  v-ty (reduce (fn [acc m-ty]
+                                 (let [v2 (map-val-type m-ty)]
+                                   (if (or (= 'None acc) (= 'None v2))
+                                     (ty/join acc v2)
+                                     (ty/join (ty/join acc v2) (fn-type ctx f [acc v2])))))
+                               (map-val-type (first m-tys))
+                               (rest m-tys))
+                  res (list 'Map k-ty v-ty)]
+              (if (some #(or (ty/map-of? %) (map? %)) m-tys) res (ty/maybe res)))))))
 
 (defn- entries-type
   "The type of keys, i 1, or vals, i 2."
@@ -204,7 +305,59 @@
                 :else 'Int)))
 
 (defn- conj-type [_ _ [ty & tys]]
-  (if (ty/seq-type? ty) (vec-of (ty/join-all (cons (second ty) tys))) 'Any))
+  (cond (ty/seq-type? ty) (vec-of (ty/join-all (cons (second ty) tys)))
+        (ty/set-of? ty) (list 'Set (ty/join-all (cons (second ty) tys)))
+        :else 'Any))
+
+(defn- xform-elem
+  "The element type produced by transducer xf given input element type e."
+  [ctx xf e]
+  (if (= :call (head xf))
+    (let [[_ f & args] xf]
+      (case f
+        map (if (= 1 (count args)) (fn-type ctx (first args) [e]) 'Any)
+        (filter remove take drop) (if (= 1 (count args)) e 'Any)
+        distinct (if (empty? args) e 'Any)
+        keep (if (= 1 (count args))
+               (let [r (fn-type ctx (first args) [e])] (if (= 'Nil r) 'None (ty/bare r)))
+               'Any)
+        map-indexed (if (= 1 (count args)) (fn-type ctx (first args) ['Nat e]) 'Any)
+        mapcat (if (= 1 (count args)) (ty/elem (fn-type ctx (first args) [e])) 'Any)
+        comp (reduce #(xform-elem ctx %2 %1) e args)
+        'Any))
+    'Any))
+
+(defn- into-type [ctx args tys]
+  (case (count args)
+    0 '(Vec None)
+    1 (first tys)
+    (2 3)
+    (let [to-ty (first tys)
+          from-e (ty/elem (peek tys))
+          e (if (= 3 (count args)) (xform-elem ctx (second args) from-e) from-e)]
+      (cond (and (ty/seq-type? to-ty) (= 'Vec (first to-ty))) (vec-of (ty/join (second to-ty) e))
+            (or (ty/seq-type? to-ty) (= 'Nil to-ty)) (list 'List (ty/join (ty/elem to-ty) e))
+            (ty/set-of? to-ty) (list 'Set (ty/join (second to-ty) e))
+            (ty/map-of? to-ty)
+            (let [eb (ty/bare e)]
+              (cond (contains? '#{Nil None} eb) to-ty
+                    (or (ty/entry-of? eb) (ty/map-of? eb))
+                    (list 'Map (ty/join (nth to-ty 1) (nth eb 1)) (ty/join (nth to-ty 2) (nth eb 2)))
+                    :else any-map))
+            (map? to-ty) any-map
+            :else 'Any))
+    'Any))
+
+(defn- keyword-type [_ args [ty]]
+  (case (count args)
+    1 (cond (contains? '#{Keyword String Symbol} ty) 'Keyword
+            (= 'Nil ty) 'Nil
+            :else '(Maybe Keyword))
+    2 'Keyword
+    'Any))
+
+(defn- entry-part [i]
+  (fn [_ _ [ty]] (if (ty/entry-of? ty) (nth ty i) 'Any)))
 
 (defn- apply-type [_ args [_ ty]]
   (let [e (ty/elem ty)]
@@ -242,24 +395,41 @@
                  every? not-any? contains? boolean integer? keyword? string? true? false?]
                (constantly 'Bool))
     (same-type '[+ * max min inc] numbers)
-    (same-type '[- dec quot rem mod] integers)
+    (same-type '[- dec quot rem mod bit-shift-left bit-shift-right] integers)
     (same-type '[list vector] (fn [_ _ tys] (vec-of (ty/join-all tys))))
-    (same-type '[filter filterv remove take drop] (fn [_ _ [_ ty]] (vec-of (ty/elem ty))))
-    (same-type '[vec rest reverse distinct sort] (fn [_ _ [ty]] (vec-of (ty/elem ty))))
+    (same-type '[filter filterv remove take drop] (fn [_ args [_ ty]] (if (= 2 (count args)) (vec-of (ty/elem ty)) 'Any)))
+    (same-type '[vec rest reverse sort subvec] (fn [_ _ [ty]] (vec-of (ty/elem ty))))
     (same-type '[seq next] (fn [_ _ [ty]] (list 'Ne (ty/elem ty))))
-    (same-type '[map mapv keep] (fn [ctx args tys] (vec-of (applied-to ctx args tys))))
+    (same-type '[map mapv keep] (fn [ctx args tys] (if (= 2 (count args)) (vec-of (applied-to ctx args tys)) 'Any)))
     (same-type '[hash-map array-map] (fn [_ _ tys] (with-entries empty-map tys)))
     {'count (constantly 'Nat)
      'str (constantly 'String)
-     'mapcat (fn [ctx args tys] (vec-of (ty/elem (applied-to ctx args tys))))
+     'name (constantly 'String)
+     'keyword keyword-type
+     'distinct (fn [_ args [ty]] (if (= 1 (count args)) (vec-of (ty/elem ty)) 'Any))
+     'butlast (fn [_ _ [ty]] (list 'List (ty/elem ty)))
+     'hash-set (fn [_ _ tys] (list 'Set (ty/join-all tys)))
+     'set (fn [_ _ [ty]] (list 'Set (ty/elem ty)))
+     'disj disj-type
+     'mapcat (fn [ctx args tys] (if (= 2 (count args)) (vec-of (ty/elem (applied-to ctx args tys))) 'Any))
+     'map-indexed (fn [ctx args [_ ty]]
+                    (if (= 2 (count args)) (vec-of (fn-type ctx (first args) ['Nat (ty/elem ty)])) 'Any))
+     'sort-by (fn [_ args tys] (if (<= 2 (count args) 3) (vec-of (ty/elem (peek tys))) 'Any))
      'cons (fn [_ _ [x ty]] (vec-of (ty/join x (ty/elem ty))))
      'concat (fn [_ _ tys] (vec-of (ty/join-all (map ty/elem tys))))
      'conj conj-type
+     'into into-type
      'range range-type
      'repeat (fn [_ _ [_ ty]] (vec-of ty))
      'first first-type, 'second second-type, 'last last-type, 'nth nth-type
-     'get get-type, 'assoc assoc-type, 'dissoc dissoc-type, 'merge merge-type
+     'get get-type, 'get-in get-in-type
+     'assoc assoc-type, 'assoc-in assoc-in-type
+     'update update-type, 'update-in update-in-type
+     'dissoc dissoc-type, 'merge merge-type, 'merge-with merge-with-type
+     'zipmap (fn [_ _ [ks vs]] (list 'Map (ty/elem ks) (ty/elem vs)))
      'keys (entries-type 1), 'vals (entries-type 2)
+     'key (entry-part 1), 'val (entry-part 2)
+     'comp (fn [_ args [ty]] (if (= 1 (count args)) ty 'Any))
      'identity (fn [_ _ [ty]] ty)
      'apply apply-type, 'some some-type, 'reduce reduce-type
      'writ.prove.term/strict (fn [_ _ tys] (last tys))}))
@@ -285,6 +455,16 @@
           (= :dfn (head f)) (type-of ctx (into [:app (second f)] vars))
           (and (= :fn (head f)) (= (count (second f)) (count tys)))
           (type-of ctx (t/subst (nth f 2) (zipmap (second f) vars)))
+          (and (= :lit (head f)) (keyword? (second f)) (<= 1 (count tys) 2))
+          (call-type ctx 'get (into [(first vars) f] (rest vars)))
+          (and (= :call (head f)) (= 'hash-set (second f)) (= 1 (count tys)))
+          (ty/join 'Nil (ty/join-all (map #(type-of ctx %) (drop 2 f))))
+          (and (= :call (head f)) (= 'complement (second f)) (= 3 (count f))) 'Bool
+          (and (= :call (head f)) (= 'comp (second f)))
+          (let [fs (subvec f 2)]
+            (if (empty? fs)
+              (if (= 1 (count tys)) (first tys) 'Any)
+              (reduce (fn [ty g] (fn-type ctx g [ty])) (fn-type ctx (peek fs) tys) (rseq (pop fs)))))
           :else 'Any)))
 
 (defn- body-type
@@ -398,6 +578,7 @@
           (not= 'Any ty) ty
           (says? 'sequential? 'vector?) '(Vec Any)
           (says? 'map?) any-map
+          (says? 'set?) '(Set Any)
           (says? 'integer?) (if (natural? ctx x) 'Nat 'Int)
           :else 'Any)))
 

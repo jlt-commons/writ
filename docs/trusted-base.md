@@ -1275,7 +1275,21 @@ The manifest covers these parts of an end-to-end code claim:
   arguments of the types it declares. A proof that rests on one names the
   contract or the assumption (`uses!`). `writ.prove.returns.core` lists, for
   each clojure.core fn, the arguments at which it returns; a fn that is not
-  there is not known to.
+  there is not known to. Its table now covers the remaining 20 core fns the
+  prover translates (`assoc-in`, `bit-shift-left`, `bit-shift-right`,
+  `butlast`, `comp`, `complement`, `disj`, `get-in`, `into`, `key`,
+  `keyword`, `map-indexed`, `merge-with`, `name`, `sort-by`, `subvec`,
+  `update`, `update-in`, `val`, `zipmap`), together with `(Set T)` and
+  `(Entry K V)` in `writ.prove.returns.types` and `writ.prove.returns.infer`
+  (so `disj`, `key`/`val` on `MapEntry` values, and map targets of `into`
+  are checked soundly without conflating plain 2-tuples or non-vector
+  sequences) and `comp`/`complement`/keyword fn application in
+  `writ.prove.returns.check` and `infer`. `bit-shift-left` and
+  `bit-shift-right` require arguments bounded within signed 64-bit `Long`
+  range (since Jolt throws on out-of-range `BigInt` operands), and `subvec`
+  requires a proven vector value (`vector?` or vector-returning form) with
+  in-bounds integer indices. `returns/types.clj`, `returns/infer.clj`,
+  `returns/check.clj`, and `returns/core.clj` are repinned for this (#313).
 
   That recursive fns end: a recursive fn's own calls are taken to return
   while its body is read, which says that it returns only if it ends. So it

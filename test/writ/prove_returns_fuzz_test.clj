@@ -59,14 +59,17 @@
 
 (def ^:private samples
   "Values of each type a variable may have."
-  '{Nat [0 1 7] Int [-3 0 2] Bool [true false] Keyword [:a :dot] String ["" "ab"]
+  '{Nat [0 1 7] Int [-3 0 2] Bool [true false] Keyword [:a :dot] String ["" "ab"] Symbol [a b]
     Any [nil :k -1 0 1 "s" [] [1 :a] {} {:a nil} () 1.5 false [:circle] #{1}]
     (Vec Nat) [[] [0] [3 1 0] () (3 1)] (Vec Int) [[] [-3 0] (5 -1 2)] (Vec Keyword) [[] [:b :a]]
     (Vec Any) [[] [nil] [:a 3 nil "x" [1]] (1 :a)] (List Nat) [() (2) (0 5 1)] (List Any) [() (nil) (:a 1)]
+    (Set Nat) [#{} #{0} #{1 2}] (Set Keyword) [#{} #{:a :b}]
     (Vec (Vec Nat)) [[] [[]] [[1 0] [2]]] (Maybe Nat) [nil 0 3] (Maybe (Vec Nat)) [nil [] [4 0]]
     (Map Keyword Nat) [{} {:a 1} {:a 0 :b 2}] (Map Any Any) [{} {nil nil} {:a "x" 1 [2]}]
     (Map Keyword (Maybe Int)) [{} {:a nil :b -1}]
+    (Map Keyword (Map Keyword Nat)) [{} {:a {}} {:a {:b 1}}]
     {:a Nat :b (Vec Nat)} [{:a 0 :b []} {:a 2 :b [1 0]}] {:a (Maybe Nat)} [{:a nil} {:a 3}]
+    {:a {:b Nat} :c Nat} [{:a {:b 0} :c 1} {:a {:b 2} :c 3}]
     (Tuple Nat Keyword) [[0 :a] [4 :b]] (Vec (Tuple Int Int)) [[] [[1 -2] [0 0]]]
     Shape [[:dot] [:circle 0] [:box -1 :a]] (Vec Shape) [[] [[:dot]] [[:circle 3] [:box 0 :b]]]})
 
@@ -75,16 +78,21 @@
     not [1] nil? [1] some? [1] true? [1] false? [1] boolean [1] boolean? [1] keyword? [1] symbol? [1]
     string? [1] char? [1] number? [1] integer? [1] map? [1] vector? [1] sequential? [1] set? [1] fn? [1]
     identity [1] pos? [1] neg? [1] zero? [1] even? [1] odd? [1] abs [1] inc [1] dec [1] + [1 2 3] * [2]
-    - [1 2] < [2] <= [2 3] > [2] >= [2] min [1 2] max [1 2] quot [2] rem [2] mod [2] seq [1] first [1]
-    second [1] rest [1] next [1] empty? [1] count [1] last [1] reverse [1] distinct [1] vec [1] keys [1]
-    vals [1] hash-map [0 2] array-map [2 4] take [2] drop [2] nth [2 3] get [2 3] contains? [2] assoc [3]
-    dissoc [2] merge [1 2] set [1] cons [2] concat [0 1 2] conj [2 3] range [1 2] repeat [2] sort [1]})
+    - [1 2] < [2] <= [2 3] > [2] >= [2] min [1 2] max [1 2] quot [2] rem [2] mod [2]
+    bit-shift-left [2] bit-shift-right [2] seq [1] first [1]
+    second [1] rest [1] next [1] empty? [1] count [1] last [1] butlast [1] reverse [1] distinct [1] vec [1]
+    keys [1] vals [1] key [1] val [1] keyword [1 2] name [1] hash-map [0 2] array-map [2 4] take [2] drop [2]
+    nth [2 3] subvec [2 3] get [2 3] get-in [2 3] contains? [2] assoc [3] assoc-in [3]
+    dissoc [2] disj [1 2 3] merge [1 2] set [1] cons [2] concat [0 1 2] conj [2 3] into [0 1 2]
+    zipmap [2] range [1 2] repeat [2] sort [1]})
 
 (def ^:private over-each '[map mapv filter filterv remove keep every? some mapcat not-any?])
 
 (def ^:private element-fns
   '[inc dec first second rest count pos? zero? keyword? nil? identity vec seq not str empty? abs even? vector
-    last keys (fn [e] (nth e 0)) (fn [e] (get e :a)) (fn [e] (+ e 1)) (fn [e] (quot 6 e)) (fn [e] [e e])
+    last butlast keys key val name keyword :a
+    (comp inc inc) (comp str inc) (complement pos?) (complement nil?)
+    (fn [e] (nth e 0)) (fn [e] (get e :a)) (fn [e] (+ e 1)) (fn [e] (quot 6 e)) (fn [e] [e e])
     (fn [e] (if (pos? e) e nil)) (fn [e] (if (nil? e) 0 (inc e))) (fn [e] (case e :a 1 :b 2))
     (fn [e] (nth y e)) (hash-set x) (hash-set 0 1 nil) len tagged ident sum down])
 
@@ -100,24 +108,42 @@
   the check can see is one."
   '{Int [(quot Int Divisor) (rem Int Divisor) (mod Int Divisor) (+ Int Int) (- Int Int) (* Int Int) (count Seq)
          (abs Int) (inc Int) (dec Int) (min Int Int) (max Int Int) (if (= 0 Int) 1 Int) (reduce + 0 Ints) (apply + Ints) (down Nat)
+         (bit-shift-left 1 (min Nat 10)) (bit-shift-right (count Seq) 1)
          (let [d Int] (if (= 0 d) 0 (quot 12 d))) (let [d Int] (if (zero? d) 0 (rem 12 d)))
-         (let [d Int] (if (pos? d) (mod Int d) 0)) (let [_ Seq] Int) (do Int Int)]
+         (let [d Int] (if (pos? d) (mod Int d) 0)) (let [f (comp inc dec)] (f Int))
+         (let [n Int] (if (and (<= 0 n) (< n 8)) (bit-shift-left n 2) 0))
+         (let [n Int] (if (and (<= 0 n) (< n 8)) (bit-shift-right n 1) 0))
+         (let [_ Seq] Int) (do Int Int)]
     Nat [(count Seq) (abs Int) 0 3]
     Divisor [2 3 -2 (inc Nat) (inc (count Seq)) Int]
     Bool [(= Any Any) (writ.prove.term/same Any Any) (contains? Map Any) (some (hash-set Any Any) Seq)
           (every? pos? Ints) (not-any? nil? Seq) (nil? Any) (< Int Int) (> Int Int)
-          (<= Int Int Int) (>= Int Int) (neg? Int) (odd? Int) (= (set Seq) (set Seq)) (boolean Any)]
+          (<= Int Int Int) (>= Int Int) (neg? Int) (odd? Int) (= (set Seq) (set Seq)) (boolean Any)
+          (let [f (complement pos?)] (f Int)) (= (disj (set Seq) Any) (set Seq))
+          (= (name :a) (name "a")) (= (keyword "a" "b") (keyword "a/b"))
+          (= (get-in Map [:a :b]) (get-in Map [:a :b] nil))]
     Ints [(map inc Ints) (filterv pos? Ints) (range Int) (vector Int Int) (sort Ints) (rest Ints) (repeat 2 Int)
           (cons Int Ints) (map (fn [e] (rem e 3)) Ints) (map (fn [i] (mod i 2)) (range 3)) (mapcat vector Ints)
+          (map (comp inc inc) Ints) (filterv (complement pos?) Ints) (butlast Ints)
+          (sort-by identity Ints) (sort-by inc < Ints) (map-indexed + Ints)
+          (subvec (vec Ints) 0) (let [v (vec Ints)] (if (<= 1 (count v)) (subvec v 0 1) v))
+          (into (list) Ints) (into (vec Ints) (map inc) Ints) (into (vec Ints) (comp (filter pos?) (map inc)) Ints)
           (let [v Ints] (map (fn [i] (nth v i)) (range (count v))))]
-    Seq [Ints (distinct Seq) (reverse Seq) (keys Map) (vals Map) (concat Seq Seq) (conj Seq Any) (list Any)
-         (mapv vector Seq) (take Int Seq) (drop Int Seq) (seq Map) (hash-set-of Seq)]
-    Map [(assoc Map Any Any) (dissoc Map Any) (merge Map Map) (hash-map Any Any) (array-map Any Any)]})
+    Seq [Ints (distinct Seq) (reverse Seq) (butlast Seq) (keys Map) (vals Map) (concat Seq Seq) (conj Seq Any) (list Any)
+         (mapv vector Seq) (take Int Seq) (drop Int Seq) (seq Map) (hash-set-of Seq)
+         (map key Map) (map val Map) (map-indexed vector Seq) (sort-by (comp str key) Map)
+         (let [v (vec Seq)] (subvec v 0 (count v))) (into nil Seq)]
+    Map [(assoc Map Any Any) (dissoc Map Any) (merge Map Map) (hash-map Any Any) (array-map Any Any)
+         (assoc-in Map [:a] Any) (assoc-in {} [:a :b] Int) (assoc-in nil [:a :b] Any)
+         (update Map :a (fn [v] (if v v 0))) (update {:a 1} :a + Int)
+         (update-in Map [:a] (fn [v] (if v v 0))) (update-in {:a {:b 1}} [:a :b] inc)
+         (merge-with (fn [a b] b) Map Map) (merge-with + {:a 1} {:a Int :b 2})
+         (zipmap Seq Seq) (into {} Map) (into {} (filter (comp some? val)) Map)]})
 
 (def ^:private kinds-of-variable
   '{Int [Nat Int] Nat [Nat] Divisor [] Bool [Bool] Ints [(Vec Nat) (Vec Int)]
-    Seq [(Vec Nat) (Vec Int) (List Nat) (Vec Any) (List Any) (Vec Keyword)]
-    Map [(Map Keyword Nat) (Map Any Any) {:a Nat :b (Vec Nat)}]})
+    Seq [(Vec Nat) (Vec Int) (List Nat) (Vec Any) (List Any) (Vec Keyword) (Set Nat) (Set Keyword)]
+    Map [(Map Keyword Nat) (Map Any Any) (Map Keyword (Map Keyword Nat)) {:a Nat :b (Vec Nat)} {:a {:b Nat} :c Nat}]})
 
 (defn- pick [random xs] (nth (vec xs) (.nextInt random (count xs))))
 (defn- chance? [random n of] (< (.nextInt random of) n))
@@ -193,7 +219,9 @@
                   Vec (elements?)
                   List (or (nil? v) (elements?))
                   Ne (or (nil? v) (and (elements?) (boolean (seq v))))
+                  Set (and (set? v) (every? (partial of-type? a) v))
                   Map (and (map? v) (every? (fn [[k x]] (and (of-type? a k) (of-type? b x))) v))
+                  Entry (and (map-entry? v) (of-type? a (key v)) (of-type? b (val v)))
                   Tuple (and (sequential? v) (= (count v) (count (rest ty)))
                              (every? true? (map of-type? (rest ty) v)))))))
 
@@ -311,8 +339,11 @@
                     ctx (rw/context (assoc known :types types))
                     x (when (and ran-term term)
                         (try (rw/normalize ctx ran-term)
-                             (catch clojure.lang.ExceptionInfo e (when-not (::rw/fuel (ex-data e)) (throw e)))))]
-                (if (and x (not= [:bottom] x) (returns/instance-returns? ctx x term)
+                             (catch clojure.lang.ExceptionInfo e (when-not (::rw/fuel (ex-data e)) (throw e)))))
+                    ends (or (not-any? #(and (symbol? %) (= "down" (name %)))
+                                       (flatten (walk/postwalk #(if (or (map? %) (set? %)) (vec %) %) ran)))
+                             (and ran-term (returns/goal-returns? ctx #{} ran-term)))]
+                (if (and ends x (not= [:bottom] x) (returns/instance-returns? ctx x term)
                          (not (returns/instance-returns? ctx [:lit true] term)))
                   (let [f (as-fn ran ran-term), g (as-fn form term)
                         wrong (some (fn [vs]
