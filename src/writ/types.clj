@@ -281,9 +281,11 @@
   (let [ms (numeric-members ts)]
     (when (and (seq ts) (seq ms) (every? #(contains? numeric-types %) ms))
       (let [int-ty (cond (some #(= 'Int %) ms) 'Int
-                         (some #(= 'Nat %) ms) 'Nat)
+                         (some #(= 'Nat %) ms) 'Nat
+                         :else nil)
             flt-ty (cond (some #(contains? bang-float-types %) ms) 'Double!
-                         (some #(contains? finite-float-types %) ms) 'Double)]
+                         (some #(contains? finite-float-types %) ms) 'Double
+                         :else nil)]
         (numeric-union int-ty flt-ty)))))
 
 (defn- join [a b tenv]
@@ -351,7 +353,8 @@
                  'Int)
         flt-ty (cond
                  (some #(contains? bang-float-types %) ms) 'Double!
-                 (some #(contains? finite-float-types %) ms) 'Double)]
+                 (some #(contains? finite-float-types %) ms) 'Double
+                 :else nil)]
     (numeric-union int-ty flt-ty)))
 
 (defn- numeric-ret [f args]
@@ -402,8 +405,8 @@
     (when (and (map? f) (= :ref (:op f)) (unshadowed-core-sym? ctx env (:name f)))
       (get const-float-ops (symbol (name (:name f)))))))
 
-(defn- eval-const-op [op vals]
-  (try (let [v (apply op vals)]
+(defn- eval-const-op [op operands]
+  (try (let [v (apply op operands)]
          (when (number? v) v))
        (catch Exception _ nil)))
 
@@ -414,12 +417,12 @@
   (case (:op ast)
     :lit (when (number? (:val ast)) (:val ast))
     :invoke (when-let [op (const-op ctx env ast)]
-              (when-let [vals (reduce (fn [acc a]
-                                        (if-some [v (const-num-val ctx env a)]
-                                          (conj acc v)
-                                          (reduced nil)))
-                                      [] (:args ast))]
-                (eval-const-op op vals)))
+              (when-let [operands (reduce (fn [acc a]
+                                            (if-some [v (const-num-val ctx env a)]
+                                              (conj acc v)
+                                              (reduced nil)))
+                                          [] (:args ast))]
+                (eval-const-op op operands)))
     nil))
 
 (defn- const-float-ret
