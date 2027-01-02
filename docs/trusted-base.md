@@ -1204,7 +1204,16 @@ The manifest covers these parts of an end-to-end code claim:
   (`off-path`).
   `map`, `filter`, `keep` and `concat` throw only once their seq is walked,
   so where walking it would throw their value is given up on (`lazily`), and
-  so is an image under a fn that throws, whose set may be empty. `keys` and
+  so is an image under a fn that throws, whose set may be empty. `into` into a
+  `:map` (#245, `fns.clj`) handles `nil` (unchanged), `:vec` and ordered
+  finite `:set` collections in order, `:map` via `merged`, non-seqable scalars
+  as throws, and unordered finite `:set` collections (such as `(for [a addrs]
+  [a ...])` over a literal set) only when all potentially live entry keys are
+  provably pairwise distinct (`same-key` false or simultaneous collision unsat
+  under the current path), so iteration order cannot change the resulting map;
+  each live entry arm must be `nil` (no-op) or a 2-element `:vector` (`map-assoc`),
+  definitely-throwing entry shapes record a throw under their guard, and
+  unmodelled or unbounded collections and entries give up cleanly. `keys` and
   `vals` of a map of unknown size are nil where it has no entry, unless read
   by a fn that takes nil as an empty seq (`ev-args`); a sum is one
   only from an integer, over elements that are all integers; and a map given

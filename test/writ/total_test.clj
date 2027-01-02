@@ -3,6 +3,7 @@
   ann admits, as proving a law in Lynx proves the code returns."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
+            [writ.prove.symbolic :as sym]
             [writ.spec :as spec]))
 
 (defn- law-result [report nm]
@@ -92,3 +93,51 @@
           t (law-result r 'award:total)]
       (is (not= :failed (:status t)) (pr-str (select-keys t [:status :counterexample :detail])))
       (is (= :proved (:status t))))))
+
+(defn- vec-term [xs]
+  [:sq (reduce (fn [e x] [:econs x e]) [:enil] (reverse xs)) :vector])
+
+(deftest into-map-rejects-throwing-entries-under-totality
+  (let [opts {:types {} :defs {} :tenv {} :total true}]
+    (testing "invalid entry shapes are never proved total and match Jolt throws"
+      (doseq [bad [(vec-term [])
+                   (vec-term [[:lit 1]])
+                   (vec-term [[:lit 1] [:lit 2] [:lit 3]])
+                   [:lit 1]
+                   [:lit :k]
+                   [:lit false]]]
+        (let [expr [:call 'into [:call 'array-map] (vec-term [bad])]]
+          (is (nil? (sym/prove opts [] [:call 'map? expr])) (pr-str bad))
+          (is (true? (sym/throws-agree? {:types {} :defs {} :tenv {}} expr {})) (pr-str bad)))))
+    (testing "non-seqable source throws under totality"
+      (let [expr [:call 'into [:call 'array-map] [:lit 1]]]
+        (is (nil? (sym/prove opts [] [:call 'map? expr])))
+        (is (true? (sym/throws-agree? {:types {} :defs {} :tenv {}} expr {})))))
+    (testing "invalid entry produced over an unordered literal set is never proved total"
+      (let [s [:call 'hash-set [:lit 1] [:lit 2]]
+            bad-set [:call 'into [:call 'array-map] [:call 'map [:fn '[a] (vec-term ['a])] s]]
+            cond-set [:call 'into [:call 'array-map]
+                      [:call 'map [:fn '[a] [:if [:call '= 'a 'x] (vec-term ['a]) (vec-term ['a [:lit 1]])]] s]]
+            x-opts {:types '{x Int} :defs {} :tenv {} :total true}]
+        (is (nil? (sym/prove opts [] [:call 'map? bad-set])))
+        (is (nil? (sym/prove x-opts [] [:call 'map? cond-set])))
+        (is (sym/prove x-opts [[:call 'not= 'x [:lit 1]] [:call 'not= 'x [:lit 2]]] [:call 'map? cond-set]))
+        (doseq [xv [1 2 3]]
+          (is (true? (sym/throws-agree? {:types '{x Int} :defs {} :tenv {}} cond-set {'x xv})) (str xv)))))
+    (testing "nil entries and filtered-out invalid entries remain total"
+      (let [with-nil [:call 'into [:call 'array-map] (vec-term [[:nil] (vec-term [[:lit :a] [:lit 1]])])]
+            dead-bad [:call 'into [:call 'array-map]
+                      [:call 'map [:fn '[a] [:if [:call '= 'a [:lit 2]] (vec-term ['a]) (vec-term ['a [:lit 10]])]]
+                       [:call 'filter [:fn '[a] [:call '= 'a [:lit 1]]]
+                        [:call 'hash-set [:lit 1] [:lit 2]]]]]]
+        (is (sym/prove opts [] [:call 'map? with-nil]))
+        (is (sym/prove opts [] [:call '= [:lit 10] [:call 'get dead-bad [:lit 1]]]))))))
+
+(deftest into-map-duplicate-keys-and-opaque-entries-are-not-proved-total
+  (let [s [:call 'hash-set [:lit 1] [:lit 2]]
+        dup [:call 'into [:call 'array-map] [:call 'map [:fn '[a] (vec-term [[:lit :k] 'a])] s]]
+        opaque [:call 'into [:call 'array-map] (vec-term ['x])]]
+    (is (nil? (sym/prove {:types {} :defs {} :tenv {} :total true} [] [:call 'map? dup])))
+    (is (nil? (sym/prove {:types {} :defs {} :tenv {}} [] [:call '= [:lit 1] [:call 'get dup [:lit :k]]])))
+    (is (nil? (sym/prove {:types {} :defs {} :tenv {}} [] [:call '= [:lit 2] [:call 'get dup [:lit :k]]])))
+    (is (nil? (sym/prove {:types '{x Any} :defs {} :tenv {} :total true} [] [:call 'map? opaque])))))

@@ -3,7 +3,8 @@
   by name, in handlers.  Those here run no term of their own; the ones
   that call back into evaluation are in writ.prove.symbolic.evaluate."
   (:require [writ.prove.symbolic.state :refer [give-up! fresh! define! interval conj-f throws! record-throw!
-                                               path-mark facts! on-path with-pol flip-pol pruned lazily fold]]
+                                               path-mark path-used! facts! on-path with-pol flip-pol
+                                               unreachable? pruned lazily path-atoms path-contradicts? fold]]
             [writ.prove.symbolic.value :refer [alts *same* own-entry? self-equal? elem-tmpls tmpls-of union-of
                                                merge-values lift lift2 truth int-of guarded-elems one-if forced?
                                                named! open! obj set-elems walk! as-map amap-store seq-of opaque?
@@ -16,7 +17,7 @@
             [writ.prove.symbolic.vars :refer [each-alt opaque-first]]
             [writ.prove.symbolic.coll :refer [with-same as-= member-of finite-set clj-set ordered equal same-key
                                               map-without map-assoc amap-lookup mlookup run-steps core-get
-                                              apply-fn image]]
+                                              apply-fn once-each image]]
             [writ.prove.symbolic.views :refer [step-view for-all! exists! some-in! view-agg view-count
                                                sorted-view]]))
 
@@ -342,31 +343,6 @@
                     :else (give-up! "contains? on a value that is not a set or map")))
          a b))
 
-(defn- into-value
-  "(into x y): y's elements added to set x, or a map's entries, filtered,
-  into an empty map."
-  [st x y]
-  ;; into a seq drawn from a set (a range, a filter) conjes onto a list, which is no set
-  (when-not (or (and (:set x) (:clj-set (:set x)))
-                ;; a map's entries, filtered, into an empty map
-                (and (= [] (:map x)) (:view y) (= :entries (:proj (:view y)))
-                     (:amap (:src (:view y)))
-                     (every? #(= :filter (first %)) (:steps (:view y)))))
-    (give-up! "into a value that is not a set"))
-  (if (:map x)
-    {:mmap {:op :entries :a (:src (:view y)) :steps (:steps (:view y))}}
-    (let [sy (if (:set y) (:set y) (:set (finite-set st (map (fn [e] [true e]) (seq-of y)) false)))
-          sx (:set x)]
-      {:set {:mem (fn [e] [:or ((:mem sx) e) ((:mem sy) e)])
-             :elems (when (and (:elems sx) (:elems sy)) (into (:elems sx) (:elems sy)))
-             :distinct true
-             :clj-set (:clj-set sx)
-             :tmpls (tmpls-of (elem-tmpls sx) (elem-tmpls sy))
-             :elem (or (:elem sx) (:elem sy))}})))
-
-(defn- core-into [st _ [a b]]
-  (lift2 st (fn [x y] (into-value st x y)) a b))
-
 (defn- filtered
   "xs, a collection, with only the elements fn value a holds of."
   [st a xs]
@@ -650,6 +626,160 @@
                                               (give-up! "a merge of a value that is not a map")))
                                a))
                  args))))
+
+(defn- non-seqable-value?
+  "True when (seq v) always throws on Jolt: a non-seqable scalar or fn."
+  [v]
+  (boolean
+    (or (contains? v :int)
+        (contains? v :bool)
+        (:fn v)
+        (and (contains? v :const)
+             (contains? #{:keyword :symbol :char} (:ctype v))))))
+
+(defn- map-conj-throws?
+  "True when (conj {} v) always throws on Jolt: a vector whose length is not 2,
+  or a non-seqable scalar or fn."
+  [v]
+  (boolean
+    (or (and (:vec v) (= :vector (:kind v)) (not= 2 (count (:vec v))))
+        (non-seqable-value? v))))
+
+(defn- live-entry-arms
+  "Expand guarded entry [g e] into live [guard arm] pairs under st's path."
+  [st g e]
+  (let [atoms (path-atoms st (:path @st))]
+    (reduce (fn [acc [h a]]
+              (let [g* (conj-f g h)]
+                (cond
+                  (false? g*) acc
+                  (path-contradicts? atoms g*) (do (path-used! st) acc)
+                  :else (conj acc [g* a]))))
+            [] (alts e))))
+
+(defn- classify-entry-arm
+  "Classify one live [g* a] arm of a map entry for into-map."
+  [st acc [g* a]]
+  (cond
+    (:nil a) (assoc acc :kept? true)
+    (and (:vec a) (= :vector (:kind a)) (= 2 (count (:vec a))))
+    (-> acc
+        (assoc :kept? true)
+        (update :pairs conj [g* (first (:vec a)) (second (:vec a))]))
+    (map-conj-throws? a) (do (record-throw! st g*) acc)
+    :else
+    (do (on-path st g* #(pruned st (fn [] (give-up! "into a map with an entry that is not a pair"))))
+        acc)))
+
+(defn- classify-map-entry
+  "Expand guarded entry [g e] into {:pairs [[g* k v] ...] :always-throws? bool},
+  recording throws on invalid arms and giving up on unmodelled entry shapes."
+  [st g e]
+  (let [atoms (path-atoms st (:path @st))]
+    (cond
+      (false? g) {:pairs [] :always-throws? false}
+      (path-contradicts? atoms g) (do (path-used! st) {:pairs [] :always-throws? false})
+      (= :bottom e) (do (record-throw! st g) {:pairs [] :always-throws? (true? g)})
+      :else
+      (let [arms (live-entry-arms st g e)
+            res (reduce #(classify-entry-arm st %1 %2) {:pairs [] :kept? false} arms)]
+        {:pairs (:pairs res)
+         :always-throws? (and (true? g) (not (:kept? res)))}))))
+
+(defn- pair-keys-distinct?
+  "True when two guarded map entries cannot both be present with equal keys."
+  [st [gi ki _] [gj kj _]]
+  (let [both (conj-f gi gj)]
+    (if (false? both)
+      true
+      (let [collide (conj-f both (same-key st ki kj))]
+        (cond
+          (false? collide) true
+          (true? collide) false
+          :else (and (= :unsat (on-path st collide #(unreachable? st)))
+                     (do (path-used! st) true)))))))
+
+(defn- distinct-entry-keys?
+  "True when no two guarded entries in pairs can collide on a key."
+  [st pairs]
+  (let [n (count pairs)]
+    (every? true?
+            (for [i (range n)
+                  j (range (inc i) n)]
+              (pair-keys-distinct? st (nth pairs i) (nth pairs j))))))
+
+(defn- into-map-elems
+  "Fold guarded entry values es into map value x.  When ordered? is false,
+  potentially live entry keys must be pairwise distinct."
+  [st x es ordered?]
+  (let [collected (reduce (fn [pairs [g e]]
+                            (let [part (classify-map-entry st g e)]
+                              (if (:always-throws? part)
+                                (reduced :bottom)
+                                (into pairs (:pairs part)))))
+                          [] es)]
+    (cond
+      (= :bottom collected) :bottom
+      (and (not ordered?) (not (distinct-entry-keys? st collected)))
+      (give-up! "into a map from an unordered collection with duplicate keys")
+      :else (reduce (fn [acc [g k v]] (map-assoc st acc k v g)) x collected))))
+
+(defn- filtered-amap-entries?
+  "True when x is an empty non-record map and y is a filtered view of an amap's entries."
+  [x y]
+  (boolean
+    (and (= [] (:map x))
+         (not (:rest x))
+         (:view y)
+         (= :entries (:proj (:view y)))
+         (:amap (:src (:view y)))
+         (every? #(= :filter (first %)) (:steps (:view y))))))
+
+(defn- into-map-set
+  "Fold finite set value y into map value x."
+  [st x y]
+  (let [s (:set y)
+        es (set-elems st s)]
+    (when-not es
+      (give-up! "into a map from a set of unknown elements"))
+    (let [walk (if (and (:distinct s) (not (:ordered s)))
+                 (once-each st es)
+                 es)]
+      (into-map-elems st x walk (boolean (:ordered s))))))
+
+(defn- into-map
+  "(into x y) when x is a :map value."
+  [st x y]
+  (cond
+    (filtered-amap-entries? x y)
+    {:mmap {:op :entries :a (:src (:view y)) :steps (:steps (:view y))}}
+    (:nil y) x
+    (:vec y) (into-map-elems st x (mapv (fn [e] [true e]) (:vec y)) true)
+    (:set y) (into-map-set st x y)
+    (:map y) (merged st x y)
+    (non-seqable-value? y) (throws!)
+    :else (give-up! "into a map from a collection of unknown elements")))
+
+(defn- into-value
+  "(into x y): y's elements added to set x or map x."
+  [st x y]
+  (cond
+    (:map x) (into-map st x y)
+    (and (:set x) (:clj-set (:set x)))
+    (let [sy (if (:set y) (:set y) (:set (finite-set st (map (fn [e] [true e]) (seq-of y)) false)))
+          sx (:set x)]
+      {:set {:mem (fn [e] [:or ((:mem sx) e) ((:mem sy) e)])
+             :elems (when (and (:elems sx) (:elems sy)) (into (:elems sx) (:elems sy)))
+             :distinct true
+             :clj-set (:clj-set sx)
+             :tmpls (tmpls-of (elem-tmpls sx) (elem-tmpls sy))
+             :elem (or (:elem sx) (:elem sy))}})
+    :else (give-up! "into a value that is not a set or map")))
+
+(defn- core-into [st _ args]
+  (when-not (= 2 (count args))
+    (give-up! "into with other than two arguments"))
+  (lift2 st (fn [x y] (into-value st x y)) (first args) (second args)))
 
 ;; one value over and over: only as zipmap's values
 (defn- core-repeat [_ _ [a :as args]]
