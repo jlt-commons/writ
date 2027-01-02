@@ -209,21 +209,27 @@
   (apply str (for [{:keys [name kernel]} shell :when kernel]
                (if (= :kernel-checked (:status kernel))
                  (str "\n  shell law `" name "` checked by writ's kernel for every input, each faked fn"
-                      " read as its fake")
+                      " read as its fake"
+                      (when-let [a (:assumes kernel)] (str " (assuming " a ")")))
                  (str "\n  shell law `" name "` not checked by writ's kernel (" (clojure.core/name (:reason kernel))
-                      "): " (:detail kernel))))))
+                      ")" (when (:detail kernel) (str ": " (:detail kernel))))))))
 
 (defn- report-kernel
   "How many laws writ's kernel checked, when the check asked (:kernel), and
-  of the signed fns' totality laws apart; then the shell laws taken to it."
+  of the signed fns' totality laws and shell laws apart; then each shell
+  law taken to it."
   [{:keys [kernel laws] :as report}]
   (str (when kernel
          (let [{tot true ls false} (group-by evidence/totality? laws)
-               total (:total kernel)]
-           (str (when (or (pos? (:laws kernel)) (nil? total))
+               total (:total kernel)
+               shell (:shell kernel)]
+           (str (when (or (pos? (:laws kernel)) (and (nil? total) (nil? shell)))
                   (report-kernel-count kernel ls (:laws kernel) "laws"))
                 (when total
-                  (report-kernel-count total tot (:fns total) "signed fns' totality laws")))))
+                  (report-kernel-count total tot (:fns total) "signed fns' totality laws"))
+                (when shell
+                  (str "\n  " (:checked shell) " of " (:laws shell)
+                       " shell laws checked by writ's kernel")))))
        (report-shell-kernel report)))
 
 (defn- report-profiles

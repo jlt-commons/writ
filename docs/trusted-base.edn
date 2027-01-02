@@ -50,9 +50,9 @@
   {:path "src/writ/brand.clj"
    :sha256 "a0b38395abad8f3f6dcdd566903d4607ab3a0dfee47abcfe166ad4d277898636"}
   {:path "src/writ/bundle.clj"
-   :sha256 "d410c689c635949cceb06e489d7b62b6e9c926e0accfff1a421ec51cd0210371"}
+   :sha256 "c0930b0b8b51babc339850e4ee8691a7d2e34491de7d11d19508d046f712f118"}
   {:path "src/writ/bundle/kernel.clj"
-   :sha256 "7ecde4f5a31c5623f4121eaf4c301f9a120ab88f166e6b1dac8e74339948cd5f"}
+   :sha256 "cb8c70fa8f13ab61d30330b567b29c06e51ae9666d6abd28d5889da83be30dab"}
   {:path "src/writ/canonical.clj"
    :sha256 "f096623316d4f034694a68960209370997420799588a13ade021930e1bd41aa3"}
   {:path "src/writ/check.clj"
@@ -274,7 +274,7 @@
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
-   :sha256 "6896cf7ffd44cdf0953914ef2f92f26a7ed7a4c6daea6fb5343831e586e08e3e"}
+   :sha256 "8bc2dc401d5b7da5780fa3c824268588d019a7d590114be10b15d9ae5c02bcab"}
   {:path "src/writ/spec/check_scope.clj"
    :sha256 "3460d02aa1644a49ab4b4dd6d46c432b17d13d0418975dc8f7c9010ce843edee"}
   {:path "src/writ/spec/effects.clj"
@@ -286,7 +286,7 @@
   {:path "src/writ/spec/event_basis.clj"
    :sha256 "1136e311afb5ab5e7d7016b39650bcd476b862fc216ba1209b410bd4115055ea"}
   {:path "src/writ/spec/fakes.clj"
-   :sha256 "68a3c10fca313ff6b0ece11d6100a515b67bf1ced6dc2b3d1a85a4828c6fdafa"}
+   :sha256 "d7096411d256e2553377cfd987ab65e8e1f1f4237ab8d513c3d41fbbcfa4f8f1"}
   {:path "src/writ/spec/fit.clj"
    :sha256 "7f85ff8692e3336d7027d2cf66fc7926d6ecadeaa35bf0f4c3cc206ca13cfda7"}
   {:path "src/writ/spec/gen.clj"
@@ -338,7 +338,7 @@
   {:path "src/writ/spec/recorded_vars.clj"
    :sha256 "4782222df63cc832a0e86a70e380555e8fabbf6e5e2a63126a92534858dde967"}
   {:path "src/writ/spec/report.clj"
-   :sha256 "b8a7011906c2cf12e937fa10da0bc2fafddda845eda46250cdd09f592f037959"}
+   :sha256 "c860e0f1fa04db895b492ce88c982aa3b9772eefd4efe3da3e3c8beb7ce61c35"}
   {:path "src/writ/spec/returns.clj"
    :sha256 "de2695210dacef131ac7a5fcfd731e6b8e7fd6494f23ba0d9b32aec5b756dac6"}
   {:path "src/writ/spec/routing.clj"

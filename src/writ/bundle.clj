@@ -13,9 +13,10 @@
   kernel evidence: theorems about writ's model of Clojure, in a file of
   their own next to the bundle, that writ.bundle.kernel admits again with
   writ's kernel. The bundle's :kernel is {:file name :sha256 hex :laws
-  [law …]}: the evidence file's name (beside the bundle), the sha256 of
-  its bytes and the laws it checks; the bundle's id covers it, so the
-  evidence file can be neither swapped nor edited. Its :required [law …],
+  [law …]} (and :shell-laws [law …] when shell laws were kernel-checked):
+  the evidence file's name (beside the bundle), the sha256 of its bytes
+  and the laws it checks; the bundle's id covers it, so the evidence file
+  can be neither swapped nor edited. Its :required [law …],
   when there is one, names the laws among them whose required proof is
   the kernel's (a law held to :require :kernel, or a fn's totality law
   writ only tested, under :require :total): those are met only when the evidence is checked
@@ -124,16 +125,21 @@
          (= (set (keys seeds)) (set (map :name lemmas)))
          (every? #(or (nil? %) (int? %)) (vals seeds)))))
 
+(defn- symbol-vec? [v]
+  (and (vector? v) (every? symbol? v) (or (empty? v) (apply distinct? v))))
+
 (defn- kernel-reference? [k]
   (and (map? k)
        (string? (:file k)) (seq (:file k))
        (not (re-find #"[/\\]" (:file k)))
        (string? (:sha256 k)) (re-matches #"[0-9a-f]{64}" (:sha256 k))
-       (vector? (:laws k)) (seq (:laws k)) (every? symbol? (:laws k))
-       (apply distinct? (:laws k))
+       (symbol-vec? (:laws k))
+       (or (not (contains? k :shell-laws))
+           (and (seq (:shell-laws k)) (symbol-vec? (:shell-laws k))))
+       (or (seq (:laws k)) (seq (:shell-laws k)))
        (or (not (contains? k :required))
            (let [req (:required k)]
-             (and (vector? req) (seq req) (every? (set (:laws k)) req) (apply distinct? req))))))
+             (and (seq req) (symbol-vec? req) (every? (set (:laws k)) req))))))
 
 (defn- valid-extras? [bundle]
   (and (map? (:sources bundle))
@@ -167,18 +173,21 @@
   (io/file (or (.getParentFile (.getAbsoluteFile (io/file path))) (io/file ".")) file))
 
 (defn- kernel-checked
-  "result with the laws evidence ev (read from file f) says writ's kernel
-  checked, checked again, and the ones among them writ only tested and
-  whose required proof is the kernel's; or the refusal."
+  "result with the laws and shell laws evidence ev (read from file f) says
+  writ's kernel checked, checked again, and the ones among them writ only
+  tested and whose required proof is the kernel's; or the refusal."
   [bundle result ev f]
   ;; a law writ only tested is not one the bundle replays; the reference,
-  ;; which the bundle's id covers, names it
+  ;; which the bundle's id covers, names it, and every law and shell law is
+  ;; held to the spec's own laws and shell laws
   (let [ref (:kernel bundle)
         replayed (set (map :law (:laws bundle)))
+        allowed-laws (set (keys (:statuses bundle)))
+        allowed-shell (set (::shell-laws result))
         expected (set (::certificates result))
         stray (first (remove #(contains? expected (select-keys % [:invariant :property :system :obligations]))
                              (:certificates ev)))
-        k (when-not stray ((requiring-resolve 'writ.bundle.kernel/verify) ev (into replayed (:laws ref))))
+        k (when-not stray ((requiring-resolve 'writ.bundle.kernel/verify) ev allowed-laws allowed-shell))
         checked (set (:kernel-checked k))]
     (cond
       ;; a certificate is of an invariant a check of the spec certifies, of its system, and
@@ -198,37 +207,67 @@
                      :kernel-tested (vec (remove replayed (:kernel-checked k))))
         (:required ref) (assoc :kernel-required (:required ref))
         (:kernel-assumes k) (assoc :kernel-assumes (:kernel-assumes k))
-        (:kernel-certificates k) (assoc :kernel-certificates (:kernel-certificates k))))))
+        (:kernel-certificates k) (assoc :kernel-certificates (:kernel-certificates k))
+        (:kernel-shell-checked k) (assoc :kernel-shell-checked (:kernel-shell-checked k))
+        (:kernel-shell-assumes k) (assoc :kernel-shell-assumes (:kernel-shell-assumes k))))))
+
+(defn- unknown-kernel-laws
+  "A refusal when bundle's :kernel reference names a law or shell law the spec
+  does not give, else nil."
+  [bundle result]
+  (let [ref (:kernel bundle)
+        bad-laws (vec (remove (set (keys (:statuses bundle))) (:laws ref)))
+        bad-shell (vec (remove (set (::shell-laws result)) (:shell-laws ref)))]
+    (when (or (seq bad-laws) (seq bad-shell))
+      (failure :kernel-unknown-law
+               (cond-> {:laws (into bad-laws bad-shell)}
+                 (seq bad-shell) (assoc :shell-laws bad-shell))))))
+
+(defn- laws-match-ref? [expected entries]
+  (and (vector? entries)
+       (= (set expected) (set (map #(when (map? %) (:law %)) entries)))
+       (= (count expected) (count entries))))
+
+(defn- evidence-matches-ref? [ref ev]
+  (and (map? ev)
+       (laws-match-ref? (:laws ref) (:laws ev))
+       (if (seq (:shell-laws ref))
+         (and (map? (:shell ev))
+              (laws-match-ref? (:shell-laws ref) (:laws (:shell ev))))
+         (nil? (:shell ev)))))
 
 (defn- verify-kernel
-  "result with the laws the bundle's kernel evidence file f says writ's
-  kernel checked, checked again (writ.bundle.kernel, loaded only for a
-  bundle that names one), and :kernel-required the ones whose required
-  proof that is; or the refusal. With no file to read, no law is
-  reported checked, and :kernel-unverified says why; a bundle with
-  :required laws then fails, since their requirement rests on the file."
+  "result with the laws and shell laws the bundle's kernel evidence file f
+  says writ's kernel checked, checked again (writ.bundle.kernel, loaded only
+  for a bundle that names one), and :kernel-required the ones whose required
+  proof that is; or the refusal. With no file to read, no law is reported
+  checked, and :kernel-unverified says why; a bundle with :required laws then
+  fails, since their requirement rests on the file."
   [bundle result f]
-  (let [ref (:kernel bundle)
-        unverified (fn [reason]
-                     (if-let [req (:required ref)]
-                       (failure :kernel-required-unverified
-                                {:laws req :reason reason :file (some-> f str)})
-                       (assoc result :kernel-checked []
-                              :kernel-unverified {:laws (:laws ref) :reason reason
-                                                  :file (some-> f str)})))]
-    (if-not (and f (.isFile (io/file f)))
-      (unverified (if f :evidence-missing :no-evidence-file))
-      (let [bs (file-bytes f)]
-        (if (not= (:sha256 ref) (hash/sha256-bytes bs))
-          (failure :kernel-evidence-mismatch
-                   {:file (str f) :expected (:sha256 ref) :actual (hash/sha256-bytes bs)})
-          (let [ev (edn/read-string (String. bs "UTF-8"))]
-            (if-not (and (map? ev) (vector? (:laws ev))
-                         (= (set (:laws ref)) (set (map #(when (map? %) (:law %)) (:laws ev))))
-                         (= (count (:laws ref)) (count (:laws ev))))
-              (failure :kernel-evidence-mismatch
-                       {:file (str f) :why "the evidence's laws are not the bundle's"})
-              (kernel-checked bundle result ev f))))))))
+  (if-let [bad (unknown-kernel-laws bundle result)]
+    bad
+    (let [ref (:kernel bundle)
+          unverified (fn [reason]
+                       (if-let [req (:required ref)]
+                         (failure :kernel-required-unverified
+                                  {:laws req :reason reason :file (some-> f str)})
+                         (cond-> (assoc result :kernel-checked []
+                                        :kernel-unverified
+                                        (cond-> {:laws (:laws ref) :reason reason
+                                                 :file (some-> f str)}
+                                          (seq (:shell-laws ref)) (assoc :shell-laws (:shell-laws ref))))
+                           (seq (:shell-laws ref)) (assoc :kernel-shell-checked []))))]
+      (if-not (and f (.isFile (io/file f)))
+        (unverified (if f :evidence-missing :no-evidence-file))
+        (let [bs (file-bytes f)]
+          (if (not= (:sha256 ref) (hash/sha256-bytes bs))
+            (failure :kernel-evidence-mismatch
+                     {:file (str f) :expected (:sha256 ref) :actual (hash/sha256-bytes bs)})
+            (let [ev (edn/read-string (String. bs "UTF-8"))]
+              (if-not (evidence-matches-ref? ref ev)
+                (failure :kernel-evidence-mismatch
+                         {:file (str f) :why "the evidence's laws are not the bundle's"})
+                (kernel-checked bundle result ev f)))))))))
 
 (defn- record-law
   "Add a law that checked out to the verified set, noting it as replayed
@@ -814,6 +853,7 @@
             (:ok r) (-> (noting-total-unproved bundle st)
                         (assoc :sources (vec (keys (:sources bundle)))
                                ::certificates (:certificates st)
+                               ::shell-laws (:shell-laws st)
                                :statuses (:statuses bundle)
                                :nested (:nested nested)
                                :trusted (trusted bundle (:assumed st))))))))))
@@ -827,7 +867,9 @@
   :kernel-checked […] for a bundle with kernel evidence, :kernel-tested
   the ones among them writ only tested, which the bundle does not replay,
   :kernel-required those whose required proof is the kernel's,
-  :kernel-assumes {law text} those checked under an assumption}
+  :kernel-assumes {law text} those checked under an assumption,
+  :kernel-shell-checked […] the shell laws checked again, and
+  :kernel-shell-assumes {law text} those checked under an assumption}
   or {:ok false
   :error k :detail d}. The evidence file is read from beside the bundle's
   path, or from opts :kernel-file (needed for a bundle value). A missing
@@ -848,6 +890,6 @@
                                    (or (:kernel-file opts)
                                        (when path? (kernel-evidence-file path-or-bundle (:kernel bundle)))))
                     result)]
-       (dissoc result :verified :rules :dependency-results :context ::certificates))
+       (dissoc result :verified :rules :dependency-results :context ::certificates ::shell-laws))
      (catch Throwable e
        (failure :verification-error {:message (ex-message e)})))))

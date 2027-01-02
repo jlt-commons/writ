@@ -347,22 +347,23 @@
                    :when why]
                (refuse :kernel-certificate-rejected (assoc (select-keys cert [:invariant :property :system]) :why why)))))))
 
-(defn verify
-  "Check a bundle's :kernel section on top of Init. {:ok true :kernel-checked [law …]} or
-  {:ok false :error k :detail d}. laws is the set of the bundle's law names. A law whose
-  entry says what its check assumed (:assumes, a string: writ.lean.clj-model.laws checks a
-  law over an open record's other entries taken plain) is in :kernel-assumes {law text}: its
-  model states the assumption as a hypothesis, which, like the rest of the model, this does
-  not check against the law."
-  [{:keys [export laws certificates]} bundle-laws]
+(defn- valid-law-entries? [laws]
+  (and (vector? laws)
+       (every? #(and (map? %) (symbol? (:law %))
+                     (vector? (:theorems %)) (seq (:theorems %)))
+               laws)
+       (or (empty? laws) (apply distinct? (map :law laws)))))
+
+(defn- check-section
+  "Admit export on top of Init and check each law entry's theorems (and optional certificates)
+  against allowed-laws."
+  [{:keys [export laws certificates]} allowed-laws]
   (cond
-    (not (and (string? export) (vector? laws) (every? #(and (map? %) (symbol? (:law %))
-                                                          (vector? (:theorems %)) (seq (:theorems %)))
-                                                    laws)))
+    (not (and (string? export) (valid-law-entries? laws) (seq laws)))
     (refuse :invalid-kernel-section {})
 
-    (not-every? #(contains? bundle-laws (:law %)) laws)
-    (refuse :kernel-unknown-law {:laws (vec (remove bundle-laws (map :law laws)))})
+    (not-every? #(contains? allowed-laws (:law %)) laws)
+    (refuse :kernel-unknown-law {:laws (vec (remove allowed-laws (map :law laws)))})
 
     :else
     (let [admitted (try (admit @init-env/env export)
@@ -376,8 +377,51 @@
                   laws)
             (when (some? certificates)
               (check-certificates (:env admitted) (:declared admitted) laws certificates))
-            (cond-> {:ok true :kernel-checked (mapv :law laws)}
-              (seq certificates) (assoc :kernel-certificates (mapv #(select-keys % [:invariant :property :system]) certificates))
-              (some :assumes laws) (assoc :kernel-assumes (into {} (keep (fn [{:keys [law assumes]}]
-                                                                           (when (string? assumes) [law assumes])))
-                                                                     laws))))))))
+            (cond-> {:ok true :checked (mapv :law laws)}
+              (seq certificates) (assoc :certificates (mapv #(select-keys % [:invariant :property :system]) certificates))
+              (some :assumes laws) (assoc :assumes (into {} (keep (fn [{:keys [law assumes]}]
+                                                                    (when (string? assumes) [law assumes])))
+                                                         laws))))))))
+
+(defn- check-shell-section
+  "Check an optional :shell section ({:export s :laws [...]}) on top of Init against shell-laws."
+  [shell shell-laws]
+  (cond
+    (nil? shell) {:ok true}
+    (or (not (map? shell)) (some? (:certificates shell))) (refuse :invalid-kernel-section {})
+    :else (check-section shell shell-laws)))
+
+(defn- combine-sections
+  "Combine verified regular and shell sections into verify's result map."
+  [main sh]
+  (cond-> {:ok true :kernel-checked (:checked main)}
+    (:certificates main) (assoc :kernel-certificates (:certificates main))
+    (:assumes main) (assoc :kernel-assumes (:assumes main))
+    (:checked sh) (assoc :kernel-shell-checked (:checked sh))
+    (:assumes sh) (assoc :kernel-shell-assumes (:assumes sh))))
+
+(defn- verify-sections
+  [{:keys [export laws certificates shell]} bundle-laws shell-laws]
+  (let [main (if (seq laws)
+               (check-section {:export export :laws laws :certificates certificates} bundle-laws)
+               {:ok true :checked []})]
+    (if-not (:ok main)
+      main
+      (let [sh (check-shell-section shell shell-laws)]
+        (if (:ok sh) (combine-sections main sh) sh)))))
+
+(defn verify
+  "Check a bundle's :kernel section on top of Init. {:ok true :kernel-checked [law …]} or
+  {:ok false :error k :detail d}. bundle-laws is the set of the bundle's law names, and
+  shell-laws (default #{}) the spec's shell law names when the section carries :shell
+  evidence ({:export s :laws [...]}). A law whose entry says what its check assumed (:assumes,
+  a string: writ.lean.clj-model.laws checks a law over an open record's other entries taken
+  plain) is in :kernel-assumes {law text} (or :kernel-shell-assumes for shell laws): its
+  model states the assumption as a hypothesis, which, like the rest of the model, this does
+  not check against the law."
+  ([section bundle-laws] (verify section bundle-laws #{}))
+  ([{:keys [export laws certificates shell] :as section} bundle-laws shell-laws]
+   (if (or (not (valid-law-entries? laws))
+           (and (empty? laws) (or (nil? shell) (some? export) (some? certificates))))
+     (refuse :invalid-kernel-section {})
+     (verify-sections section bundle-laws shell-laws))))

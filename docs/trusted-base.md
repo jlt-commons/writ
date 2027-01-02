@@ -2351,6 +2351,15 @@ fakes is never reused without them. A store (`writ.spec/store`, registered by
 `surface`) is an atom of the spec's, passed as state like any declared var.
 `state`, `fakes`, `writ.spec` (`fake` keeps its fn form, `store`), `surface`
 and `report` (the shell law's kernel line) moved hashes for this.
+Kernel-checked shell laws' exports and theorems are now carried in the check's
+`:kernel-evidence` (`:shell {:laws […] :export s}`), counted in the kernel
+summary under `:shell` (and printed by `report`), referenced in the bundle's
+content-addressed `:kernel` map as `:shell-laws`, and independently re-admitted
+on top of `Init` by `writ.bundle.kernel/verify` (returning
+`:kernel-shell-checked` and `:kernel-shell-assumes`) while holding both `:laws`
+and `:shell-laws` to the spec's own laws and shell laws (`law-statements`) so
+stray, forged, or cross-category law names are refused (#234). `fakes`,
+`check`, `bundle`, `bundle/kernel`, and `report` moved hashes for this.
 
 One source reader, variadic policy, and explicit source registry live in
 `writ.source` (writ-x9d.7, pinned). `writ.book/read-forms`,

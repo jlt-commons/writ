@@ -3,8 +3,15 @@
   a fake keeps, and a shell law about what it saved, which sets the store and the atom with
   with-vars, is run against the fakes and, taken to the kernel, checked over the shell's
   source with the faked fn read as its fake."
-  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+  (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.string :as str]
+            [writ.bundle :as bundle]
+            [writ.bundle.kernel :as bk]
+            [writ.canonical :as canonical]
+            [writ.hash :as hash]
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model.state :as kst]
             [writ.lean.core-support :as core-support]
@@ -127,3 +134,198 @@
 (deftest malformed-stores-are-refused
   (is (thrown-with-msg? Exception #"`store` takes a name and a shape"
         (macroexpand '(writ.spec/store writ/orders (Map Int Nat))))))
+
+;; ── Shell kernel evidence in bundle, summary, and writ.bundle.kernel ────────────────────
+
+(def ^:private bundle-dir
+  (str (System/getProperty "java.io.tmpdir") "/writ-shell-kernel-evidence-" (System/nanoTime)))
+
+(defn- reid [b] (assoc b :id (canonical/content-id (dissoc b :id))))
+
+(defn- rebind [b ev]
+  (reid (assoc-in b [:kernel :sha256] (hash/sha256 ev))))
+
+(defn- edit-ev [ev g] (pr-str (g (edn/read-string ev))))
+
+(defn- write-bundle-copy! [nm b ev]
+  (let [p (str bundle-dir "/" nm)]
+    (io/make-parents p)
+    (spit p (pr-str b))
+    (let [kf (bundle/kernel-evidence-file p (:kernel b))]
+      (.delete kf)
+      (when ev (spit kf ev)))
+    p))
+
+(defn- verify-copy [nm b ev]
+  (bundle/verify (write-bundle-copy! nm b ev)))
+
+(defn- tamper-shell-theorem [ev g]
+  (edit-ev ev (fn [m]
+                (let [lines (vec (str/split-lines (get-in m [:shell :export])))
+                      i (last (keep-indexed (fn [i l] (when (str/starts-with? l "{\"thm\"") i)) lines))]
+                  (assoc-in m [:shell :export]
+                            (str/join "\n" (update lines i #(json/write-str (g (json/read-str %))))))))))
+
+(deftest shell-kernel-evidence-round-trips-and-rejects-tampering
+  (let [p (str bundle-dir "/orderbook.bundle")
+        _ (io/make-parents p)
+        r (spec/check 'writ.spec-demo.orderbook-spec {:seed 42 :cache false :kernel budget :bundle p})
+        b (edn/read-string (slurp p))
+        kf (bundle/kernel-evidence-file p (:kernel b))
+        ev (slurp kf)
+        evm (edn/read-string ev)
+        v (bundle/verify p)]
+    (is (:ok r) (:message r))
+    (testing "kernel summary counts regular, totality, and shell laws accurately"
+      (is (= {:checked 1 :tested-checked 0 :laws 1 :not-checked {}
+              :total {:checked 1 :tested-checked 0 :fns 1 :not-checked {}}
+              :shell {:checked 1 :laws 1 :not-checked {}}}
+             (:kernel r)))
+      (is (str/includes? (:message r) "1 of 1 shell laws checked by writ's kernel") (:message r)))
+    (testing "bundle reference and evidence file carry shell laws covered by the bundle id"
+      (is (= ['an-order-holds-its-sku-and-qty 'order:total] (get-in b [:kernel :laws])))
+      (is (= ['saves-the-order-under-its-number] (get-in b [:kernel :shell-laws])))
+      (is (= (hash/sha256 ev) (get-in b [:kernel :sha256])))
+      (is (= ['saves-the-order-under-its-number] (mapv :law (get-in evm [:shell :laws]))))
+      (is (string? (get-in evm [:shell :export]))))
+    (testing "bundle/verify re-admits both regular and shell theorems"
+      (is (:ok v) (pr-str (select-keys v [:error :detail])))
+      (is (= ['an-order-holds-its-sku-and-qty 'order:total] (:kernel-checked v)))
+      (is (= [] (:kernel-tested v)))
+      (is (= ['saves-the-order-under-its-number] (:kernel-shell-checked v)))
+      (let [vb (bundle/verify b {:kernel-file kf})]
+        (is (:ok vb) (pr-str vb))
+        (is (= ['saves-the-order-under-its-number] (:kernel-shell-checked vb)))))
+    (testing "missing evidence file reports shell laws unverified"
+      (let [m (verify-copy "orderbook-missing.bundle" b nil)]
+        (is (:ok m))
+        (is (= [] (:kernel-checked m)))
+        (is (= [] (:kernel-shell-checked m)))
+        (is (= :evidence-missing (get-in m [:kernel-unverified :reason])))
+        (is (= ['saves-the-order-under-its-number] (get-in m [:kernel-unverified :shell-laws]))))
+      (let [m (bundle/verify b)]
+        (is (:ok m))
+        (is (= :no-evidence-file (get-in m [:kernel-unverified :reason])))
+        (is (= ['saves-the-order-under-its-number] (get-in m [:kernel-unverified :shell-laws])))))
+    (testing "editing :shell-laws without updating the bundle id is refused"
+      (is (= :invalid-bundle (:error (verify-copy "bad-id.bundle" (assoc-in b [:kernel :shell-laws] ['other]) ev)))))
+    (testing "tampered shell evidence is refused by bundle/verify and writ.bundle.kernel"
+      (let [forged (fn [nm ev'] (:error (verify-copy nm (rebind b ev') ev')))
+            shell-thms (keep (fn [l] (when (str/starts-with? l "{\"thm\"") (json/read-str l)))
+                             (str/split-lines (get-in evm [:shell :export])))
+            first-thm (first shell-thms)]
+        (is (= :kernel-evidence-mismatch
+               (:error (verify-copy "shell-unrehashed.bundle" b (str ev " ")))))
+        (is (= :kernel-rejected
+               (forged "shell-proof.bundle"
+                       (tamper-shell-theorem ev #(assoc-in % ["thm" "value"] (get-in first-thm ["thm" "value"]))))))
+        (is (= :kernel-rejected
+               (forged "shell-stmt.bundle"
+                       (tamper-shell-theorem ev #(assoc-in % ["thm" "type"] (get-in first-thm ["thm" "type"]))))))
+        (is (= :kernel-statement-rejected
+               (forged "shell-codecs.bundle"
+                       (edit-ev ev #(update-in % [:shell :laws 0 :theorems 0 :codecs]
+                                               (fn [cs] (mapv (constantly "CljM.encBool") cs)))))))
+        (is (= :kernel-unsafe-declaration
+               (forged "shell-axiom.bundle"
+                       (edit-ev ev #(update-in % [:shell :export] str
+                                               "\n{\"axiom\":{\"name\":0,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}")))))
+        (is (= :invalid-kernel-section
+               (forged "shell-empty-thms.bundle"
+                       (edit-ev ev #(assoc-in % [:shell :laws 0 :theorems] [])))))
+        (is (= :invalid-kernel-section
+               (forged "shell-certs.bundle"
+                       (edit-ev ev #(assoc-in % [:shell :certificates] [])))))
+        (is (= :kernel-evidence-mismatch
+               (forged "shell-dropped.bundle" (edit-ev ev #(dissoc % :shell)))))
+        (is (= :kernel-evidence-mismatch
+               (:error (let [b' (rebind (update b :kernel dissoc :shell-laws) ev)]
+                         (verify-copy "shell-unref.bundle" b' ev)))))
+        (is (= :kernel-unknown-law
+               (:error (let [ev' (edit-ev ev #(assoc-in % [:shell :laws 0 :law] 'forged-shell-law))
+                             b' (rebind (assoc-in b [:kernel :shell-laws] ['forged-shell-law]) ev')]
+                         (verify-copy "shell-forged-name.bundle" b' ev'))))
+            "a forged shell law name in both bundle and evidence is refused")
+        (is (= :kernel-unknown-law
+               (:error (let [ev' (edit-ev ev #(assoc-in % [:shell :laws 0 :law] 'an-order-holds-its-sku-and-qty))
+                             b' (rebind (assoc-in b [:kernel :shell-laws] ['an-order-holds-its-sku-and-qty]) ev')]
+                         (verify-copy "shell-reg-name.bundle" b' ev'))))
+            "a regular law name cannot masquerade as a shell law")
+        (is (= :kernel-unknown-law
+               (:error (let [ev' (edit-ev ev #(assoc-in % [:laws 0 :law] 'saves-the-order-under-its-number))
+                             b' (rebind (assoc-in b [:kernel :laws 0] 'saves-the-order-under-its-number) ev')]
+                         (verify-copy "reg-shell-name.bundle" b' ev'))))
+            "a shell law name cannot masquerade as a regular law")
+        (is (= :kernel-unknown-law
+               (:error (bk/verify evm #{'an-order-holds-its-sku-and-qty 'order:total} #{})))
+            "writ.bundle.kernel refuses shell laws not in the allowed shell-laws set")))))
+
+(deftest shell-only-kernel-evidence-round-trips-and-rejects-tampering
+  (let [p (str bundle-dir "/shell-only.bundle")
+        _ (io/make-parents p)
+        r (spec/check 'writ.spec-demo.orderbook-shell-only-spec {:seed 42 :cache false :kernel budget :bundle p})
+        b (edn/read-string (slurp p))
+        kf (bundle/kernel-evidence-file p (:kernel b))
+        ev (slurp kf)
+        evm (edn/read-string ev)
+        v (bundle/verify p)]
+    (is (:ok r) (:message r))
+    (is (= {:checked 0 :tested-checked 0 :laws 0 :not-checked {}
+            :shell {:checked 1 :laws 1 :not-checked {}}}
+           (:kernel r)))
+    (is (str/includes? (:message r) "1 of 1 shell laws checked by writ's kernel") (:message r))
+    (is (not (str/includes? (:message r) "0 of 0 laws checked")) (:message r))
+    (is (= [] (get-in b [:kernel :laws])))
+    (is (= ['saves-the-order-under-its-number] (get-in b [:kernel :shell-laws])))
+    (is (nil? (:export evm)))
+    (is (= [] (:laws evm)))
+    (is (:ok v) (pr-str (select-keys v [:error :detail])))
+    (is (= [] (:kernel-checked v)))
+    (is (= [] (:kernel-tested v)))
+    (is (= ['saves-the-order-under-its-number] (:kernel-shell-checked v)))
+    (testing "missing evidence file on shell-only bundle"
+      (let [m (verify-copy "shell-only-missing.bundle" b nil)]
+        (is (:ok m))
+        (is (= [] (:kernel-checked m)))
+        (is (= [] (:kernel-shell-checked m)))
+        (is (= :evidence-missing (get-in m [:kernel-unverified :reason])))
+        (is (= ['saves-the-order-under-its-number] (get-in m [:kernel-unverified :shell-laws])))))
+    (testing "stray top-level export with empty :laws is refused"
+      (let [ev' (edit-ev ev #(assoc % :export (get-in % [:shell :export])))]
+        (is (= :invalid-kernel-section (:error (verify-copy "shell-only-stray-export.bundle" (rebind b ev') ev'))))))
+    (testing "tampered shell export on shell-only bundle is refused"
+      (let [first-thm (first (keep (fn [l] (when (str/starts-with? l "{\"thm\"") (json/read-str l)))
+                                   (str/split-lines (get-in evm [:shell :export]))))
+            ev' (tamper-shell-theorem ev #(assoc-in % ["thm" "value"] (get-in first-thm ["thm" "value"])))]
+        (is (= :kernel-rejected (:error (verify-copy "shell-only-bad-proof.bundle" (rebind b ev') ev'))))))))
+
+(deftest kernel-false-and-unchecked-shell-laws-produce-no-shell-evidence
+  (testing ":kernel false skips shell kernel checking and emits no kernel evidence"
+    (let [p (str bundle-dir "/kernel-false.bundle")
+          _ (io/make-parents p)
+          r (spec/check 'writ.spec-demo.orderbook-spec {:seed 42 :cache false :kernel false :bundle p})
+          b (edn/read-string (slurp p))
+          v (bundle/verify p)]
+      (is (:ok r) (:message r))
+      (is (nil? (:kernel r)))
+      (is (nil? (:kernel (first (:shell r)))))
+      (is (nil? (:kernel b)))
+      (is (nil? (:writ.spec/kernel-evidence r)))
+      (is (:ok v) (pr-str v))
+      (is (nil? (:kernel-shell-checked v)))))
+  (testing "a shell law the kernel does not check is counted in :kernel :shell and omitted from bundle :shell-laws"
+    (let [p (str bundle-dir "/kiosk.bundle")
+          _ (io/make-parents p)
+          r (spec/check 'writ.spec-demo.kiosk-spec {:seed 42 :cache false :kernel budget :bundle p})
+          b (edn/read-string (slurp p))
+          kf (bundle/kernel-evidence-file p (:kernel b))
+          evm (edn/read-string (slurp kf))
+          v (bundle/verify p)]
+      (is (:ok r) (:message r))
+      (is (= 0 (get-in r [:kernel :shell :checked])))
+      (is (= 1 (get-in r [:kernel :shell :laws])))
+      (is (= 1 (apply + (vals (get-in r [:kernel :shell :not-checked])))))
+      (is (nil? (get-in b [:kernel :shell-laws])))
+      (is (nil? (:shell evm)))
+      (is (:ok v) (pr-str v))
+      (is (nil? (:kernel-shell-checked v))))))
