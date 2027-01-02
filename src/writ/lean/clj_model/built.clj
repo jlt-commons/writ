@@ -22,7 +22,7 @@
 
 (defn- unsafe-type [t head tenv]
   (cond
-    (type-rep/float-type? t) "Double/Float (its values may be integers)"
+    (type-rep/float-type? t) "Double/Float (its values may be 32-bit floats)"
     ('#{Keyword Symbol} t) (str t " (may include non-round-trippable names)")
     (type-rep/any-type? t) "Any"
     (or (= 'Fn t) (= '-> head)) "a function type"

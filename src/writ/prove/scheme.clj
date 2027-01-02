@@ -230,8 +230,7 @@
 ;; over the type covers.
 
 (def ^:private scalar-checks
-  '{Bool boolean? String string? Char char? Keyword keyword? Symbol symbol?
-    Float number? Double number?})
+  '{Bool boolean? String string? Char char? Keyword keyword? Symbol symbol?})
 
 (def ^:private rec-var '%x)
 
@@ -239,7 +238,7 @@
   (or (= 'Any ty)
       (and (symbol? ty) (:tvar (get tenv ty)))
       (and (symbol? ty) (not (get tenv ty)) (not (contains? scalar-checks ty))
-           (not (contains? '#{Nat Int Unit} ty)))))
+           (not (contains? '#{Nat Int Unit Float Double Float! Double!} ty)))))
 
 (defn- rec-name [ty]
   (symbol "writ.prove.types"

@@ -125,12 +125,12 @@
       (= 'Any act)))
 
 (defn- widens?
-  "Nat widens to Int, a String is a finite seq of chars, any number
-  widens to a float, and function types are not compared."
+  "Nat widens to Int, a String is a finite seq of chars, Float and Double
+  widen to each other, and function types are not compared."
   [exp act]
   (or (and (= 'Int exp) (= 'Nat act))
       (and (= '(List Char) exp) (= 'String act))
-      (and (contains? '#{Float Double} exp) (contains? '#{Nat Int Float Double} act))
+      (and (contains? '#{Float Double} exp) (contains? '#{Float Double} act))
       (and (kind/function-type? exp) (kind/function-type? act))))
 
 (defn- empty-map-compat?
@@ -190,7 +190,7 @@
 
 (defn compat?
   "May a value of type `act` stand where `exp` is expected?  Unknowns
-  pass; Nat widens to Int and any integer to a float.  A record fits one
+  pass; Nat widens to Int and Float/Double to each other.  A record fits one
   that asks for no more keys; nil fits an (Opt T), and so does a T."
   [exp act tenv]
   (cond
@@ -281,7 +281,8 @@
 
 (defn- numeric-ret [f args]
   (cond
-    (some #(contains? '#{Float Double} %) args) 'Double
+    (and (contains? '#{max min} f) (seq args) (every? #(contains? '#{Float Double} %) args)) 'Double
+    (and (not (contains? '#{max min} f)) (some #(contains? '#{Float Double} %) args)) 'Double
     ;; integers are exact (they promote), so an integer's abs is a Nat
     (and (= 'abs f) (= 1 (count args)) (contains? '#{Nat Int} (first args))) 'Nat
     (and (contains? numeric-nat f) (seq args) (every? #(= 'Nat %) args)) 'Nat

@@ -158,3 +158,44 @@
                                [[:wrap {:inner 3 :meta {:tag :ok :opt -1}}] false]]]
           (is (= expected? (boolean (prop/conforms? ty v tenv))) (pr-str v))
           (is (= expected? (boolean (pred v))) (pr-str v)))))))
+
+(deftest float-and-double-conformance-floats-only
+  (let [finite-cases [[1.0 true]
+                      [0.0 true]
+                      [-0.0 true]
+                      [(float 1.0) true]
+                      [1 false]
+                      [1N false]
+                      [9223372036854775808N false]
+                      [1/2 false]
+                      [##NaN false]
+                      [##Inf false]
+                      [##-Inf false]
+                      [nil false]
+                      ["1.0" false]]
+        bang-cases   [[1.0 true]
+                      [0.0 true]
+                      [-0.0 true]
+                      [(float 1.0) true]
+                      [##NaN true]
+                      [##Inf true]
+                      [##-Inf true]
+                      [1 false]
+                      [1N false]
+                      [9223372036854775808N false]
+                      [1/2 false]
+                      [nil false]
+                      ["1.0" false]]]
+    (doseq [[types cases] [['[Double Float] finite-cases]
+                           ['[Double! Float!] bang-cases]]
+            t types]
+      (testing (str t)
+        (let [pred-from-form (eval (list 'fn ['v] (type-rep/conformer-form t 'v)))
+              pred-from-shape (eval (list 'fn ['v] (iface/shape-test 'writ.type-rep-test t 'v)))]
+          (doseq [[v expected?] cases]
+            (is (= expected? (boolean (prop/conforms? t v {})))
+                (str t " conforms? " (pr-str v)))
+            (is (= expected? (boolean (pred-from-form v)))
+                (str t " conformer-form " (pr-str v)))
+            (is (= expected? (boolean (pred-from-shape v)))
+                (str t " shape-test " (pr-str v)))))))))

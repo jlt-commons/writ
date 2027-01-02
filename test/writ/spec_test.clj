@@ -72,7 +72,7 @@
   (let [tenv {'Tree {:arity 0 :params [] :ctors {'Leaf {:fields []}
                                                  'Node {:fields ['Tree 'Nat 'Tree]}}}
               'Box {:arity 1 :params ['a] :ctors {'Wrap {:fields ['a]}}}}]
-    (doseq [t '[Nat Int Bool Char String Keyword Symbol Double Unit Any
+    (doseq [t '[Nat Int Bool Char String Keyword Symbol Float Double Float! Double! Unit Any
                 (List Nat) (Vec Int) (Set Keyword) (Map Keyword Nat)
                 (Tuple Nat String) Tree (Box (List Bool))]]
       (testing (pr-str t)

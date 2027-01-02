@@ -2555,6 +2555,27 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
 translator's destructuring and its reading of host members moved out of
 `translate.clj` unchanged, to `destructure.clj` and `hosts.clj`, pinned.
 
+Float/Double conformance aligned to floats only (#305):
+- `writ.type-rep` now checks `Float` and `Double` with finite floats only
+  (`(and (float? v) (Double/isFinite v))`), rejecting integers, BigInts,
+  ratios, `##NaN`, `##Inf`, and `##-Inf`, and checks `Float!` and `Double!`
+  with `float?` (any float, including `##NaN`, `##Inf`, and `##-Inf`, still
+  rejecting integers and ratios), matching generators and `CljM.encFloat`.
+  `host-scalar` keeps `CljM.Num` for assumed host members because host interop
+  is not wrapped at runtime and may still return integers unchecked (such as
+  `Math/round`), and `built.clj` continues to exclude `Double`/`Float` from
+  `:build-base?` because 32-bit floats are outside `CljM.encFloat`'s `vdouble`
+  image.
+- `writ.types` no longer widens `Nat` or `Int` to `Float`/`Double`, and only
+  infers `Double` for `min`/`max` when all arguments are `Float`/`Double`, so
+  static type checking rejects returning an integer where `Double`/`Float` is
+  declared.
+- `writ.prove.scheme` no longer maps `Float`/`Double` to `number?` in
+  `scalar-checks` (while keeping them excluded from `type-var?`), preventing
+  lemmas over `Double`/`Float` from instantiating at integer terms.
+`type_rep.clj`, `types.clj`, `boundary.clj`, `built.clj`, and `scheme.clj` are
+repinned for these changes.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

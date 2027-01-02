@@ -371,3 +371,17 @@
     (testing "exact non-opaque step calls still narrow normally"
       (let [ps (returns/step-returns 'writ.check-test 'route-exact defns opts)]
         (is (= #{:ok :err} (set (map :tag ps))))))))
+
+(deftest integers-do-not-widen-to-float-or-double
+  (testing "returning Nat or Int where Double or Float is declared is rejected statically"
+    (doseq [[ret body] [['Double '(1)]
+                        ['Float '(1)]
+                        ['Double '(-1)]
+                        ['Float '(-1)]]]
+      (let [m (check-msg 'bad-ret [] (list* ':- ret body))]
+        (is (some? m) (str ret " " body))
+        (is (re-find #"returns (Double|Float) but its body has type (Nat|Int)" m) m))))
+  (testing "Float and Double still widen to each other and mixed arithmetic returns Double"
+    (is (w/check 'ok-double '[x :- Float] '(:- Double x)))
+    (is (w/check 'ok-float '[x :- Double] '(:- Float x)))
+    (is (w/check 'ok-add '[n :- Int, x :- Double] '(:- Double (+ n x))))))
