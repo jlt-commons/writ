@@ -170,13 +170,13 @@
   {:path "src/writ/prove/returns/asking.clj"
    :sha256 "91819da36743d661d8cc548dac66cf903b2f6333e2ac9382bd6cf7a33712fdd9"}
   {:path "src/writ/prove/returns/check.clj"
-   :sha256 "0d5c20c8f2883f9d6e69e6ddcc826a459103a13e0161a098ab54c232adee8dae"}
+   :sha256 "c44c22ad9d6732e5928456816707bb2162dc4c62393d294add787bfea72d33fb"}
   {:path "src/writ/prove/returns/core.clj"
-   :sha256 "d36c0ff498dd0e946c3f226e1318deb46c08fb024248004abd91d5e03c5a4907"}
+   :sha256 "b4721b6236cfd9f145e519ac6fa17c91ec885aeb5d4aed7441b3631d22da3786"}
   {:path "src/writ/prove/returns/infer.clj"
-   :sha256 "0cf197925cb40a7d2127479fcb3f74e39cd55a77d910fe0b9ce1be26ad4140f8"}
+   :sha256 "f54a22632100ecc4826d987031f96015ed7c09b08c2f1dceaef3c84d42b1bb9e"}
   {:path "src/writ/prove/returns/types.clj"
-   :sha256 "82f1c959fb2f5e3da9e3ca8d6031b3226d1b98446a7a19c77c91120dddab2c81"}
+   :sha256 "310b97dd7990e7bfa7a701ec817c1d062ecd8ef6606a357d36bc976220578cbf"}
   {:path "src/writ/prove/rewrite.clj"
    :sha256 "0c066f885a1c4750a8c13c2f42bd03043182f37878cce40a8cc4f70988f4f1ac"}
   {:path "src/writ/prove/rewrite/known.clj"
@@ -216,7 +216,7 @@
   {:path "src/writ/prove/term.clj"
    :sha256 "d3c959ef6f78ff64bd305d749a45882f53504f395070ed10ffda484183919d5d"}
   {:path "src/writ/prove/translate.clj"
-   :sha256 "f6cd330a4990a669a8d0605832cba174237fb2f34ab815126d5cd2319a948486"}
+   :sha256 "3eb2ac84ae330f90121727112ba14d89a44c504abc4b39271423a7db344d3427"}
   {:path "src/writ/quant.clj"
    :sha256 "dd78a6ecea8ae4577ffab4c86140938eb6e4a54bec6a674c412eb23324254068"}
   {:path "src/writ/record.clj"

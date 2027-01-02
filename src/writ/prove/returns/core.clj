@@ -51,7 +51,7 @@
 
 (defn- bounded-int?
   "Is integer term x of type ty guaranteed to lie in [lo, hi]?"
-  [ctx x ty lo hi]
+  [ctx {:keys [x ty lo hi]}]
   (and (ty/integer-type? ty)
        (or (= 'None ty)
            (and (t/int-lit? x) (<= lo (second x) hi))
@@ -64,13 +64,13 @@
   [ctx x ty]
   (and (ty/integer-type? ty)
        (or (and (= :call (head x)) (contains? '#{bit-shift-left bit-shift-right} (second x)))
-           (bounded-int? ctx x ty Long/MIN_VALUE Long/MAX_VALUE))))
+           (bounded-int? ctx {:x x :ty ty :lo Long/MIN_VALUE :hi Long/MAX_VALUE}))))
 
 (defn- int32-int?
   "Is integer term x of type ty guaranteed to fit in a 32-bit signed Int,
   as nth requires?"
   [ctx x ty]
-  (bounded-int? ctx x ty Integer/MIN_VALUE Integer/MAX_VALUE))
+  (bounded-int? ctx {:x x :ty ty :lo Integer/MIN_VALUE :hi Integer/MAX_VALUE}))
 
 (defn- drop-count?
   "Is integer term x of type ty guaranteed to be at most Integer/MAX_VALUE,
@@ -192,10 +192,67 @@
                     (contains? '#{Int Nat Bool None} (infer/fn-type ctx cmp [k-ty k-ty]))))))
     false))
 
-(defn- empty-mapping? [ty]
+(defn comparator-free?
+  "Is a single lookup (get cur k) on a value of ty guaranteed never to
+  invoke a sorted-collection comparator?"
+  [ctx ty]
+  (let [b (ty/bare ty)]
+    (or (ty/unsorted-mapping? b)
+        (ty/unsorted-set? b)
+        (ty/sequence? b)
+        (ty/scalar? b)
+        (ty/data? (:tenv ctx) b))))
+
+(defn- all-levels-comparator-free?
+  "Is every value reachable by repeated get from ty guaranteed never to
+  be a sorted collection?"
+  [ty]
+  (let [b (ty/bare ty)]
+    (cond (or (contains? '#{Nil None} b) (ty/scalar? b)) true
+          (ty/hash-map-of? b) (all-levels-comparator-free? (nth b 2))
+          (or (ty/hash-set-of? b) (ty/seq-type? b)) (all-levels-comparator-free? (second b))
+          (ty/tuple-type? b) (every? all-levels-comparator-free? (rest b))
+          :else false)))
+
+(defn- get-in-next-type
+  "Upper bound on (get cur k) for comparator-safety walking of get-in."
+  [ty k]
+  (let [b (ty/bare ty)]
+    (cond (or (contains? '#{Nil None} b) (ty/scalar? b)) 'Nil
+          (ty/hash-map-of? b) (ty/join 'Nil (nth b 2))
+          (or (ty/hash-set-of? b) (ty/seq-type? b)) (ty/join 'Nil (second b))
+          (ty/tuple-type? b) (if (and (t/int-lit? k) (< -1 (second k) (dec (count b))))
+                               (ty/join 'Nil (nth b (inc (second k))))
+                               (ty/join 'Nil (ty/join-all (rest b))))
+          :else 'Any)))
+
+(defn- get-in-path-safe?
+  "Is walking literal path ks with get-in from m-ty guaranteed never to
+  invoke a sorted-collection comparator?"
+  [ctx m-ty ks]
+  (loop [ty m-ty, [k & more] ks]
+    (cond (nil? k) true
+          (not (comparator-free? ctx ty)) false
+          (empty? more) true
+          :else (recur (get-in-next-type ty k) more))))
+
+(defn- get-in-returns? [{:keys [ctx args tys]}]
+  (let [[_ ks] args, [m-ty ks-ty] tys]
+    (and (<= 2 (count args) 3)
+         (readable-type? ctx ks-ty)
+         (if-let [path (infer/seq-items ks)]
+           (get-in-path-safe? ctx m-ty path)
+           (or (true-at? ctx [:call 'zero? [:call 'count ks]])
+               (true-at? ctx [:call '= [:call 'count ks] [:lit 0]])
+               (true-at? ctx [:call 'empty? ks])
+               (all-levels-comparator-free? m-ty)
+               (and (comparator-free? ctx m-ty)
+                    (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]])))))))
+
+(defn- empty-unsorted-mapping? [ty]
   (let [b (ty/bare ty)]
     (or (contains? '#{Nil None} b)
-        (and (ty/map-of? b) (= 'None (nth b 2))))))
+        (and (ty/hash-map-of? b) (= 'None (nth b 2))))))
 
 (defn- nested-lookup-type [ty k]
   (let [b (ty/bare ty)]
@@ -206,14 +263,14 @@
           :else 'Any)))
 
 (defn- path-target
-  "Walk literal path ks through mapping m of type m-ty.  Returns
-  [leaf-term leaf-key] when every container along the path is a mapping,
-  else nil."
+  "Walk literal path ks through unsorted mapping m of type m-ty.  Returns
+  [leaf-term leaf-key] when every container along the path is an unsorted
+  mapping, else nil."
   [m m-ty ks]
   (if (empty? ks)
-    (when (ty/mapping? m-ty) [m t/tnil])
+    (when (ty/unsorted-mapping? m-ty) [m t/tnil])
     (loop [term m, ty m-ty, [k & more] ks]
-      (when (ty/mapping? ty)
+      (when (ty/unsorted-mapping? ty)
         (if (empty? more)
           [term k]
           (recur [:call 'get term k] (nested-lookup-type ty k) more))))))
@@ -224,13 +281,13 @@
          (readable-type? ctx ks-ty)
          (if-let [path (infer/seq-items ks)]
            (some? (path-target m m-ty path))
-           (or (empty-mapping? m-ty)
-               (and (ty/mapping? m-ty) (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]])))))))
+           (or (empty-unsorted-mapping? m-ty)
+               (and (ty/unsorted-mapping? m-ty) (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]])))))))
 
 (defn- update-returns? [{:keys [ctx args tys fn-returns?]}]
   (let [[m k f] args, [m-ty] tys]
     (and (<= 3 (count args))
-         (ty/mapping? m-ty)
+         (ty/unsorted-mapping? m-ty)
          (fn-returns? f (into [(infer/call-type ctx 'get [m k])] (subvec tys 3)) nil))))
 
 (defn- update-in-returns? [{:keys [ctx args tys fn-returns?]}]
@@ -240,8 +297,8 @@
          (let [leaf-ty (if-let [path (infer/seq-items ks)]
                          (when-let [[leaf-m leaf-k] (path-target m m-ty path)]
                            (infer/call-type ctx 'get [leaf-m leaf-k]))
-                         (cond (empty-mapping? m-ty) 'Nil
-                               (and (ty/mapping? m-ty) (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]]))
+                         (cond (empty-unsorted-mapping? m-ty) 'Nil
+                               (and (ty/unsorted-mapping? m-ty) (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]]))
                                (if (ty/map-of? (ty/bare m-ty)) (ty/join 'Nil (nth (ty/bare m-ty) 2)) 'Any)))]
            (and (some? leaf-ty)
                 (fn-returns? f (into [leaf-ty] (subvec tys 3)) nil))))))
@@ -250,7 +307,9 @@
   (let [[f] args, m-tys (rest tys)]
     (cond (zero? (count args)) false
           (<= (count args) 2) true
-          (not (every? ty/mapping? m-tys)) false
+          (not (or (every? ty/unsorted-mapping? m-tys)
+                   (and (ty/non-nil-unsorted-mapping? (first m-tys))
+                        (every? ty/mapping? (rest m-tys))))) false
           :else (some? (infer/merge-with-val-type ctx f m-tys #(fn-returns? f [%1 %2] nil))))))
 
 (defn- pair-vectors? [x]
@@ -259,42 +318,43 @@
 
 (declare xform-returns)
 
-(defn- xform-comp [ctx fn-returns? args e coll]
+(defn- xform-comp [{:keys [args e coll] :as req}]
   (loop [cur e, c coll, [x & more] args]
     (if-not x
       [true cur]
-      (let [[ok? nxt] (xform-returns ctx fn-returns? x cur c)]
+      (let [[ok? nxt] (xform-returns (assoc req :xf x :e cur :coll c))]
         (if ok? (recur nxt nil more) [false 'Any])))))
 
-(defn- xform-keep [ctx fn-returns? f e coll]
-  (let [r (infer/fn-type ctx f [e])]
+(defn- xform-keep [{:keys [ctx fn-returns? args e coll]}]
+  (let [[f] args, r (infer/fn-type ctx f [e])]
     [(fn-returns? f [e] coll) (if (= 'Nil r) 'None (ty/bare r))]))
 
-(defn- xform-mapcat [ctx fn-returns? f e coll]
-  (let [r (infer/fn-type ctx f [e])]
+(defn- xform-mapcat [{:keys [ctx fn-returns? args e coll]}]
+  (let [[f] args, r (infer/fn-type ctx f [e])]
     [(and (fn-returns? f [e] coll) (ty/collection? r)) (ty/elem r)]))
 
 (def ^:private xform-handlers
-  {'map (fn [ctx fn-returns? [f] e coll] [(fn-returns? f [e] coll) (infer/fn-type ctx f [e])])
-   'filter (fn [_ fn-returns? [f] e coll] [(fn-returns? f [e] coll) e])
-   'remove (fn [_ fn-returns? [f] e coll] [(fn-returns? f [e] coll) e])
-   'keep (fn [ctx fn-returns? [f] e coll] (xform-keep ctx fn-returns? f e coll))
-   'map-indexed (fn [ctx fn-returns? [f] e coll]
-                  [(fn-returns? f ['Nat e] coll) (infer/fn-type ctx f ['Nat e])])
-   'mapcat (fn [ctx fn-returns? [f] e coll] (xform-mapcat ctx fn-returns? f e coll))
-   'take (fn [ctx _ [n] e _] [(ty/integer-type? (type-of ctx n)) e])
-   'drop (fn [ctx _ [n] e _] [(ty/integer-type? (type-of ctx n)) e])})
+  {'map (fn [{:keys [ctx fn-returns? args e coll]}]
+          (let [[f] args] [(fn-returns? f [e] coll) (infer/fn-type ctx f [e])]))
+   'filter (fn [{:keys [fn-returns? args e coll]}] [(fn-returns? (first args) [e] coll) e])
+   'remove (fn [{:keys [fn-returns? args e coll]}] [(fn-returns? (first args) [e] coll) e])
+   'keep xform-keep
+   'map-indexed (fn [{:keys [ctx fn-returns? args e coll]}]
+                  (let [[f] args] [(fn-returns? f ['Nat e] coll) (infer/fn-type ctx f ['Nat e])]))
+   'mapcat xform-mapcat
+   'take (fn [{:keys [ctx args e]}] [(ty/integer-type? (type-of ctx (first args))) e])
+   'drop (fn [{:keys [ctx args e]}] [(ty/integer-type? (type-of ctx (first args))) e])})
 
 (defn- xform-returns
   "[ok? out-elem-ty] for transducer xf applied to elements of type e from coll."
-  [ctx fn-returns? xf e coll]
+  [{:keys [xf e] :as req}]
   (if-not (= :call (head xf))
     [false 'Any]
     (let [[_ f & args] xf]
-      (cond (= 'comp f) (xform-comp ctx fn-returns? args e coll)
+      (cond (= 'comp f) (xform-comp (assoc req :args args))
             (and (= 'distinct f) (empty? args)) [true e]
             (= 1 (count args)) (if-let [h (get xform-handlers f)]
-                                 (h ctx fn-returns? args e coll)
+                                 (h (assoc req :args args))
                                  [false 'Any])
             :else [false 'Any]))))
 
@@ -303,22 +363,23 @@
     (0 1) true
     2 (let [[_ from] args, [to-ty from-ty] tys]
         (and (readable-type? ctx from-ty)
-             (or (ty/sequence? to-ty) (ty/set-type? to-ty)
-                 (and (ty/mapping? to-ty)
+             (or (ty/sequence? to-ty) (ty/unsorted-set? to-ty)
+                 (and (ty/unsorted-mapping? to-ty)
                       (let [e (ty/elem from-ty)]
                         (or (ty/entry-type? (ty/bare e)) (ty/mapping? e) (pair-vectors? from)))))))
     3 (let [[_ xf from] args, [to-ty _ from-ty] tys]
         (and (readable-type? ctx from-ty)
-             (let [[ok? out-e] (xform-returns ctx fn-returns? xf (ty/elem from-ty) from)]
+             (let [[ok? out-e] (xform-returns {:ctx ctx :fn-returns? fn-returns? :xf xf
+                                               :e (ty/elem from-ty) :coll from})]
                (and ok?
-                    (or (ty/sequence? to-ty) (ty/set-type? to-ty)
-                        (and (ty/mapping? to-ty)
+                    (or (ty/sequence? to-ty) (ty/unsorted-set? to-ty)
+                        (and (ty/unsorted-mapping? to-ty)
                              (or (ty/entry-type? (ty/bare out-e)) (ty/mapping? out-e))))))))
     false))
 
 (defn- disj-returns? [{:keys [args tys]}]
   (or (= 1 (count args))
-      (and (< 1 (count args)) (ty/set-type? (first tys)))))
+      (and (< 1 (count args)) (ty/unsorted-set? (first tys)))))
 
 (defn- keyword-returns? [{:keys [args tys]}]
   (case (count args)
@@ -368,7 +429,7 @@
      'nth nth-returns?
      'subvec subvec-returns?
      'get (arity 2 3)
-     'get-in (both (arity 2 3) (readable-arg 1))
+     'get-in get-in-returns?
      'contains? (both (arity 2) (argument 0 #(or (ty/mapping? %) (ty/set-type? %))))
      'assoc (both #(odd? (count (:args %))) #(< 1 (count (:args %))) (argument 0 ty/mapping?))
      'assoc-in assoc-in-returns?

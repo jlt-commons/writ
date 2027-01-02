@@ -9,6 +9,7 @@
             [writ.prove.check :as check]
             [writ.prove.returns :as returns]
             [writ.prove.returns.check :as returns-check]
+            [writ.prove.returns.types :as ty]
             [writ.prove.rewrite :as rw]
             [writ.prove.rewrite.known :as rw-known]
             [writ.prove.scheme :as sc]
@@ -241,16 +242,18 @@
     (is (not (:ok (check/check-proof opts g {:by :cases :proofs [{:by :split :on c :then {:by :rewriting} :else {:by :rewriting}}]}))))))
 
 (deftest core-fns-return-check-accepts-sound-and-rejects-unsound-calls
-  (let [types '{x Any n Nat i Int s String sym Symbol
-                v (Vec Int) xs (List Int) sq (Seq Int) ks (Vec Keyword)
-                st (Set Nat)
-                m (Map Keyword Nat)
-                mm (Map Keyword (Maybe Int))
-                nested (Map Keyword (Map Keyword Nat))
-                rec {:a Nat}
-                rec2 {:a {:b Nat}}
-                tup (Tuple Nat Keyword)
-                tups (Vec (Tuple Int Int))}
+  (let [types (merge
+                '{x Any n Nat i Int s String sym Symbol
+                  v (Vec Int) xs (List Int) ks (Vec Keyword)
+                  st (Set Nat)
+                  m (Map Keyword Nat)
+                  mm (Map Keyword (Maybe Int))
+                  nested (Map Keyword (Map Keyword Nat))
+                  rec {:a Nat}
+                  rec2 {:a {:b Nat}}
+                  tup (Tuple Nat Keyword)
+                  tups (Vec (Tuple Int Int))}
+                {'sq (list ::ty/Seq 'Int)})
         ctx (rw/context {:types types :tenv {} :return-cache (atom [])})
         locals (vec (keys types))
         ok? (fn [form]
@@ -333,7 +336,7 @@
       (is (ok? '(butlast nil)))
       (is (not (ok? '(butlast n))))
       (is (not (ok? '(butlast x)))))
-    (testing "comp and complement"
+    (testing "comp, complement, and keyword-as-fn"
       (is (ok? '(comp)))
       (is (ok? '(comp inc dec)))
       (is (ok? '(complement pos?)))
@@ -341,70 +344,134 @@
       (is (ok? '(filterv (complement pos?) v)))
       (is (ok? '(let [f (comp str inc)] (f n))))
       (is (ok? '(let [f (complement pos?)] (f n))))
+      (is (ok? '(map :a [{:a 1}])))
+      (is (ok? '(let [f :a] (f {:a 1}))))
       (is (not (ok? '(map (comp inc str) v))))
       (is (not (ok? '(map (comp 1 inc) v))))
       (is (not (ok? '(filterv (complement pos?) ks))))
       (is (not (ok? '(let [f (comp 1)] (f n)))))
       (is (not (ok? '(let [f (complement 1)] (f n)))))
       (is (not (ok? '(let [f (comp)] (f n n)))))
-      (is (not (ok? '(complement)))))
-    (testing "disj"
-      (is (ok? '(disj st 1)))
-      (is (ok? '(disj st 1 2)))
+      (is (not (ok? '(complement))))
+      (is (not (ok? '(map :a [m]))) "bare Map may be a sorted-map with incompatible comparator")
+      (is (not (ok? '(let [f :a] (f m)))))
+      (is (not (ok? '(let [f :a] (f st)))))
+      (is (not (ok? '(let [f :a] (f rec)))))
+      (is (not (ok? '(let [f :a] (f x))))))
+    (testing "disj requires an unsorted set or nil for arity >= 2"
+      (is (ok? '(disj #{1 2} 1)))
+      (is (ok? '(disj (hash-set 1 2) 1 2)))
+      (is (ok? '(disj (set v) 1)))
+      (is (ok? '(disj (set m) [:a 1])))
+      (is (ok? '(disj (if x #{1} nil) 1)))
       (is (ok? '(disj nil 1)))
       (is (ok? '(disj n)))
+      (is (ok? '(disj st)) "1-arg disj returns its argument without invoking comparator")
+      (is (not (ok? '(disj st 1))) "bare Set may be a sorted-set")
+      (is (not (ok? '(disj (set st) 1))) "(set sorted-set) returns the sorted-set unchanged")
+      (is (not (ok? '(disj st 1 2))) "bare Set may be a sorted-set")
       (is (not (ok? '(disj v 1))))
       (is (not (ok? '(disj m :a))))
       (is (not (ok? '(disj n 1))))
       (is (not (ok? '(disj)))))
-    (testing "get-in"
-      (is (ok? '(get-in m [:a :b])))
-      (is (ok? '(get-in x [:a] 0)))
+    (testing "get-in requires comparator-free containers along non-empty paths"
+      (is (ok? '(get-in {:a {:b 1}} [:a :b])))
+      (is (ok? '(get-in (hash-map :a 1) [:a :b] 0)))
+      (is (ok? '(get-in (zipmap ks v) [:a])))
+      (is (ok? '(get-in {:a 1} s)))
+      (is (ok? '(get-in {:a m} [:a])) "only outer unsorted map is looked up")
+      (is (ok? '(get-in [m] [0])) "only outer vector is looked up")
+      (is (ok? '(get-in "abc" [0 :a])))
+      (is (ok? '(get-in n [:a :b])))
+      (is (ok? '(get-in m [])))
+      (is (ok? '(get-in m nil)))
+      (is (ok? '(get-in st [])))
       (is (ok? '(get-in x nil)))
-      (is (ok? '(get-in m s)))
+      (is (ok? '(get-in x [])))
+      (is (ok? '(if (zero? (count ks)) (get-in m ks) nil)))
+      (is (ok? '(if (<= (count ks) 1) (get-in {:a m} ks) nil)))
+      (is (not (ok? '(get-in m [:a]))) "bare Map may be a sorted-map")
+      (is (not (ok? '(get-in m [:a :b]))))
+      (is (not (ok? '(get-in m s))))
+      (is (not (ok? '(get-in st [:a]))) "bare Set may be a sorted-set")
+      (is (not (ok? '(get-in rec [:a]))) "record param may be a sorted-map")
+      (is (not (ok? '(get-in x [:a] 0))) "Any may be a sorted-map or sorted-set")
+      (is (not (ok? '(get-in {:a m} [:a :b]))) "inner bare Map may be a sorted-map")
+      (is (not (ok? '(get-in [m] [0 :a]))) "inner bare Map may be a sorted-map")
+      (is (not (ok? '(get-in {:a m} ks))) "unknown path depth reaches inner bare Map")
       (is (not (ok? '(get-in m n))))
       (is (not (ok? '(get-in m x)))))
-    (testing "assoc-in"
-      (is (ok? '(assoc-in m [:a] 1)))
-      (is (ok? '(assoc-in nested [:a :b] 1)))
+    (testing "assoc-in requires unsorted mappings along the entire path"
+      (is (ok? '(assoc-in {:a 1} [:a] 2)))
+      (is (ok? '(assoc-in (hash-map :a (hash-map :b 1)) [:a :b] 2)))
+      (is (ok? '(assoc-in (zipmap ks v) [:a] 1)))
       (is (ok? '(assoc-in {} ks 1)))
       (is (ok? '(assoc-in nil ks 1)))
-      (is (ok? '(assoc-in m [] 1)))
-      (is (not (ok? '(assoc-in m [:a :b] 1))) "nested value is Nat, not a map")
-      (is (not (ok? '(assoc-in m ks 1))) "unknown path length on non-empty map")
+      (is (ok? '(assoc-in {:a 1} [] 1)))
+      (is (ok? '(assoc-in {:a m} [:a] 1)) "replaces outer unsorted map entry without touching inner Map")
+      (is (ok? '(if (<= (count ks) 1) (assoc-in {:a 1} ks 2) {})))
+      (is (not (ok? '(assoc-in m [:a] 1))) "bare Map may be a sorted-map")
+      (is (not (ok? '(assoc-in m [] 1))) "empty path calls (assoc m nil 1), invoking comparator")
+      (is (not (ok? '(assoc-in nested [:a :b] 1))) "bare nested Map may be a sorted-map")
+      (is (not (ok? '(assoc-in rec [:a] 1))) "record param may be a sorted-map")
+      (is (not (ok? '(assoc-in {:a m} [:a :b] 1))) "inner bare Map may be a sorted-map")
+      (is (not (ok? '(assoc-in {:a rec} [:a :b] 1))) "inner record param may be a sorted-map")
+      (is (not (ok? '(assoc-in {:a 1} [:a :b] 1))) "nested value is Nat, not a map")
+      (is (not (ok? '(assoc-in {:a 1} ks 1))) "unknown path length on non-empty map")
       (is (not (ok? '(assoc-in v [0] 1))))
-      (is (not (ok? '(assoc-in m n 1))))
+      (is (not (ok? '(assoc-in {:a 1} n 1))))
       (is (not (ok? '(assoc-in n [:a] 1)))))
-    (testing "update"
-      (is (ok? '(update rec :a inc)))
-      (is (ok? '(update m :a (fn [y] (if y (inc y) 0)))))
+    (testing "update requires an unsorted mapping"
+      (is (ok? '(update {:a 1} :a inc)))
+      (is (ok? '(update (hash-map :a 1) :a (fn [y] (if y (inc y) 0)))))
+      (is (ok? '(update (zipmap ks v) :a (fn [y] (if y (inc y) 0)))))
       (is (ok? '(update nil :a nil?)))
-      (is (ok? '(update rec :a + 1 2)))
-      (is (not (ok? '(update m :a inc))) "missing key yields nil")
+      (is (ok? '(update {:a 1} :a + 1 2)))
+      (is (not (ok? '(update m :a (fn [y] (if y (inc y) 0))))) "bare Map may be a sorted-map")
+      (is (not (ok? '(update rec :a inc))) "record param may be a sorted-map")
+      (is (not (ok? '(update {:a 1} :b inc))) "missing key yields nil")
       (is (not (ok? '(update v 0 inc))))
       (is (not (ok? '(update n :a identity))))
-      (is (not (ok? '(update m :a 1)))))
-    (testing "update-in"
-      (is (ok? '(update-in rec2 [:a :b] inc)))
-      (is (ok? '(update-in nested [:a :b] (fn [y] (if y (inc y) 0)))))
+      (is (not (ok? '(update {:a 1} :a 1)))))
+    (testing "update-in requires unsorted mappings along the entire path"
+      (is (ok? '(update-in {:a {:b 1}} [:a :b] inc)))
+      (is (ok? '(update-in (hash-map :a (hash-map :b 1)) [:a :b] (fn [y] (if y (inc y) 0)))))
       (is (ok? '(update-in nil ks nil?)))
+      (is (ok? '(update-in {} ks nil?)))
       (is (ok? '(update-in {:a {:b 1}} [:a :b] + 2)))
-      (is (not (ok? '(update-in rec [:a :b] identity))) "nested value is Nat, not a map")
-      (is (not (ok? '(update-in nested [:a :b] inc))) "missing inner key yields nil")
-      (is (not (ok? '(update-in m ks identity))))
-      (is (not (ok? '(update-in m n identity))))
+      (is (ok? '(update-in {:a 1} [] nil?)))
+      (is (not (ok? '(update-in rec2 [:a :b] inc))) "record param may be a sorted-map")
+      (is (not (ok? '(update-in nested [:a :b] (fn [y] (if y (inc y) 0))))) "bare Map may be a sorted-map")
+      (is (not (ok? '(update-in m [:a] (fn [y] (if y (inc y) 0))))))
+      (is (not (ok? '(update-in m [] identity))) "empty path calls (assoc m nil ...), invoking comparator")
+      (is (not (ok? '(update-in {:a m} [:a :b] (fn [y] (if y (inc y) 0))))) "inner bare Map may be a sorted-map")
+      (is (not (ok? '(update-in {:a 1} [:a :b] identity))) "nested value is Nat, not a map")
+      (is (not (ok? '(update-in {:a {:b 1}} [:a :c] inc))) "missing inner key yields nil")
+      (is (not (ok? '(update-in {:a 1} ks identity))))
+      (is (not (ok? '(update-in {:a 1} n identity))))
       (is (not (ok? '(update-in v [0] inc)))))
-    (testing "into"
+    (testing "into requires sequence, unsorted set, or unsorted mapping target"
       (is (ok? '(into)))
       (is (ok? '(into n)))
       (is (ok? '(into (list) v)))
-      (is (ok? '(into st v)))
+      (is (ok? '(into #{} v)))
+      (is (ok? '(into (hash-set) v)))
+      (is (ok? '(into (set v) v)))
       (is (ok? '(into {} m)))
+      (is (ok? '(into (hash-map) m)))
+      (is (ok? '(into (zipmap ks v) m)))
       (is (ok? '(into {} (filter (comp pos? val) m))))
       (is (ok? '(into {} [[:a 1]])))
       (is (ok? '(into (vec v) (map inc) v)))
+      (is (ok? '(into #{} (map inc) v)))
       (is (ok? '(into {} (filter (comp pos? val)) m)))
       (is (ok? '(into (vec v) (comp (filter pos?) (map inc)) v)))
+      (is (not (ok? '(into st v))) "bare Set may be a sorted-set")
+      (is (not (ok? '(into (set st) v))) "(set sorted-set) returns the sorted-set unchanged")
+      (is (not (ok? '(into st (map inc) v))) "bare Set may be a sorted-set")
+      (is (not (ok? '(into m m))) "bare Map may be a sorted-map")
+      (is (not (ok? '(into m (filter (comp pos? val)) m))) "bare Map may be a sorted-map")
+      (is (not (ok? '(into rec [[:a 1]]))) "record param may be a sorted-map")
       (is (not (ok? '(into {} v))))
       (is (not (ok? '(into {} tups))) "Tuple allows lists, which map conj rejects")
       (is (not (ok? '(into {} [(list :a 1)]))))
@@ -450,16 +517,23 @@
       (is (not (ok? '(map-indexed + ks))))
       (is (not (ok? '(map-indexed vector n))))
       (is (not (ok? '(map-indexed (fn [idx] idx) v)))))
-    (testing "merge-with"
+    (testing "merge-with requires non-nil unsorted first map or all unsorted mappings for arity >= 3"
       (is (ok? '(merge-with +)))
       (is (ok? '(merge-with + m)))
-      (is (ok? '(merge-with + m m)))
-      (is (ok? '(merge-with (fn [a b] b) rec rec)))
+      (is (ok? '(merge-with + {:a 1} {:a 2})))
+      (is (ok? '(merge-with + (hash-map :a 1) m)))
+      (is (ok? '(merge-with + {} m)))
+      (is (ok? '(merge-with + nil {:a 1})))
+      (is (ok? '(merge-with (fn [a b] b) {:a 1} rec)))
       (is (not (ok? '(merge-with))))
-      (is (not (ok? '(merge-with + m mm))))
-      (is (not (ok? '(merge-with + m v))))
-      (is (not (ok? '(merge-with + rec rec))) "open record may carry non-integer extra keys")
-      (is (not (ok? '(merge-with (fn [a b] (if (pos? a) "s" b)) m m m))) "third map sees widened String"))
+      (is (not (ok? '(merge-with + m m))) "bare Map may be a sorted-map")
+      (is (not (ok? '(merge-with (fn [a b] b) rec rec))) "record param may be a sorted-map")
+      (is (not (ok? '(merge-with + nil m {:a 1}))) "leading nil before bare Map is rejected")
+      (is (not (ok? '(merge-with + (if x {:a 1} nil) m {:a 1}))) "Maybe HashMap before bare Map is rejected")
+      (is (not (ok? '(merge-with + {:a 1} m mm))))
+      (is (not (ok? '(merge-with + {:a 1} v))))
+      (is (not (ok? '(merge-with + {:a 1} rec))) "open record may carry non-integer extra keys")
+      (is (not (ok? '(merge-with (fn [a b] (if (pos? a) "s" b)) {:a 1} m m))) "third map sees widened String"))
     (testing "sort-by"
       (is (ok? '(sort-by identity v)))
       (is (ok? '(sort-by inc < v)))
@@ -755,7 +829,7 @@
               'h.ns/helper3 {:params '[(Vec Int)]}
               'h.ns/plain-len {:params '[(Vec Int)]}}
         defs (tr/defs-of (assoc (tr/context own) :sigs sigs) 'h.ns forms)
-        types '{v (Vec Int) xs (List Int) sq (Seq Int)}
+        types {'v '(Vec Int) 'xs '(List Int) 'sq (list ::ty/Seq 'Int)}
         locals (vec (keys types))
         lower (fn [form] (tr/lower-term (tr/context own) locals form))
         ctx (rw/context {:defs defs :types types :tenv {} :return-cache (atom [])})
@@ -877,3 +951,27 @@
       (let [t (tr/lower-term (tr/context own) [(with-meta 'xs {:vector true})] '(conj xs 3))]
         (is (= [:call 'conj 'xs [:lit 3]] t))
         (is (not= :vector (term/sq-kind t)))))))
+
+(deftest user-data-types-named-entry-seq-ne-do-not-collide-with-internal-types
+  (let [tenv '{Entry {:arity 2 :params [k v] :ctors {MkEntry {:fields [k v]}}}
+               Seq {:arity 1 :params [a] :ctors {MkSeq {:fields [a]}}}
+               Ne {:arity 1 :params [a] :ctors {MkNe {:fields [a]}}}}
+        types '{e (Entry Keyword Nat)
+                sq-data (Seq Int)
+                ne-data (Ne Int)
+                i Int}
+        ctx (rw/context {:types types :tenv tenv :return-cache (atom [])})
+        locals (vec (keys types))
+        ok? (fn [form]
+              (returns-check/goal-returns? ctx #{} (tr/lower-term (tr/context {}) locals form)))]
+    (testing "user-defined (data Entry [k v] ...) is not treated as an internal MapEntry"
+      (is (not (ok? '(key e))))
+      (is (not (ok? '(val e))))
+      (is (not (ok? '(into {} [e])))))
+    (testing "user-defined (data Seq [a] ...) is not treated as an internal sequence"
+      (is (not (ok? '(into sq-data [1]))))
+      (is (not (ok? '(if (and (<= 0 i) (< i (count sq-data))) (nth sq-data i) 0)))))
+    (testing "user-defined (data Ne [a] ...) is not treated as an internal non-empty seq"
+      (is (not (ok? '(into ne-data [1]))))
+      (is (not (ok? '(if (and (<= 0 i) (< i (count ne-data))) (nth ne-data i) 0))))
+      (is (not (ok? '(if ne-data (inc (first ne-data)) 0)))))))
