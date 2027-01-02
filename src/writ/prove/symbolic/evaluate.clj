@@ -5,8 +5,8 @@
   (:require [writ.prove.term :as t :refer [head]]
             [writ.prove.symbolic.state :refer [give-up! conj-all step! fresh! define! conj-f throws! record-throw!
                                                path-mark facts! off-path on-path read-pol! with-pol flip-pol
-                                               pruned guarded expand-atoms path-atoms path-contradicts? flat fold
-                                               intern-cached! cached-vars same-term?]]
+                                               pruned guarded expand-atoms path-atoms path-used! path-contradicts?
+                                               flat fold intern-cached! cached-vars same-term?]]
             [writ.prove.symbolic.value :refer [lit-value alts shape *same* marks unmark merge-values lift lift2
                                                truth int-of guarded-elems note-walk! seq-of opaque-seq?
                                                check-opaque-seq! concrete opaque-rest give-up-on-nan!]]
@@ -1052,8 +1052,33 @@
        (doseq [w ws] (note-walk! st w)))
      r)))
 
+(defn- sym-vector?
+  "Is symbolic value v proven to be a Clojure vector on the current path?"
+  [st v]
+  (cond
+    (= :bottom v) true
+    (:vec v) (= :vector (:kind v))
+    (:seqv v) (= :vector (:kind (:seqv v)))
+    (:view v) (= :vector (:kind (:view v)))
+    (and (:set v) (:ordered (:set v))) (= :vector (:kind (:set v)))
+    (:union v) (let [atoms (path-atoms st (:path @st))
+                     live (filterv (fn [[g _]] (not (path-contradicts? atoms g))) (:union v))]
+                 (when (< (count live) (count (:union v))) (path-used! st))
+                 (every? (fn [[_ x]] (sym-vector? st x)) live))
+    :else false))
+
+(defn- vector-params-ok?
+  "Do symbolic arguments vs satisfy every vector-specialized parameter of def d?"
+  [st {:keys [params vector-params]} vs]
+  (or (empty? vector-params)
+      (and (= (count params) (count vs))
+           (every? (fn [[p v]] (or (not (contains? vector-params p)) (sym-vector? st v)))
+                   (map vector params vs)))))
+
 (defn- app-body
   [st f vs d]
+  (when-not (vector-params-ok? st d vs)
+    (give-up! (str "calling `" f "` with a non-vector argument")))
   (swap! st update :used (fnil conj #{}) f)
   (let [body (intern-cached! st :interned-defs f (:body d))]
     (run-once st [f vs (marks vs) *same*] #(ev st (zipmap (:params d) vs) body)
@@ -1197,7 +1222,7 @@
 (defn- ev-sq
   "The value of a sequence literal under env."
   [st env x]
-  (let [k (or (t/sq-kind x) (when (:vector (meta x)) :vector))]
+  (let [k (t/sq-kind x)]
     (lift st (fn [v] (cond (:vec v) (cond-> {:vec (:vec v)} k (assoc :kind k))
                            (:seqv v) (cond-> v k (assoc-in [:seqv :kind] k))
                            :else v))

@@ -1361,13 +1361,20 @@ The manifest covers these parts of an end-to-end code claim:
   requires a proven vector value (`(Vec T)`, `vector?`, or vector-returning
   form) with in-bounds integer indices. When `writ.prove.translate/defs-of`
   specializes `conj` or 2-arg `into` on a `(Vec T)` parameter to
-  `[:sq ... :vector]`, it records those parameters in `:vector-params`, and
-  `returns/infer.clj`, `returns/check.clj`, `returns.clj`, and `rewrite.clj`
-  refuse to read or unfold that specialized body unless every `:vector-params`
-  argument is vector-valued (`ty/vector-params-ok?`), preventing a call on a
-  non-vector sequence (such as `(list 1 2)`) from inheriting vector-specialized
-  typing or unfolding. `returns/types.clj`, `returns/infer.clj`,
-  `returns/check.clj`, `returns/core.clj`, `returns.clj`, `rewrite.clj`, and
+  `[:sq ... :vector]`, it strips source metadata from parameter and local
+  symbols, uses private namespaced markers (`::vector` / `::vector-deps`) so
+  user metadata such as `^:vector` cannot trigger specialization, and records
+  the relied-upon parameters in `:vector-params`. Every reader of a def's
+  specialized `:body` — `returns/infer.clj`, `returns/check.clj`,
+  `returns.clj`, `rewrite.clj` (`unfold` and `prune`), `rewrite/known.clj`
+  (`int-valued?`), `symbolic.clj` (`unfold-split`), and
+  `symbolic/evaluate.clj` (`app-body`, via `sym-vector?`) — refuses to read,
+  unfold, or evaluate that specialized body unless every `:vector-params`
+  argument is vector-valued, preventing a call on a non-vector sequence (such
+  as `(list 1 2)`) from inheriting vector-specialized typing, rewriting,
+  splitting, or symbolic evaluation. `returns/types.clj`, `returns/infer.clj`,
+  `returns/check.clj`, `returns/core.clj`, `returns.clj`, `rewrite.clj`,
+  `rewrite/known.clj`, `symbolic.clj`, `symbolic/evaluate.clj`, and
   `translate.clj` are repinned for this (#313).
 
   That recursive fns end: a recursive fn's own calls are taken to return

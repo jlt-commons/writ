@@ -77,6 +77,7 @@
   `formula` is deterministic, so the proof checker rebuilds it and checks
   the solver's certificate for it."
   (:require [writ.prove.term :as t :refer [head]]
+            [writ.prove.rewrite :as rw]
             [writ.solve :as solve]
             [writ.prove.symbolic.state :refer [state code! conj-f with-pol intern-terms! same-term?]]
             [writ.prove.symbolic.value :as value :refer [const? rebuild]]
@@ -764,7 +765,9 @@
     (let [[_ f & args] g
           d (get-in opts [:defs f])]
       (when (and d (not (:outside d)) (not (:recursive? d))
-                 (= (count (:params d)) (count args)))
+                 (= (count (:params d)) (count args))
+                 (or (empty? (:vector-params d))
+                     (rw/vector-params-ok? (rw/context opts) d args)))
         (let [u (t/subst (:body d) (zipmap (:params d) args))]
           (when (or (and-form? u) (or-form? u)
                     (and (= :if (head u)) (= [:lit true] (nth u 3)))
