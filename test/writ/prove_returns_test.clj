@@ -702,4 +702,39 @@
                                                                           false))))
                                            't)
                                      true)))
-            (str op " on Any field succeeds under :total when seq compatibility is proved"))))))
+            (str op " on Any field succeeds under :total when seq compatibility is proved"))))
+    (testing "sort-by with integer key over updated Vec Any and Vec Alarm preserves element type"
+      (is (prove-total '(forall [t (Vec Any)]
+                          (=> (pos? (count t))
+                              (= (count (sort-by (fn [x] (if (integer? x) (+ x 0) 0))
+                                                 (assoc t 0 {:id 1})))
+                                 (count t)))))
+          "sort-by over updated Vec Any with concrete collection write")
+      (is (prove-total '(forall [t (Vec Alarm)]
+                          (=> (pos? (count t))
+                              (= (count (sort-by (fn [x] (case (first x)
+                                                           :Alarm (let [[_ _ e] x] (if (integer? e) (+ e 0) 0))))
+                                                 (assoc t 0 [:Alarm {:id 1} 5])))
+                                 (count t)))))
+          "sort-by over updated Vec Alarm with concrete collection in Any field"))
+    (testing "record-preserving reduce validates guarded and sliced writes on Any and data slots"
+      (is (prove-total '(forall [xs (Vec Int)]
+                          (forall [t (Vec Any)]
+                            (=> (pos? (count t))
+                                (= (:k (reduce (fn [acc _]
+                                                 (assoc acc :v (assoc (:v acc) 0 {:id 1})))
+                                               {:k 1 :v t}
+                                               xs))
+                                   1))))
+                       :total false)
+          "record-preserving reduce accepts concrete collection write into Vec Any field")
+      (is (prove-total '(forall [xs (Vec Int)]
+                          (forall [t (Vec Alarm)]
+                            (=> (pos? (count t))
+                                (= (:k (reduce (fn [acc _]
+                                                 (assoc acc :v (assoc (:v acc) 0 [:Alarm {:id 1} 5])))
+                                               {:k 1 :v t}
+                                               xs))
+                                   1))))
+                       :total false)
+          "record-preserving reduce accepts data element write into Vec Alarm field"))))

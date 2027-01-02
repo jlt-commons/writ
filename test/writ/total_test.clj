@@ -3,6 +3,10 @@
   ann admits, as proving a law in Lynx proves the code returns."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
+            [writ.prove :as prover]
+            [writ.prove.check :as check]
+            [writ.prove.scheme :as sc]
+            [writ.prove.translate :as tr]
             [writ.spec :as spec]))
 
 (defn- law-result [report nm]
@@ -92,3 +96,20 @@
           t (law-result r 'award:total)]
       (is (not= :failed (:status t)) (pr-str (select-keys t [:status :counterexample :detail])))
       (is (= :proved (:status t))))))
+
+(deftest forged-rewriting-trace-cannot-prove-totality
+  (let [[defs own] (prover/definitions [['writ.spec-demo.totality
+                                         '[(ns writ.spec-demo.totality)
+                                           (defn ratio [a b] (quot a b))]]])
+        opts {:defs defs :tenv {} :types '{a Nat b Nat} :total true}
+        g (sc/goal (tr/context own) '[a b] '(or (writ.spec-demo.totality/ratio a b) true))]
+    (testing "a forged rewriting trace is rejected for a :total obligation"
+      (let [res (check/check-proof opts g {:by :cases :proofs [{:by :rewriting}]})]
+        (is (not (:ok res)))
+        (is (re-find #"totality" (str (:reason res))))))
+    (testing "a forged induction trace is rejected for a :total obligation"
+      (let [res (check/check-proof opts g {:by :induction :on 'a :ty 'Nat
+                                           :cases [{:case "a = 0" :proof [{:by :rewriting}]}
+                                                   {:case "a = a-p + 1" :proof [{:by :rewriting}]}]})]
+        (is (not (:ok res)))
+        (is (re-find #"totality" (str (:reason res))))))))

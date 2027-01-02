@@ -121,6 +121,9 @@
   only for the steps that read it: a case split on data and a symbolic
   leaf do not, and normalising a large goal is where time goes."
   [opts g hyps p]
+  (when (and (:symbolic-only opts)
+             (not (contains? #{:symbolic :data-cases :hypothesis-false} (:by p))))
+    (reject! "a totality goal cannot be proved " (pr-str (:by p))))
   (case (:by p)
     (:hypothesis-false :symbolic :solver :throws :rewriting) (check-leaf opts g hyps p)
     :cross (check-cross opts g hyps p)
@@ -209,6 +212,33 @@
         _ (check-induction (update opts* :lemmas conj r1) eq-goal (induction adds))]
     [r1 (sc/accumulator-rule opts 'accumulator-adds eq-goal acc law-vars)]))
 
+(defn- check-symbolic [opts {:keys [hyps goals]} cs]
+  (when-not (= (count cs) (count goals))
+    (reject! "a certificate for each goal is missing"))
+  (doseq [[gl c] (map vector goals cs)]
+    (when-not (sym/verify opts hyps gl c)
+      (reject! "the solver's certificate does not prove " (pr-str (t/show gl))))))
+
+(defn- check-total-proof [opts g trace]
+  (case (:by trace)
+    :symbolic (check-symbolic opts g (:certificates trace))
+    :cases (check-all (assoc opts :symbolic-only true) g (:proofs trace))
+    (reject! "a totality proof must be symbolic, not " (pr-str (:by trace)))))
+
+(defn- check-partial-proof [opts g trace]
+  (case (:by trace)
+    :cases (check-all opts g (:proofs trace))
+    :induction (check-induction opts g trace)
+    :symbolic (check-symbolic opts g (:certificates trace))
+    :with (let [rules (check-accumulator opts (:lemma trace))
+                opts* (update opts :lemmas into rules)
+                inner (:proof trace)]
+            (case (:by inner)
+              :cases (check-all opts* g (:proofs inner))
+              :induction (check-induction opts* g inner)
+              (reject! "cannot replay " (pr-str (:by inner)))))
+    (reject! "cannot replay " (pr-str (:by trace)))))
+
 (defn check-proof
   "Replay trace, a proof of goal g in opts (types, defs, tenv, and the
   lemma rules the proof may cite).  {:ok true :unfolded :lemmas-used}, the
@@ -218,25 +248,10 @@
   (try
     (let [unfolded (atom #{})
           used (atom #{})
-          opts (-> opts (assoc :unfolded unfolded :lemmas-used used) (dissoc :ih-free))]
-      (case (:by trace)
-        :cases (check-all opts g (:proofs trace))
-        :induction (check-induction opts g trace)
-        :symbolic (let [{:keys [hyps goals]} g
-                        cs (:certificates trace)]
-                    (when-not (= (count cs) (count goals))
-                      (reject! "a certificate for each goal is missing"))
-                    (doseq [[gl c] (map vector goals cs)]
-                      (when-not (sym/verify opts hyps gl c)
-                        (reject! "the solver's certificate does not prove " (pr-str (t/show gl))))))
-        :with (let [rules (check-accumulator opts (:lemma trace))
-                    opts* (update opts :lemmas into rules)
-                    inner (:proof trace)]
-                (case (:by inner)
-                  :cases (check-all opts* g (:proofs inner))
-                  :induction (check-induction opts* g inner)
-                  (reject! "cannot replay " (pr-str (:by inner)))))
-        (reject! "cannot replay " (pr-str (:by trace))))
+          opts (-> opts (assoc :unfolded unfolded :lemmas-used used) (dissoc :ih-free :symbolic-only))]
+      (if (:total opts)
+        (check-total-proof opts g trace)
+        (check-partial-proof opts g trace))
       {:ok true :unfolded @unfolded :lemmas-used @used})
     (catch clojure.lang.ExceptionInfo e
       (cond

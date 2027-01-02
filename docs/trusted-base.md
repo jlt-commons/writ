@@ -1237,10 +1237,21 @@ The manifest covers these parts of an end-to-end code claim:
   (`:seq`, `:seqable` on `List`, or path-forced `sequential?`/`vector?`/
   `seq?`/`map?`/`set?`) before opaque `count`, `first`, `rest`, `seq`,
   `empty?`, `second`, or `next` succeed under `:total`.
-  `symbolic/coll.clj`, `symbolic/evaluate.clj`, `symbolic/fns.clj`,
-  `symbolic/signature.clj`, `symbolic/unbounded.clj`, `symbolic/value.clj`,
-  `symbolic/vars.clj`, `symbolic/views.clj`, `spec/prop.clj`, and
-  `spec/gen.clj` are repinned for this.
+  `writ.prove.check/check-proof` enforces symbolic-only proof traces
+  (`:symbolic`, or `:cases` with `:symbolic` / `:data-cases` /
+  `:hypothesis-false` leaves) for top-level `:total` obligations (and
+  `writ.prove/law-search` skips `by-accumulator` under `:total`), preventing
+  forged `:rewriting` traces from proving totality while keeping induction's
+  internal `:total` sub-goals intact. `symbolic/evaluate` applies
+  reachability and slice guards before validating accumulated `:writes` and
+  supports `Any` and named-data element conformance in `val-conforms-one?`;
+  `symbolic/views` validates compatible non-scalar elements and `:writes`
+  rather than failing scalar-only widening on sorted views over updated
+  `Vec Any` or `Vec Alarm`.
+  `prove.clj`, `prove/check.clj`, `symbolic/coll.clj`, `symbolic/evaluate.clj`,
+  `symbolic/fns.clj`, `symbolic/signature.clj`, `symbolic/unbounded.clj`,
+  `symbolic/value.clj`, `symbolic/vars.clj`, `symbolic/views.clj`,
+  `spec/prop.clj`, and `spec/gen.clj` are repinned for this.
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.

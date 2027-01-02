@@ -335,6 +335,25 @@
                     (and entry (true? (first entry)) (val-conforms? ctx (second entry) rt)))))
               ty))))
 
+(defn- seqv-write-in-slice?
+  "Can write at base index wk fall within slice [off, off + len)?"
+  [off len wk]
+  (let [off (fold off) len (fold len) wk (fold wk) end (fold [:+ off len])]
+    (and (not (and (integer? len) (<= len 0)))
+         (not (and (integer? off) (integer? wk) (< wk off)))
+         (not (and (integer? end) (integer? wk) (<= end wk))))))
+
+(defn- seqv-writes-conform? [ctx s et]
+  (let [{:keys [off len writes]} s]
+    (every? (fn [[wg wk wv]]
+              (or (path-contradicts? (:atoms ctx) wg)
+                  (not (seqv-write-in-slice? off len wk))
+                  (let [ctx' (with-guard ctx wg)
+                        sg [:and [:<= off wk] [:< wk (fold [:+ off len])]]]
+                    (or (path-contradicts? (:atoms ctx') sg)
+                        (val-conforms? (with-guard ctx' sg) wv et)))))
+            writes)))
+
 (defn- seq-type-conforms? [ctx a pt]
   (case (first pt)
     Opt (or (:nil a) (val-conforms? ctx a (second pt)))
@@ -344,7 +363,7 @@
           (or (and (:seqv a) (= :vector (:kind (:seqv a)))
                    (= (plain-type (:et (:seqv a))) (plain-type et))
                    (every? #(val-conforms? ctx % et) (:sfx (:seqv a)))
-                   (every? (fn [[_ _ w]] (val-conforms? ctx w et)) (:writes (:seqv a))))
+                   (seqv-writes-conform? ctx (:seqv a) et))
               (and (:vec a) (= :vector (:kind a))
                    (every? #(val-conforms? ctx % et) (:vec a)))))
     Map (and (:amap a)
@@ -355,8 +374,25 @@
     Or (boolean (some #(= a (lit-value (:st ctx) %)) (rest pt)))
     false))
 
+(defn- any-val-conforms? [a]
+  (boolean (or (contains? a :int) (contains? a :const) (contains? a :bool) (:nil a) (contains? a :opaque)
+               (:vec a) (:map a) (:set a) (:amap a) (:seqv a) (:mmap a))))
+
+(defn- data-val-conforms? [ctx a pt]
+  (let [d (get (:tenv @(:st ctx)) pt)]
+    (when (and (seq (:ctors d)) (empty? (:params d)) (:vec a) (= :vector (:kind a)) (seq (:vec a)))
+      (let [[tag & fields] (:vec a)]
+        (when (and (= :keyword (:ctype tag)) (integer? (:const tag)))
+          (boolean
+            (some (fn [[c info]]
+                    (and (= tag (lit-value (:st ctx) (keyword (str c))))
+                         (= (count fields) (count (:fields info)))
+                         (every? true? (map #(val-conforms? ctx %1 %2) fields (:fields info)))))
+                  (:ctors d))))))))
+
 (defn- val-conforms-one? [ctx a pt]
   (cond
+    (= 'Any pt) (any-val-conforms? a)
     (= 'Int pt) (contains? a :int)
     (= 'Nat pt) (and (contains? a :int) (nonneg-term? (:nonneg ctx) (:def-of ctx) (:int a)))
     (= 'Bool pt) (contains? a :bool)
@@ -364,6 +400,7 @@
     (and (contains? a :const) (= (:ctype a) ('{Keyword :keyword String :string Char :char Symbol :symbol} pt)))
     (map? pt) (boolean (record-val-conforms? ctx a pt))
     (seq? pt) (boolean (seq-type-conforms? ctx a pt))
+    (symbol? pt) (boolean (data-val-conforms? ctx a pt))
     :else false))
 
 (defn- val-conforms? [ctx v ty]
@@ -379,7 +416,7 @@
     (:seqv fv) (let [fs (:seqv fv) as (:seqv a)]
                  (and as (= (:kind as) (:kind fs)) (= (:et as) (:et fs))
                       (every? #(val-conforms? ctx % (:et fs)) (:sfx as))
-                      (every? (fn [[_ _ w]] (val-conforms? ctx w (:et fs))) (:writes as))))
+                      (seqv-writes-conform? ctx as (:et fs))))
     (:amap fv) (let [fm (:amap fv) am (:amap a)]
                  (and am (= (:kt am) (:kt fm)) (= (:vt am) (:vt fm))
                       (= (:index am) (:index fm))

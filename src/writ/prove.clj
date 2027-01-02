@@ -1020,7 +1020,7 @@
                        replayed [replay (:unfolded replayed)]
                        (or counterexample-only replay-only) [nil #{}]
                        :else (or (prove-first tries) [nil #{}]))]
-    (if (or trace counterexample-only replay-only @refuted)
+    (if (or trace counterexample-only replay-only (:total opts) @refuted)
       [trace used]
       (or (by-accumulator opts g bs prove-first) [nil #{}]))))
 
