@@ -221,10 +221,10 @@
 (declare conforms?)
 
 (defn- conforms-data?
-  "A data value is a vector headed by its constructor keyword, one element
-  per field: [:Leaf], [:Node l v r]."
+  "A data value is a vector headed by its unqualified constructor keyword,
+  one element per field: [:Leaf], [:Node l v r]."
   [d args v tenv]
-  (let [info (when (and (vector? v) (keyword? (first v)))
+  (let [info (when (and (vector? v) (simple-keyword? (first v)))
                (ctor-info d args (symbol (name (first v)))))]
     (boolean
       (and info

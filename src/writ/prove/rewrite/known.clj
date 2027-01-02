@@ -564,6 +564,19 @@
                (int-valued? ctx (t/subst (:body d) (zipmap (:params d) args))
                             (conj seen f)))))))
 
+(defn- call-int-valued?
+  "int-valued? of a call of a core fn."
+  [ctx t seen]
+  (let [f (second t)]
+    (cond
+      (= 'writ.prove.term/strict f) (int-valued? ctx (nth t 3) seen)
+      ;; a lookup in a map of integers is one or nil, and arithmetic on nil throws
+      (= 'get f) (let [ty (term-type ctx (nth t 2 nil))]
+                   (and (seq? ty) (= 'Map (first ty)) (contains? int-types (nth ty 2 nil))))
+      (contains? '#{* + - inc dec quot rem mod max min abs} f)
+      (and (seq (drop 2 t)) (every? #(int-valued? ctx % seen) (drop 2 t)))
+      :else false)))
+
 (defn- int-valued?
   "Is term t an integer: int-term? knows it, or it is integer arithmetic,
   linear or not, on such terms, or a choice between such terms, or a call
@@ -575,12 +588,7 @@
   ([ctx t] (int-valued? ctx t #{}))
   ([ctx t seen]
    (or (int-term? ctx t)
-       ;; a lookup in a map of integers is one or nil, and arithmetic on nil throws
-       (and (= :call (head t)) (= 'get (second t))
-            (let [ty (term-type ctx (nth t 2 nil))]
-              (and (seq? ty) (= 'Map (first ty)) (contains? int-types (nth ty 2 nil)))))
-       (and (= :call (head t)) (contains? '#{* + - inc dec quot rem mod max min abs} (second t))
-            (seq (drop 2 t)) (every? #(int-valued? ctx % seen) (drop 2 t)))
+       (and (= :call (head t)) (call-int-valued? ctx t seen))
        (= :bottom (head t))
        (and (= :if (head t)) (int-valued? ctx (nth t 2) seen) (int-valued? ctx (nth t 3) seen))
        (and (= :app (head t)) (app-int-valued? ctx t seen)))))
@@ -616,6 +624,7 @@
   (let [ff? #(float-free? ctx % env seen)
         [_ f & args] x]
     (cond
+      (= 'writ.prove.term/strict f) (ff? (second args))
       ;; an index or a count only picks which parts: a NaN one
       ;; would throw
       (contains? '#{nth get subvec} f) (ff? (first args))
@@ -750,6 +759,12 @@
       (and (seq? ty) (contains? '#{List Vec} (first ty))) (second ty)
       :else nil)))
 
+(defn- whole-pick?
+  "whole? for a call picking a part out of collection c."
+  [ctx x c]
+  (or (parts-whole? ctx c)
+      (and (whole? ctx c) (nan-free-part-type? ctx (picked-type ctx x)))))
+
 (defn- whole-call?
   "whole? of a call that arranges or picks parts: conj, cons, assoc onto a
   collection whose parts are whole, of whole values; a part picked from
@@ -758,18 +773,16 @@
   (let [[_ f & args] x
         w? #(whole? ctx %)]
     (cond
+      (= 'writ.prove.term/strict f) (w? (second args))
       (contains? '#{vector list hash-set} f) (every? w? args)
       (and (= 'conj f) (seq args)) (and (parts-whole? ctx (first args)) (every? w? (rest args)))
       (and (= 'cons f) (= 2 (count args))) (and (w? (first args)) (parts-whole? ctx (second args)))
       (and (= 'assoc f) (odd? (count args)))
       (and (parts-whole? ctx (first args)) (every? w? (rest args)))
       (and (contains? '#{get nth} f) (<= 2 (count args) 3))
-      (and (or (parts-whole? ctx (first args))
-               (and (w? (first args)) (nan-free-part-type? ctx (picked-type ctx x))))
-           (every? w? (drop 2 args)))
+      (and (whole-pick? ctx x (first args)) (every? w? (drop 2 args)))
       (and (contains? '#{first second last peek} f) (= 1 (count args)))
-      (or (parts-whole? ctx (first args))
-          (and (w? (first args)) (nan-free-part-type? ctx (picked-type ctx x))))
+      (whole-pick? ctx x (first args))
       :else false)))
 
 (defn whole?
@@ -1346,10 +1359,12 @@
   (case (head t)
     (:le :ieq) true
     :lit (boolean? (second t))
-    :call (or (contains? boolean-fns (second t))
-              ;; apply of a comparison
-              (and (= 'apply (second t)) (= :cfn (head (nth t 2 nil)))
-                   (contains? '#{< <= > >= =} (second (nth t 2)))))
+    :call (if (= 'writ.prove.term/strict (second t))
+            (boolean-term? (nth t 3))
+            (or (contains? boolean-fns (second t))
+                ;; apply of a comparison
+                (and (= 'apply (second t)) (= :cfn (head (nth t 2 nil)))
+                     (contains? '#{< <= > >= =} (second (nth t 2))))))
     false))
 
 (def ^:private boolean-defs
@@ -1368,6 +1383,9 @@
              body? (fn body? [b seen]
                      (case (head b)
                        :if (and (body? (nth b 2) seen) (body? (nth b 3) seen))
+                       :call (if (= 'writ.prove.term/strict (second b))
+                               (body? (nth b 3) seen)
+                               (boolean-term? b))
                        :app (or (contains? seen (second b))
                                 (let [d (get-in ctx [:defs (second b)])]
                                   (and (:params d) (body? (:body d) (conj seen (second b))))))

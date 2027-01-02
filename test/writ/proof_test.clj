@@ -151,7 +151,9 @@
         c (clojure.edn/read-string (slurp f))
         t (clojure.edn/read-string (slurp tf))
         forget (fn [c] (assoc c :laws {}))]
-    (is (= 4 (count (proved first-run))))
+    (is (= '#{a-take-is-a-match a-scan-stops-at-the-end what-a-scan-steps-over-is-not-k
+              a-tally-is-at-most-what-is-left tally:total}
+           (proved first-run)))
     (testing "an exact result hit is still replayed"
       (let [r (check)
             proved-laws (filter #(= :proved (:status %)) (:laws r))]

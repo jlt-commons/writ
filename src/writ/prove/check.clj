@@ -49,7 +49,7 @@
   [opts g hyps p cc]
   (let [[ctx vacuous n] cc
         i (:on p)
-        taken (into (set (keys (:types opts))) (mapcat t/vars (cons g hyps)))
+        taken (sc/taken-vars opts g hyps)
         _ (when-not (and (symbol? i) (not (contains? taken i)))
             (reject! "the index `" i "` of an element-wise proof is not fresh"))
         e (or (sc/extensional ctx n i)
@@ -63,7 +63,7 @@
   (let [v (:on p)]
     (when-not (:writ/elems (get-in opts [:types v]))
       (reject! "`" v "` is not a list of elements"))
-    (doseq [[[value types] sub] (map vector (sc/list-cases opts v) [(:empty p) (:cons p)])]
+    (doseq [[[value types] sub] (map vector (sc/list-cases opts v (sc/taken-vars opts g hyps)) [(:empty p) (:cons p)])]
       (let [[o g* hs] (sc/subst-all (update opts :types merge types) g hyps {v value})]
         (check-goal o g* hs sub)))))
 
@@ -82,7 +82,7 @@
 
 (defn- check-data-cases [opts g hyps p]
   (let [v (:on p)
-        cs (or (sc/data-cases opts v)
+        cs (or (sc/data-cases opts v (sc/taken-vars opts g hyps))
                (reject! "`" v "` is not of a data type"))]
     (when-not (= (count cs) (count (:cases p)))
       (reject! "the cases on `" v "` are not one per constructor"))
@@ -121,6 +121,9 @@
   only for the steps that read it: a case split on data and a symbolic
   leaf do not, and normalising a large goal is where time goes."
   [opts g hyps p]
+  (when (and (:symbolic-only opts)
+             (not (contains? #{:symbolic :data-cases :hypothesis-false} (:by p))))
+    (reject! "a totality goal cannot be proved " (pr-str (:by p))))
   (case (:by p)
     (:hypothesis-false :symbolic :solver :throws :rewriting) (check-leaf opts g hyps p)
     :cross (check-cross opts g hyps p)
@@ -172,7 +175,7 @@
                (when-not (sc/int-bound? ctx climb)
                  (reject! "the bound " (pr-str (t/show climb)) " is not an integer"))
                (sc/climbing-cases on climb))
-             (or (sc/cases on ty (:tenv opts)) (reject! "`" on "` is not of an inductive type")))
+             (or (sc/cases on ty (:tenv opts) (sc/taken-vars opts g)) (reject! "`" on "` is not of an inductive type")))
         declared (get-in opts [:types on])
         _ (doseq [[x xty] vary]
             (when (or (= x on) (not= xty (get-in opts [:types x])))
@@ -209,6 +212,33 @@
         _ (check-induction (update opts* :lemmas conj r1) eq-goal (induction adds))]
     [r1 (sc/accumulator-rule opts 'accumulator-adds eq-goal acc law-vars)]))
 
+(defn- check-symbolic [opts {:keys [hyps goals]} cs]
+  (when-not (= (count cs) (count goals))
+    (reject! "a certificate for each goal is missing"))
+  (doseq [[gl c] (map vector goals cs)]
+    (when-not (sym/verify opts hyps gl c)
+      (reject! "the solver's certificate does not prove " (pr-str (t/show gl))))))
+
+(defn- check-total-proof [opts g trace]
+  (case (:by trace)
+    :symbolic (check-symbolic opts g (:certificates trace))
+    :cases (check-all (assoc opts :symbolic-only true) g (:proofs trace))
+    (reject! "a totality proof must be symbolic, not " (pr-str (:by trace)))))
+
+(defn- check-partial-proof [opts g trace]
+  (case (:by trace)
+    :cases (check-all opts g (:proofs trace))
+    :induction (check-induction opts g trace)
+    :symbolic (check-symbolic opts g (:certificates trace))
+    :with (let [rules (check-accumulator opts (:lemma trace))
+                opts* (update opts :lemmas into rules)
+                inner (:proof trace)]
+            (case (:by inner)
+              :cases (check-all opts* g (:proofs inner))
+              :induction (check-induction opts* g inner)
+              (reject! "cannot replay " (pr-str (:by inner)))))
+    (reject! "cannot replay " (pr-str (:by trace)))))
+
 (defn check-proof
   "Replay trace, a proof of goal g in opts (types, defs, tenv, and the
   lemma rules the proof may cite).  {:ok true :unfolded :lemmas-used}, the
@@ -218,25 +248,10 @@
   (try
     (let [unfolded (atom #{})
           used (atom #{})
-          opts (-> opts (assoc :unfolded unfolded :lemmas-used used) (dissoc :ih-free))]
-      (case (:by trace)
-        :cases (check-all opts g (:proofs trace))
-        :induction (check-induction opts g trace)
-        :symbolic (let [{:keys [hyps goals]} g
-                        cs (:certificates trace)]
-                    (when-not (= (count cs) (count goals))
-                      (reject! "a certificate for each goal is missing"))
-                    (doseq [[gl c] (map vector goals cs)]
-                      (when-not (sym/verify opts hyps gl c)
-                        (reject! "the solver's certificate does not prove " (pr-str (t/show gl))))))
-        :with (let [rules (check-accumulator opts (:lemma trace))
-                    opts* (update opts :lemmas into rules)
-                    inner (:proof trace)]
-                (case (:by inner)
-                  :cases (check-all opts* g (:proofs inner))
-                  :induction (check-induction opts* g inner)
-                  (reject! "cannot replay " (pr-str (:by inner)))))
-        (reject! "cannot replay " (pr-str (:by trace))))
+          opts (-> opts (assoc :unfolded unfolded :lemmas-used used) (dissoc :ih-free :symbolic-only))]
+      (if (:total opts)
+        (check-total-proof opts g trace)
+        (check-partial-proof opts g trace))
       {:ok true :unfolded @unfolded :lemmas-used @used})
     (catch clojure.lang.ExceptionInfo e
       (cond

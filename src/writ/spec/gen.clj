@@ -346,7 +346,7 @@
   other keys put in its fields.  [value draws-left]."
   [t tenv v ds]
   (let [[d args] (data-decl t tenv)
-        c (when (and (vector? v) (keyword? (first v))) (symbol (name (first v))))
+        c (when (and (vector? v) (simple-keyword? (first v))) (symbol (name (first v))))
         fs (when (and c (contains? (:ctors d) c)) (:fields (ctor-info d args c)))]
     (if (and fs (= (count fs) (count (rest v))))
       (let [[ys ds] (reduce (fn [[out ds] [ft x]] (let [[y ds] (other-keys ft tenv x ds)] [(conj out y) ds]))

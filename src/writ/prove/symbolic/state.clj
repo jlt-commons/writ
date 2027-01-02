@@ -468,3 +468,84 @@
      (if (and id-of (vector? a) (vector? b) (.containsKey id-of a) (.containsKey id-of b))
        (identical? a b)
        (same-term-structural? a b)))))
+
+(defn- nonneg-from-formula [f]
+  (when (and (vector? f) (= 3 (count f)))
+    (let [[op a b] f]
+      (cond (and (= :<= op) (integer? a) (>= a 0)) b
+            (and (= :< op) (integer? a) (>= a -1)) b
+            (and (= :>= op) (integer? b) (>= b 0)) a
+            (and (= :> op) (integer? b) (>= b -1)) a))))
+
+(defn nonneg-facts [st]
+  (let [{:keys [assumed defs]} @st]
+    (into #{} (keep nonneg-from-formula) (concat assumed defs))))
+
+(defn nonneg-term? [known def-of t]
+  (cond
+    (integer? t) (>= t 0)
+    (contains? known t) true
+    (symbol? t) (if-let [d (get def-of t)] (nonneg-term? known def-of d) false)
+    (not (vector? t)) false
+    :else (case (first t)
+            (:+ :*) (every? #(nonneg-term? known def-of %) (rest t))
+            :max (boolean (some #(nonneg-term? known def-of %) (rest t)))
+            :ite (and (nonneg-term? known def-of (nth t 2))
+                      (nonneg-term? known def-of (nth t 3)))
+            :abs true
+            false)))
+
+(defn index-eq-guards
+  "Map from unordered term pair #{a b} to guard formulas g from
+  [:=> g [:= a b]] definitions in defs."
+  [defs]
+  (reduce (fn [m f]
+            (if (and (vector? f) (= :=> (first f)) (= 3 (count f)))
+              (let [g (nth f 1)
+                    c (nth f 2)]
+                (if (and (vector? c) (= := (first c)) (= 3 (count c)))
+                  (update m #{(nth c 1) (nth c 2)} (fnil conj []) g)
+                  m))
+              m))
+          {} defs))
+
+(defn- syntactically-false? [f]
+  (or (false? f)
+      (and (vector? f) (= :and (first f))
+           (let [args (rest f)]
+             (or (some false? args)
+                 (boolean (some (fn [a] (and (vector? a) (= :not (first a))
+                                             (some #(= % (second a)) args)))
+                                args)))))))
+
+(defn- conformity-expand-node [def-of out p]
+  (cond
+    (and (vector? p) (= :or (first p)))
+    (let [live (remove #(or (syntactically-false? %) (path-contradicts? out %)) (rest p))]
+      (when (= 1 (count live)) [(first live)]))
+    (and (vector? p) (= :not (first p))
+         (vector? (second p)) (= :not (first (second p))))
+    [(second (second p))]
+    (symbol? p)
+    (when-let [d (get def-of p)] [d])))
+
+(defn expand-guard-atoms [def-of atoms g]
+  (expand-atoms def-of atoms [g] conformity-expand-node))
+
+(defn atoms-entail?
+  "Does expanded atom set `atoms` (with `def-of`) syntactically entail `g`?"
+  ([def-of atoms g] (atoms-entail? def-of atoms g #{}))
+  ([def-of atoms g seen]
+   (cond
+     (true? g) true
+     (contains? atoms g) true
+     (contains? seen g) false
+     (and (vector? g) (= :and (first g)))
+     (every? #(atoms-entail? def-of atoms % seen) (rest g))
+     (and (vector? g) (= :or (first g)))
+     (boolean (some #(atoms-entail? def-of atoms % seen) (rest g)))
+     (symbol? g)
+     (if-let [d (get def-of g)]
+       (atoms-entail? def-of atoms d (conj seen g))
+       false)
+     :else false)))

@@ -3,20 +3,22 @@
   defn of the target or the spec applied to values, and the clojure.core
   fns that call back into evaluation."
   (:require [writ.prove.term :as t :refer [head]]
-            [writ.prove.symbolic.state :refer [give-up! step! fresh! define! conj-f throws! record-throw!
+            [writ.prove.symbolic.state :refer [give-up! conj-all step! fresh! define! conj-f throws! record-throw!
                                                path-mark facts! off-path on-path read-pol! with-pol flip-pol
-                                               pruned guarded expand-atoms path-atoms path-used! path-contradicts?
-                                               flat fold intern-cached! cached-vars same-term?]]
+                                               pruned guarded path-atoms path-used! path-contradicts?
+                                               flat fold intern-cached! cached-vars same-term?
+                                               nonneg-facts nonneg-term? index-eq-guards expand-guard-atoms
+                                               atoms-entail?]]
             [writ.prove.symbolic.value :refer [lit-value alts shape *same* marks unmark merge-values lift lift2
-                                               truth int-of guarded-elems note-walk! seq-of opaque-seq? concrete
-                                               opaque-rest]]
+                                               truth int-of guarded-elems note-walk! seq-of opaque-seq?
+                                               check-opaque-seq! concrete opaque-rest give-up-on-nan!]]
             [writ.prove.symbolic.unbounded :refer [plain-type template max-gen seq-len seq-count seq-nth seq-rest
                                                    seq-append view-of as-view plus?]]
-            [writ.prove.symbolic.vars :refer [witness-key]]
+            [writ.prove.symbolic.vars :refer [witness-key var-value]]
             [writ.prove.symbolic.coll :refer [same-equal with-same ordered amap-lookup run-steps from-concrete
                                               apply-fn]]
             [writ.prove.symbolic.views :refer [negated view-agg]]
-            [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole]]))
+            [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole binary-core-fns core-arity-ok?]]))
 
 (declare core* app-body ev uninterpreted-value)
 
@@ -43,7 +45,7 @@
                (not (reads-acc-elsewhere? (nth body 4))))
       (fn [init]
         (fn [x vb]
-          (ev st (merge (:env fv) {acc init e {:vec [x vb] :kind :vector}}) (nth body 4)))))))
+          (ev st (merge (:env fv) {acc init e {:vec [x vb] :kind :vector :entry true}}) (nth body 4)))))))
 
 (defn- elems
   "The seq value of an element list: {:vec values}, a seq of guarded
@@ -196,90 +198,9 @@
          (second (seq-nth st xs w))
          (finally (swap! st assoc :gen g)))))
 
-(defn- nonneg-from-formula [f]
-  (when (and (vector? f) (= 3 (count f)))
-    (let [[op a b] f]
-      (cond (and (= :<= op) (integer? a) (>= a 0)) b
-            (and (= :< op) (integer? a) (>= a -1)) b
-            (and (= :>= op) (integer? b) (>= b 0)) a
-            (and (= :> op) (integer? b) (>= b -1)) a))))
-
-(defn- nonneg-facts [st]
-  (let [{:keys [assumed defs]} @st]
-    (into #{} (keep nonneg-from-formula) (concat assumed defs))))
-
-(defn- nonneg-term? [known def-of t]
-  (cond
-    (integer? t) (>= t 0)
-    (contains? known t) true
-    (symbol? t) (if-let [d (get def-of t)] (nonneg-term? known def-of d) false)
-    (not (vector? t)) false
-    :else (case (first t)
-            (:+ :*) (every? #(nonneg-term? known def-of %) (rest t))
-            :max (boolean (some #(nonneg-term? known def-of %) (rest t)))
-            :ite (and (nonneg-term? known def-of (nth t 2))
-                      (nonneg-term? known def-of (nth t 3)))
-            :abs true
-            false)))
-
-(defn- index-eq-guards
-  "Map from unordered term pair #{a b} to guard formulas g from
-  [:=> g [:= a b]] definitions in defs."
-  [defs]
-  (reduce (fn [m f]
-            (if (and (vector? f) (= :=> (first f)) (= 3 (count f)))
-              (let [g (nth f 1)
-                    c (nth f 2)]
-                (if (and (vector? c) (= := (first c)) (= 3 (count c)))
-                  (update m #{(nth c 1) (nth c 2)} (fnil conj []) g)
-                  m))
-              m))
-          {} defs))
-
 (defn- conform-ctx [st]
   {:st st :nonneg (nonneg-facts st) :def-of (:def-of @st)
    :index-eqs (index-eq-guards (:defs @st)) :atoms #{}})
-
-(defn- syntactically-false? [f]
-  (or (false? f)
-      (and (vector? f) (= :and (first f))
-           (let [args (rest f)]
-             (or (some false? args)
-                 (boolean (some (fn [a] (and (vector? a) (= :not (first a))
-                                             (some #(= % (second a)) args)))
-                                args)))))))
-
-(defn- conformity-expand-node [def-of out p]
-  (cond
-    (and (vector? p) (= :or (first p)))
-    (let [live (remove #(or (syntactically-false? %) (path-contradicts? out %)) (rest p))]
-      (when (= 1 (count live)) [(first live)]))
-    (and (vector? p) (= :not (first p))
-         (vector? (second p)) (= :not (first (second p))))
-    [(second (second p))]
-    (symbol? p)
-    (when-let [d (get def-of p)] [d])))
-
-(defn- expand-guard-atoms [def-of atoms g]
-  (expand-atoms def-of atoms [g] conformity-expand-node))
-
-(defn- atoms-entail?
-  "Does expanded atom set `atoms` (with `def-of`) syntactically entail `g`?"
-  ([def-of atoms g] (atoms-entail? def-of atoms g #{}))
-  ([def-of atoms g seen]
-   (cond
-     (true? g) true
-     (contains? atoms g) true
-     (contains? seen g) false
-     (and (vector? g) (= :and (first g)))
-     (every? #(atoms-entail? def-of atoms % seen) (rest g))
-     (and (vector? g) (= :or (first g)))
-     (boolean (some #(atoms-entail? def-of atoms % seen) (rest g)))
-     (symbol? g)
-     (if-let [d (get def-of g)]
-       (atoms-entail? def-of atoms d (conj seen g))
-       false)
-     :else false)))
 
 (defn- with-guard [ctx g]
   (if (true? g)
@@ -335,6 +256,25 @@
                     (and entry (true? (first entry)) (val-conforms? ctx (second entry) rt)))))
               ty))))
 
+(defn- seqv-write-in-slice?
+  "Can write at base index wk fall within slice [off, off + len)?"
+  [off len wk]
+  (let [off (fold off) len (fold len) wk (fold wk) end (fold [:+ off len])]
+    (and (not (and (integer? len) (<= len 0)))
+         (not (and (integer? off) (integer? wk) (< wk off)))
+         (not (and (integer? end) (integer? wk) (<= end wk))))))
+
+(defn- seqv-writes-conform? [ctx s et]
+  (let [{:keys [off len writes]} s]
+    (every? (fn [[wg wk wv]]
+              (or (path-contradicts? (:atoms ctx) wg)
+                  (not (seqv-write-in-slice? off len wk))
+                  (let [ctx' (with-guard ctx wg)
+                        sg [:and [:<= off wk] [:< wk (fold [:+ off len])]]]
+                    (or (path-contradicts? (:atoms ctx') sg)
+                        (val-conforms? (with-guard ctx' sg) wv et)))))
+            writes)))
+
 (defn- seq-type-conforms? [ctx a pt]
   (case (first pt)
     Opt (or (:nil a) (val-conforms? ctx a (second pt)))
@@ -343,7 +283,8 @@
     Vec (let [et (second pt)]
           (or (and (:seqv a) (= :vector (:kind (:seqv a)))
                    (= (plain-type (:et (:seqv a))) (plain-type et))
-                   (every? #(val-conforms? ctx % et) (:sfx (:seqv a))))
+                   (every? #(val-conforms? ctx % et) (:sfx (:seqv a)))
+                   (seqv-writes-conform? ctx (:seqv a) et))
               (and (:vec a) (= :vector (:kind a))
                    (every? #(val-conforms? ctx % et) (:vec a)))))
     Map (and (:amap a)
@@ -354,8 +295,25 @@
     Or (boolean (some #(= a (lit-value (:st ctx) %)) (rest pt)))
     false))
 
+(defn- any-val-conforms? [a]
+  (boolean (or (contains? a :int) (contains? a :const) (contains? a :bool) (:nil a) (contains? a :opaque)
+               (:vec a) (:map a) (:set a) (:amap a) (:seqv a) (:mmap a))))
+
+(defn- data-val-conforms? [ctx a pt]
+  (let [d (get (:tenv @(:st ctx)) pt)]
+    (when (and (seq (:ctors d)) (empty? (:params d)) (:vec a) (= :vector (:kind a)) (seq (:vec a)))
+      (let [[tag & fields] (:vec a)]
+        (when (and (= :keyword (:ctype tag)) (integer? (:const tag)))
+          (boolean
+            (some (fn [[c info]]
+                    (and (= tag (lit-value (:st ctx) (keyword (str c))))
+                         (= (count fields) (count (:fields info)))
+                         (every? true? (map #(val-conforms? ctx %1 %2) fields (:fields info)))))
+                  (:ctors d))))))))
+
 (defn- val-conforms-one? [ctx a pt]
   (cond
+    (= 'Any pt) (any-val-conforms? a)
     (= 'Int pt) (contains? a :int)
     (= 'Nat pt) (and (contains? a :int) (nonneg-term? (:nonneg ctx) (:def-of ctx) (:int a)))
     (= 'Bool pt) (contains? a :bool)
@@ -363,6 +321,7 @@
     (and (contains? a :const) (= (:ctype a) ('{Keyword :keyword String :string Char :char Symbol :symbol} pt)))
     (map? pt) (boolean (record-val-conforms? ctx a pt))
     (seq? pt) (boolean (seq-type-conforms? ctx a pt))
+    (symbol? pt) (boolean (data-val-conforms? ctx a pt))
     :else false))
 
 (defn- val-conforms? [ctx v ty]
@@ -377,7 +336,8 @@
     (contains? fv :const) (and (contains? a :const) (= (:ctype a) (:ctype fv)))
     (:seqv fv) (let [fs (:seqv fv) as (:seqv a)]
                  (and as (= (:kind as) (:kind fs)) (= (:et as) (:et fs))
-                      (every? #(val-conforms? ctx % (:et fs)) (:sfx as))))
+                      (every? #(val-conforms? ctx % (:et fs)) (:sfx as))
+                      (seqv-writes-conform? ctx as (:et fs))))
     (:amap fv) (let [fm (:amap fv) am (:amap a)]
                  (and am (= (:kt am) (:kt fm)) (= (:vt am) (:vt fm))
                       (= (:index am) (:index fm))
@@ -616,6 +576,45 @@
                                    :unchanged unchanged :rest-ok? rest-ok?}))
     (merge-values st (define! st :bool [:= n 0]) init out-nz)))
 
+(defn- binary-fold-fn?
+  "Is symbolic fn value `fv` known to accept 2 arguments?"
+  [st fv]
+  (let [[tk tname] (:term fv)
+        [nk nname] (:named fv)]
+    (cond
+      (= :fn tk) (= 2 (count tname))
+      (= :dfn nk) (let [d (get-in @st [:defs-of nname])]
+                    (boolean (and d (not (:outside d)) (= 2 (count (:params d))))))
+      (= :cfn nk) (contains? binary-core-fns nname)
+      :else false)))
+
+(defn- seq-scalar-fold
+  "(reduce step-fn init xs) for an opaque seqable (List T) and scalar :int or :bool init:
+  abstract the accumulator to a fresh scalar of the same kind and the element to a fresh
+  value of (:elem-ty xs), run one abstract step on the current path so any reachable throw
+  is recorded, and verify every reachable step result preserves that scalar kind."
+  [st step-fn init xs]
+  (let [kind (cond (contains? init :int) :int
+                   (contains? init :bool) :bool)
+        elem-ty (:elem-ty xs)]
+    (when-not (and kind (binary-fold-fn? st step-fn))
+      (give-up! "reduce over a collection of unknown order"))
+    (give-up-on-nan! elem-ty)
+    (let [acc (if (= :int kind) {:int (fresh! st :int)} {:bool (fresh! st :bool)})
+          facts (atom [])
+          elem (var-value st facts elem-ty (:tenv @st) 'elem)
+          _ (swap! st update :defs conj-all @facts)
+          res (guarded st (fn [a] (apply-fn st step-fn [a elem])) acc)
+          atoms (path-atoms st (:path @st))
+          live (filterv (fn [[g _]] (not (path-contradicts? atoms g))) (alts res))]
+      (when-not (and (seq live)
+                     (every? (fn [[_ v]] (and (map? v) (contains? v kind))) live))
+        (give-up! "reduce over a collection of unknown order"))
+      (swap! st assoc :acc-fold true)
+      (if (= :int kind)
+        {:int (fresh! st :int)}
+        {:bool (fresh! st :bool)}))))
+
 (defn- reduced-from
   "(reduce a b xs)."
   [st a b xs]
@@ -637,6 +636,8 @@
                      (seqv-record-fold st a init xs)
                      (give-up! "reduce over a collection of unknown order")))
               b)
+        (and (:opaque xs) (:seqable xs) (contains? xs :elem-ty))
+        (lift st (fn [init] (seq-scalar-fold st a init xs)) b)
         :else (give-up! "reduce over a collection of unknown order")))
 
 (defn- core-reduce [st _ [a b c :as args]]
@@ -735,15 +736,19 @@
   (lift st (fn [x] (cond
                      (:seqv x) (core* st 'first [(seq-rest st x)])
                      (opaque-seq? x)
-                     (core* st 'first [(opaque-rest st x)])
+                     (do (check-opaque-seq! st 'second x)
+                         (core* st 'first [(opaque-rest st x)]))
                      :else
                      (or (second (seq-of x)) {:nil true})))
         a))
 
 (defn- core-next [st _ [a]]
-  (lift st (fn [x] (if (or (opaque-seq? x) (:seqv x))
-                     (core* st 'seq [(if (:seqv x) (seq-rest st x) (opaque-rest st x))])
-                     (let [r (vec (rest (seq-of x)))] (if (seq r) {:vec r :kind :seq} {:nil true}))))
+  (lift st (fn [x] (cond
+                     (:seqv x) (core* st 'seq [(seq-rest st x)])
+                     (opaque-seq? x)
+                     (do (check-opaque-seq! st 'next x)
+                         (core* st 'seq [(opaque-rest st x)]))
+                     :else (let [r (vec (rest (seq-of x)))] (if (seq r) {:vec r :kind :seq} {:nil true}))))
         a))
 
 (def ^:private core-fns
@@ -758,9 +763,13 @@
   "A clojure.core fn applied to values."
   [st f args]
   (if-let [h (get core-fns f)]
-    (if (some #(= :bottom %) args)
+    (cond
+      (some #(= :bottom %) args)
       ;; an argument that threw, noted where it did
       :bottom
+      (not (core-arity-ok? f (count args)))
+      (give-up! (str "calling `" f "` with the wrong number of arguments"))
+      :else
       (cond-> (h st f args)
         ;; a lookup gives the entry itself; any other fn may make a value
         ;; anew, equal to an entry but not that object (value/own-entry)
@@ -1005,6 +1014,8 @@
 
 (defn- app-body
   [st f vs d]
+  (when-not (= (count (:params d)) (count vs))
+    (give-up! (str "calling `" f "` with the wrong number of arguments")))
   (when-not (vector-params-ok? st d vs)
     (give-up! (str "calling `" f "` with a non-vector argument")))
   (swap! st update :used (fnil conj #{}) f)
@@ -1135,6 +1146,8 @@
     ;; one fn on the same values is run once: a let's value is put in at each
     ;; place the binding is read, and a step's fn literal with it
     {:fn (fn [vs]
+           (when-not (= (count ps) (count vs))
+             (give-up! "calling a fn with the wrong number of arguments"))
            (let [run #(ev st (merge env (zipmap ps vs)) body)]
              (try (run-once st [:fn x captured vs (marks (concat (vals captured) vs)) *same*] run)
                   ;; run on a path of its own, it may give up where the

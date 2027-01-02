@@ -1213,6 +1213,111 @@ The manifest covers these parts of an end-to-end code claim:
   fn mapped or filtered over a view is run at any element (`step-view`), as
   a count reads none; an argument that threw makes its call throw; and
   `(contains? #{} x)` still evaluates `x`.
+  `writ.prove.symbolic.unbounded/template` now models `Any` (the same
+  eight-way union of scalar shapes and `:opaque` as `vars/any-var-value`),
+  literal types, and non-recursive parameterless `data` types (each
+  constructor a tagged vector of its field templates, choosing the
+  constructor by an uninterpreted tag when there are several), so
+  `step-view` under `:total` can check callbacks over collections of data
+  elements (such as `(Vec Alarm)` in `alarms_spec`, #308).
+  `writ.spec.prop/conforms-data?` (and `writ.spec.gen/other-keys-in-data`)
+  require `simple-keyword?` on constructor tags so runtime conformance
+  rejects namespaced constructor keywords (such as `:other/Alarm`),
+  matching `data-template`, generators, and `case`. `value/merge-key` keeps
+  vectors with distinct concrete keyword heads apart so equal-arity
+  constructors retain their guarded alternatives, `unbounded/fit-shape`
+  validates both concrete and symbolic constructor tags under their guards
+  and uses `if-some` for literal-`false` record fields, `fns/seqv-assoc`
+  keeps untouched `:sfx` elements intact and preserves concrete collections
+  written into `Any` slots via guarded `:writes` on `:seqv` (tracked through
+  `seq-elem`, `merge-seqv`, `seq-equal`, `signature`, `views`, and
+  `evaluate`), `value/num-test` gives up on `:opaque` under `:total` so
+  numeric tests on non-numeric `Any` values cannot be claimed total, and
+  `value/check-opaque-seq!` requires proven sequence compatibility
+  (`:seq`, `:seqable` on `List`, or path-forced `sequential?`/`vector?`/
+  `seq?`/`map?`/`set?`) before opaque `count`, `first`, `rest`, `seq`,
+  `empty?`, `second`, or `next` succeed under `:total`.
+  `writ.prove.check/check-proof` enforces symbolic-only proof traces
+  (`:symbolic`, or `:cases` with `:symbolic` / `:data-cases` /
+  `:hypothesis-false` leaves) for top-level `:total` obligations (and
+  `writ.prove/law-search` skips `by-accumulator` under `:total`), preventing
+  forged `:rewriting` traces from proving totality while keeping induction's
+  internal `:total` sub-goals intact. `symbolic/evaluate` applies
+  reachability and slice guards before validating accumulated `:writes` and
+  supports `Any` and named-data element conformance in `val-conforms-one?`;
+  `symbolic/views` validates compatible non-scalar elements and `:writes`
+  rather than failing scalar-only widening on sorted views over updated
+  `Vec Any` or `Vec Alarm`. `writ.prove.scheme` computes deterministic
+  capture-avoiding case-split and induction field names (`taken-vars` /
+  `fresh-name`) passed identically by search (`prove.clj`) and replay
+  (`prove/check.clj`) so colliding outer binders (such as `x-box1`) cannot be
+  captured by `:data-cases`, `:list-cases`, or `:induction`. Symbolic
+  variables and templates for `(List T)` (`symbolic/vars.clj`,
+  `symbolic/unbounded.clj`) model nullability explicitly as a guarded union of
+  `{:nil true}` and `{:opaque ... :seqable true :elem-ty T}`, and `fit-shape`
+  accepts `{:nil true}` and compatible `:elem-ty` values for `List` slots so
+  `nil?` branches stay reachable and `[:Box nil]` writes remain sound.
+  `symbolic/evaluate.clj` (`seq-scalar-fold`) handles scalar `:int`/`:bool`
+  `reduce` over typed opaque `(List T)` (checking `(contains? xs :elem-ty)` so
+  literal `false` element types are included, validating exact 2-arg callback
+  arity for `:fn`, `:dfn`, and allowlisted 2-arg `:cfn` callbacks, and enforcing
+  arity in `ev-fn`, `app-body`, and `core*` rather than silently dropping extra
+  arguments) by running one abstract step on a fresh accumulator and element of
+  `T` on the current path (recording any reachable throw under `:total` and
+  requiring every reachable step result to preserve the scalar kind), returning
+  a fresh scalar of that kind and setting `:acc-fold` so `symbolic.clj` and
+  `prove.clj` emit the `"generalising the accumulator"` summary hint without
+  weakening `check-proof` replay or marking over-approximated goals refuted.
+  `symbolic/value.clj` (`merge-shaped` `:opaque`) preserves `:elem-ty` when both
+  merged branches agree on it, and `symbolic/coll.clj` (`seqv-get`, `get-value`)
+  includes the default argument `dflt` in every `unknown-value` cache key for
+  `get`.
+  `prove/translate.clj` (`strictly`) only omits `writ.prove.term/strict` when
+  `init` is guaranteed non-throwing (a bare symbol, `#{:lit :nil :fn :cfn :dfn}`,
+  or a `:sq` recursively built solely of guaranteed non-throwing items), never
+  discarding potentially throwing calls such as `count`, `first`, or `get`;
+  `let-term` checks each binding against its remaining bindings and body via
+  `always-read-bindings?` (stopping immediately when a later binding in the
+  same `let` shadows the name, so shadowed throwing bindings still emit
+  `writ.prove.term/strict`), `always-read?` tracks `:loop` bindings/bodies and
+  shadowing, and `prove/rewrite/known.clj` unwraps `writ.prove.term/strict` in
+  `call-int-valued?`, `call-float-free?`, `whole-call?`, `boolean-term?`, and
+  `boolean-app?` since its return value is its body.
+  Map-entry provenance (`:entry true`) is tracked wherever symbolic map entries
+  are constructed (`symbolic/coll.clj`, `symbolic/evaluate.clj`,
+  `symbolic/fns.clj`, `symbolic/unbounded.clj`, `symbolic/views.clj`), preserved
+  across `symbolic/value.clj` merges only when every merged arm carries
+  `:entry true` (and cleared by `conj`/`assoc`), never leaked from a lookup
+  argument onto a plain vector stored in a set (`symbolic/coll.clj` `set-lookup`
+  used by both `apply-fn` and `core-get` returns the matching stored element
+  when `:elems` are known, always merging duplicate matching elements
+  nondeterministically via a fresh choice bit so nested `:entry` or `:kind`
+  differences remain reachable, and otherwise returns `unknown-set-hit` (when
+  membership is not statically `false`) which recursively strips `:entry` and
+  generalizes sequential `:kind` between `:vector` and `:seq` while giving up
+  on `:opaque`/`:seqv`/`:amap`/`:mmap`/`:view`/`:repeat`/unordered set-seqs
+  whose predicates or base reads could correlate with or reconstruct original
+  nested kinds; unknown-set membership (`symbolic/vars.clj` `set-var-value*`
+  and `symbolic/coll.clj` `image`) checks `may-match-tmpl?` when `flat` returns
+  `nil` and gives up whenever a lookup key or nested component (`:opaque`,
+  `:seqv`, `:view`, `:repeat`, non-set `:set` seq, or `:union` arm) cannot be
+  proven disjoint from the stored element shape while still returning `false`
+  for definite type mismatches; `symbolic/value.clj`
+  `merge-key` includes `:kind` and `(boolean (:entry v))` for `:vec` and
+  `(:kind (:seqv v))` for `:seqv` so equal-length `:vector`/`:seq` or
+  entry/plain arms stay in guarded `:union`s instead of dropping `:kind` and
+  letting `kind-is?` correlate independent `vector?` choices), and
+  required by `core-key` and `core-val` so plain 2-element vectors such as data
+  constructors are rejected.
+  Zero-argument `(comp)` in `symbolic/fns.clj` returns an exact-1-arg
+  arity-checked `identity` (`:named [:cfn 'identity]`) so wrong-arity calls in
+  direct or nested folds are rejected.
+  `prove.clj`, `prove/check.clj`, `prove/rewrite/known.clj`,
+  `prove/scheme.clj`, `prove/symbolic.clj`, `prove/translate.clj`,
+  `symbolic/coll.clj`, `symbolic/evaluate.clj`, `symbolic/fns.clj`,
+  `symbolic/signature.clj`, `symbolic/state.clj`, `symbolic/unbounded.clj`,
+  `symbolic/value.clj`, `symbolic/vars.clj`, `symbolic/views.clj`,
+  `spec/prop.clj`, and `spec/gen.clj` are repinned for this.
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.

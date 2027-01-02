@@ -167,7 +167,8 @@
   ;; (= t-h t-h) from closing an induction step
   (let [r (spec/check 'writ.spec-demo.alarms-spec {:seed 7 :adequacy false})]
     (is (:ok r) (:message r))
-    (is (= :proved (:status (law-result r 'cancelling-what-is-not-there-changes-nothing))) (:message r))))
+    (is (= :proved (:status (law-result r 'cancelling-what-is-not-there-changes-nothing))) (:message r))
+    (is (= :proved (:status (law-result r 'cancel:total))) (:message r))))
 
 (deftest a-recursion-down-a-vector-of-unknown-length-stops
   ;; tuple-binders on a (Vec Symbol) of unknown length: unfolded on, each

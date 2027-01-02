@@ -202,7 +202,7 @@
   (let [ps (mapv (fn [[value types]]
                    (let [[o g* hs] (subst-all (update opts :types merge types) g hyps {v value})]
                      (prove-goal o g* hs (dec depth))))
-                 (sc/data-cases opts v))]
+                 (sc/data-cases opts v (sc/taken-vars opts g hyps)))]
     (when (every? some? ps)
       {:by :data-cases :on v :cases ps})))
 
@@ -225,7 +225,7 @@
   "Prove g by splitting element-list variable v into empty and a head and
   a tail.  Not induction: the tail gets no hypothesis of its own."
   [opts g hyps depth v]
-  (let [[[ev et] [cv ct]] (sc/list-cases opts v)
+  (let [[[ev et] [cv ct]] (sc/list-cases opts v (sc/taken-vars opts g hyps))
         prove (fn [value types]
                 (let [[o g* hs] (subst-all (update opts :types merge types) g hyps {v value})]
                   (prove-goal o g* hs (dec depth))))
@@ -241,7 +241,7 @@
   "Prove normal goal n, two sequences =, by their counts and then their
   elements at a fresh index below the count."
   [opts g hyps depth ctx n]
-  (let [taken (into (set (keys (:types opts))) (mapcat t/vars (cons g hyps)))
+  (let [taken (sc/taken-vars opts g hyps)
         i (first (remove taken (map #(symbol (str "i%" %)) (range))))]
     (when-let [{:keys [count-goal nth-hyp nth-goal]} (sc/extensional ctx n i)]
       (let [o (sc/element-opts opts i)
@@ -305,9 +305,10 @@
   one small formula for the solver."
   [opts g hyps]
   (when-not (:symbolic-tried opts)
-    (when-let [[c used] (sym/prove opts hyps g)]
+    (when-let [[c used acc-fold?] (sym/prove opts hyps g)]
       (swap! (:unfolded opts) into used)
-      {:by :symbolic :certificate c})))
+      (cond-> {:by :symbolic :certificate c}
+        acc-fold? (assoc :accumulator-fold true)))))
 
 (defn- prove-open
   "Prove a goal the rewriter left open, given its :ctx, its normal form
@@ -468,7 +469,7 @@
             (induct-cases (assoc opts :guarded true) g v ty cs))))))
 
 (defn- by-induction [opts g v ty]
-  (when-let [cs (cases v ty (:tenv opts))]
+  (when-let [cs (cases v ty (:tenv opts) (sc/taken-vars opts g))]
     (induct opts g v ty cs)))
 
 (defn- by-climbing
@@ -600,7 +601,8 @@
         by? (fn [by] (some #(= by (:by %)) steps))
         on (first (ons :induction))
         climb (some #(when (and (= :induction (:by %)) (contains? % :climb)) (:climb %)) steps)
-        cs (map (comp pr-str t/show) (ons :split))]
+        cs (map (comp pr-str t/show) (ons :split))
+        as (seq (ons :accumulator))]
     (str (cond on (str "by induction on " on (when climb (str " up to " (pr-str (t/show climb)))))
                (by? :symbolic) "by symbolic evaluation"
                :else "by rewriting")
@@ -611,8 +613,8 @@
          (when (by? :extensional) ", element by element")
          (when-let [gs (seq (ons :generalizing))]
            (str ", generalising " (str/join " and " (map pr-str gs))))
-         (when-let [as (seq (ons :accumulator))]
-           (str ", generalising the accumulator of " (str/join " and " (map pr-str as)))))))
+         (cond as (str ", generalising the accumulator of " (str/join " and " (map pr-str as)))
+               (some :accumulator-fold steps) ", generalising the accumulator"))))
 
 (defn- recompose
   "A counterexample over the expanded binders, as values of the law's own:
@@ -655,12 +657,13 @@
     (let [ps (mapv (fn [[value types]]
                      (let [[o g* hs] (subst-all (update opts :types merge types) g hyps {v value})]
                        (symbolic-cases o hs g*)))
-                   (sc/data-cases opts v))]
+                   (sc/data-cases opts v (sc/taken-vars opts g hyps)))]
       (when (every? some? ps)
         {:by :data-cases :on v :cases ps}))
-    (when-let [[c used] (sym/prove opts hyps g)]
+    (when-let [[c used acc-fold?] (sym/prove opts hyps g)]
       (swap! (:unfolded opts) into used)
-      {:by :symbolic :certificate c}))))
+      (cond-> {:by :symbolic :certificate c}
+        acc-fold? (assoc :accumulator-fold true))))))
 
 (defn- by-symbolic-cases
   "Every goal by symbolic-cases, when the code runs symbolically at all."
@@ -678,7 +681,8 @@
   (let [rs (mapv #(sym/prove opts hyps %) goals)]
     (when (every? some? rs)
       (swap! (:unfolded opts) into (mapcat second rs))
-      {:by :symbolic :certificates (mapv first rs)})))
+      (cond-> {:by :symbolic :certificates (mapv first rs)}
+        (some #(nth % 2 nil) rs) (assoc :accumulator-fold true)))))
 
 (defn- types-of
   "The types a law's variables, its lemmas' and the signatures name."
@@ -1022,7 +1026,7 @@
                        replayed [replay (:unfolded replayed)]
                        (or counterexample-only replay-only) [nil #{}]
                        :else (or (prove-first tries) [nil #{}]))]
-    (if (or trace counterexample-only replay-only @refuted)
+    (if (or trace counterexample-only replay-only (:total opts) @refuted)
       [trace used]
       (or (by-accumulator opts g bs prove-first) [nil #{}]))))
 

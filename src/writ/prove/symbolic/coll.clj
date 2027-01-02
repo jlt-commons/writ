@@ -12,7 +12,7 @@
                                                substitute]]
             [writ.prove.symbolic.unbounded :refer [uf! plain-type template key-terms max-gen seq-elem seq-slice-has
                                                    seq-count seq-nth as-view index-base]]
-            [writ.prove.symbolic.vars :refer [witness-key each-alt like? unknown-value]]))
+            [writ.prove.symbolic.vars :refer [witness-key each-alt like? may-match-tmpl? unknown-value]]))
 
 (declare sets-equal* equal map-equal map-without* mlookup amap-equal
          seq-equal view-equal run-steps apply-fn)
@@ -522,7 +522,7 @@
     (= :entries (:op (:mmap m)))
     (let [{:keys [a steps]} (:mmap m)
           [pa va] (mlookup st a x)
-          [c _] (run-steps st steps pa {:vec [x va] :kind :vector})]
+          [c _] (run-steps st steps pa {:vec [x va] :kind :vector :entry true})]
       [(define! st :bool c) va])
     ;; the keys of a map, each holding x
     (= :keys-of (:op (:mmap m)))
@@ -574,7 +574,8 @@
   (let [sa (:seqv a) sb (:seqv b)]
     (cond
       (and sa sb (= (:base sa) (:base sb)) (= (fold (:off sa)) (fold (:off sb)))
-           (= (fold (:len sa)) (fold (:len sb))) (= (count (:sfx sa)) (count (:sfx sb))))
+           (= (fold (:len sa)) (fold (:len sb))) (= (count (:sfx sa)) (count (:sfx sb)))
+           (= (:writes sa) (:writes sb)))
       (reduce conj-f true (map (fn [x y] (same-equal st x y)) (:sfx sa) (:sfx sb)))
       (and (or sa sb) (:vec (if sa b a)))
       (let [s (if sa a b) xs (:vec (if sa b a)) n (count xs)]
@@ -679,10 +680,87 @@
   (cond
     (not= :vector (:kind (:seqv x))) (if (= :seq (:kind (:seqv x)))
                                        dflt
-                                       (unknown-value st 'get [x i]))
+                                       (unknown-value st 'get [x i dflt]))
     (contains? i :int) (let [[in v] (seq-nth st x (:int i))]
                          (merge-values st in v dflt))
     :else dflt))
+
+(defn- map-snd [f xs]
+  (mapv (fn [[g w]] [g (f w)]) xs))
+
+(defn- map-set-elems [f s]
+  (cond-> s
+    (:elems s) (update :elems #(map-snd f %))
+    (:closed-elems s) (update :closed-elems #(map-snd f %))
+    (:elem s) (update :elem f)
+    (:tmpls s) (update :tmpls #(mapv f %))))
+
+(defn- generalize-seq-kind
+  "Fresh symbolic union over vector vs seq kinds for an unknown-set hit."
+  [st as-vec as-seq]
+  (let [k? (fresh! st :bool)]
+    (union-of st [[k? as-vec] [[:not k?] as-seq]])))
+
+(defn- unknown-set-hit
+  "Conservative symbolic value returned when looking up v in a set whose
+  elements are not enumerated.  Recursively strips map-entry provenance
+  (:entry) and generalizes sequential :kind (:vector vs :seq) so a lookup
+  argument cannot leak :entry or sequential kind onto the stored element,
+  while preserving Clojure value equality (= hit v).  Gives up on opaque,
+  unbounded, or computed values (:opaque, :seqv, :amap, :mmap, :view,
+  :repeat, unordered set-seqs) whose reads or predicates could correlate
+  with or reconstruct original nested kinds."
+  [st v]
+  (let [rec #(unknown-set-hit st %)]
+    (cond
+      (= :bottom v) :bottom
+      (:union v) (union-of st (map-snd rec (:union v)))
+      (:view v) (give-up! "lookup of a sequence view in a set of unknown elements")
+      (contains? v :repeat) (give-up! "lookup of a repeated sequence in a set of unknown elements")
+      (:seqv v) (give-up! "lookup of a vector of unknown length in a set of unknown elements")
+      (:amap v) (give-up! "lookup of a map of unknown size in a set of unknown elements")
+      (:mmap v) (give-up! "lookup of a computed map in a set of unknown elements")
+      (:vec v) (let [v' (-> v (dissoc :entry :kind) (update :vec #(mapv rec %)))]
+                 (generalize-seq-kind st (assoc v' :kind :vector) (assoc v' :kind :seq)))
+      (:map v) (-> v (dissoc :ident)
+                   (update :map #(mapv (fn [[p k w]] [p (rec k) (rec w)]) %)))
+      (:set v) (let [v' (update v :set #(map-set-elems rec %))]
+                 (cond (:clj-set (:set v')) v'
+                       (and (:ordered (:set v')) (:elems (:set v')))
+                       (generalize-seq-kind st (assoc-in v' [:set :kind] :vector)
+                                               (update v' :set dissoc :kind))
+                       :else (give-up! "lookup of a sequence drawn from a set in a set of unknown elements")))
+      (contains? v :opaque) (give-up! "lookup of an opaque value in a set of unknown elements")
+      :else v)))
+
+(defn- set-lookup
+  "Lookup of x in Clojure set s, returning the matching stored element when
+  present or dflt otherwise.  When stored elements are known (:elems),
+  duplicate matching elements are always merged nondeterministically so all
+  representatives stay reachable.  When stored elements are unknown (e.g., an
+  opaque or computed set), returns (unknown-set-hit st x) so a lookup argument
+  cannot leak :entry or sequential :kind onto the stored element."
+  [st s x dflt]
+  (if-let [es (:elems s)]
+    (let [[found val]
+          (reduce (fn [[found acc] [g v]]
+                    (let [m (define! st :bool (conj-f g (same-key st x v)))]
+                      (if (false? m)
+                        [found acc]
+                        (let [picked (if (and (not (false? found)) (not= :bottom acc))
+                                       (merge-values st (define! st :bool [:and found (fresh! st :bool)]) acc v)
+                                       v)]
+                          [(define! st :bool [:or found m])
+                           (if (false? found)
+                             v
+                             (merge-values st m picked acc))]))))
+                  [false :bottom]
+                  es)]
+      (merge-values st found val dflt))
+    (let [in (define! st :bool ((:mem s) x))]
+      (if (false? in)
+        dflt
+        (merge-values st in (unknown-set-hit st x) dflt)))))
 
 (defn- get-value
   "(get x i dflt)."
@@ -692,10 +770,12 @@
     (:mmap x) (let [[p v] (mlookup st x i)]
                 (merge-values st p v dflt))
     (:amap x) (amap-get st x i dflt)
+    ;; a Clojure set: the stored element when it holds i, else dflt
+    (and (:set x) (:clj-set (:set x))) (set-lookup st (:set x) i dflt)
     ;; a vector at an index: its element there; a seq has none
     (:seqv x) (seqv-get st x i dflt)
     ;; get on a string is a char of it
-    (and (contains? x :const) (contains? #{nil :string} (:ctype x))) (unknown-value st 'get [x i])
+    (and (contains? x :const) (contains? #{nil :string} (:ctype x))) (unknown-value st 'get [x i dflt])
     ;; get on nil, a number, a keyword or a list is nil
     (or (:nil x) (contains? x :int) (contains? x :const) (contains? x :bool)
         (and (:vec x) (= :seq (:kind x))))
@@ -705,7 +785,7 @@
     (let [k (fold (:int i)) xs (:vec x)]
       (if (< -1 k (count xs)) (nth xs k) dflt))
     ;; a map, a set, a vector at an unknown index: some value
-    :else (unknown-value st 'get [x i])))
+    :else (unknown-value st 'get [x i dflt])))
 
 (defn core-get [st _ [a b c :as args]]
   (if (<= 2 (count args) 3)
@@ -726,10 +806,9 @@
     ;; a keyword is a fn of maps: the lookup
     (and (contains? fv :const) (= :keyword (:ctype fv)) (<= 1 (count vs) 2))
     (core-get st 'get (into [(first vs) fv] (rest vs)))
-    ;; a set is a fn of its elements: the element when it holds it
+    ;; a set is a fn of its elements: the stored element when it holds it
     (and (:set fv) (:clj-set (:set fv)) (= 1 (count vs)))
-    (let [in (define! st :bool ((:mem (:set fv)) (first vs)))]
-      (union-of st [[in (first vs)] [[:not in] {:nil true}]]))
+    (unmark (set-lookup st (:set fv) (first vs) {:nil true}))
     :else (give-up! "applying a value that is not a fn")))
 
 (defn once-each
@@ -793,16 +872,19 @@
           _ (when (not= ndefs (count (:defs @st)))
               (give-up! "an image under a fn with tests"))
           inverses (vec (for [part parts] (translation e es part)))]
-      {:set {:mem (each-alt (fn [x]
-                    (if-let [xs (flat x)]
-                      (into [:or false]
-                            (for [[g offs w] inverses
-                                  :when (like? w x)
-                                  :let [pre (mapv (fn [xi o] [:- xi o]) xs offs)
-                                        sub (zipmap (flat e) pre)
-                                        back (rebuild e pre)]]
-                              (conj-f (substitute g sub) ((:mem sx) back))))
-                      false)))
+      {:set {:mem (each-alt
+                   (fn [x]
+                     (if-let [xs (flat x)]
+                       (into [:or false]
+                             (for [[g offs w] inverses
+                                   :when (like? w x)
+                                   :let [pre (mapv (fn [xi o] [:- xi o]) xs offs)
+                                         sub (zipmap (flat e) pre)
+                                         back (rebuild e pre)]]
+                               (conj-f (substitute g sub) ((:mem sx) back))))
+                       (if (some (fn [[_ _ w]] (may-match-tmpl? w x)) inverses)
+                         (give-up! "membership test of an opaque or unbounded value in an unknown set")
+                         false))))
              :distinct false
              :tmpls (mapv #(nth % 2) inverses)
              :elem (or (nth (first inverses) 2 nil) e)}})))

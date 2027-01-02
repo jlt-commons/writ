@@ -114,6 +114,36 @@
            :clj-set true
            :elem (second (first es))}}))
 
+(defn- seq-set?
+  "Is x a :set representation standing for a sequence rather than a Clojure set?"
+  [x]
+  (and (:set x) (not (:clj-set (:set x)))))
+
+(defn may-match-tmpl?
+  "Can symbolic value x possibly equal a value shaped like flattenable
+  template tmpl?  Returns false only when x is provably disjoint from tmpl."
+  [tmpl x]
+  (cond
+    (= :bottom x) false
+    (:union x) (boolean (some #(may-match-tmpl? tmpl (second %)) (:union x)))
+    (contains? tmpl :int) (contains? x :int)
+    (contains? tmpl :const)
+    (and (contains? x :const)
+         (or (nil? (:ctype tmpl))
+             (nil? (:ctype x))
+             (= (:ctype tmpl) (:ctype x))))
+    (:vec tmpl)
+    (cond
+      (:vec x) (and (= (count (:vec tmpl)) (count (:vec x)))
+                    (every? true? (map may-match-tmpl? (:vec tmpl) (:vec x))))
+      (or (contains? x :opaque)
+          (:seqv x)
+          (:view x)
+          (contains? x :repeat)
+          (seq-set? x)) true
+      :else false)
+    :else true))
+
 (defn- set-var-value*
   "A variable of type (Set T): a predicate the solver knows nothing about."
   [st ty tenv v]
@@ -123,7 +153,13 @@
     (swap! st assoc-in [:decls p] [:pred n])
     {:set {:pred p
            :clj-set true
-           :mem (each-alt (fn [x] (if (and (flat x) (like? tmpl x)) (into [:papp p] (flat x)) false)))
+           :mem (each-alt
+                 (fn [x]
+                   (if-let [xs (flat x)]
+                     (if (like? tmpl x) (into [:papp p] xs) false)
+                     (if (may-match-tmpl? tmpl x)
+                       (give-up! "membership test of an opaque or unbounded value in an unknown set")
+                       false))))
            :elem tmpl}}))
 
 (defn- set-var-value
@@ -205,11 +241,13 @@
     ;; decided without its elements; reading them gives up, as for Any
     (and (seq? ty) (= 'Vec (first ty)))
     (seqv-of st {:id (symbol (str "%vec" (:n (swap! st update :n inc)))) :args []} (second ty) :vector)
-    ;; any seq, nil among them: opaque, so a law that only passes it
-    ;; along, or a record that holds one, is decided without it; reading
-    ;; it gives up
+    ;; any seq, nil among them: nil or an opaque seqable value, so nil? and
+    ;; truthiness see both cases; reading its elements gives up
     (and (seq? ty) (= 'List (first ty)))
-    (do (give-up-on-nan! (second ty)) {:opaque (fresh! st :int)})
+    (do (give-up-on-nan! (second ty))
+        (let [c (fresh! st :bool)]
+          (union-of st [[c {:nil true}]
+                        [[:not c] {:opaque (fresh! st :int) :seqable true :elem-ty (second ty)}]])))
     ;; a map whose keys are of finitely many literals: each of them there or
     ;; not, a Boolean apiece, with a value of its type; no other key
     (and (seq? ty) (= 'Map (first ty)) (= 3 (count ty)) (finite-literals (second ty)))

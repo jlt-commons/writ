@@ -5,8 +5,8 @@
   (:require [writ.prove.symbolic.state :refer [give-up! conj-all fresh! define! conj-f path-mark facts! off-path
                                                on-path read-pol! with-pol flip-pol guarded fold]]
             [writ.prove.symbolic.value :refer [alts give-up-on-nan! union-of truth]]
-            [writ.prove.symbolic.unbounded :refer [uf! plain-type template key-terms max-gen seq-elem seq-slice-has
-                                                   seq-count view-step view-base contribution]]
+            [writ.prove.symbolic.unbounded :refer [uf! plain-type loose-type of-shape? template key-terms max-gen
+                                                   seq-elem seq-slice-has seq-count view-step view-base contribution]]
             [writ.prove.symbolic.vars :refer [witness-key]]
             [writ.prove.symbolic.coll :refer [same-equal with-same as-= live-stores same-key amap-lookup
                                               run-steps apply-fn]]
@@ -22,7 +22,7 @@
     (cond
       (:amap src)
       (let [[pres val] (amap-lookup st src x)
-            e0 (case proj :vals val :keys x :entries {:vec [x val] :kind :vector})]
+            e0 (case proj :vals val :keys x :entries {:vec [x val] :kind :vector :entry true})]
         (run-steps st steps pres e0))
       ;; a range's element at key x is x, there when x is in its bounds
       (:range src)
@@ -286,33 +286,43 @@
           (and (contains? e :const) (:ctype e))
           ({:keyword 'Keyword :string 'String :char 'Char :symbol 'Symbol} (:ctype e)))))
 
+(defn- scalar-supertype [pt]
+  (cond
+    (contains? '#{Int Nat} pt) 'Int
+    (and (seq? pt) (= 'Or (first pt)) (next pt) (every? integer? (rest pt))) 'Int
+    (= 'Bool pt) 'Bool
+    (contains? '#{Keyword String Char Symbol} pt) pt
+    (and (seq? pt) (= 'Or (first pt)) (next pt) (every? keyword? (rest pt))) 'Keyword
+    (and (seq? pt) (= 'Or (first pt)) (next pt) (every? string? (rest pt))) 'String))
+
+(defn- compatible-non-scalar? [st pt et extras]
+  (and (not= 'Nat pt)
+       (not (and (seq? pt) (= 'Or (first pt))))
+       (let [lt (loose-type et)]
+         (every? #(of-shape? st % lt) extras))))
+
 (defn- widen-elem-type
   "Element type covering declared type et and every extra symbolic value in
   extras: returns et unchanged when extras is empty, else widens to a plain
   supertype covering both et and every element of extras, or gives up."
-  [et extras]
+  [st et extras]
   (if (empty? extras)
     et
     (let [pt (plain-type et)
-          base-t (cond
-                   (contains? '#{Int Nat} pt) 'Int
-                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? integer? (rest pt))) 'Int
-                   (= 'Bool pt) 'Bool
-                   (contains? '#{Keyword String Char Symbol} pt) pt
-                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? keyword? (rest pt))) 'Keyword
-                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? string? (rest pt))) 'String)]
-      (if (and base-t (every? #(= base-t (value-elem-type %)) extras))
-        base-t
-        (give-up! "view over a collection with updated elements of incompatible type")))))
+          base-t (scalar-supertype pt)]
+      (cond
+        (and base-t (every? #(= base-t (value-elem-type %)) extras)) base-t
+        (compatible-non-scalar? st pt et extras) (loose-type et)
+        :else (give-up! "view over a collection with updated elements of incompatible type")))))
 
 (defn- view-key-type
   "Key type for indexing into view v's source, widening across active :amap
   stores so keys outside the base map's declared type are not excluded."
-  [v]
+  [st v]
   (let [src (:src (:view v))]
     (if (:amap src)
       (let [am (:amap src)]
-        (widen-elem-type (:kt am) (mapv second (live-stores am))))
+        (widen-elem-type st (:kt am) (mapv second (live-stores am))))
       (second (view-base v)))))
 
 (defn- distinct-pair-facts!
@@ -326,7 +336,7 @@
                         (not (contains? (get-in @st [:distinct-emitted mk]) :hold)))]
     (when (or need-fail? need-hold?)
       (let [[base _] (view-base v)
-            kt (view-key-type v)
+            kt (view-key-type st v)
             ctx {:base base :kt kt :src (:src (:view v))
                  :extras (view-extra st v)
                  :eq-elem (fn [x y] (as-= #(same-equal st x y)))}]
@@ -439,20 +449,35 @@
 
 (defn view-count [st v] (view-agg st v :count))
 
+(defn- seqv-writes-compatible? [st et writes]
+  (let [lt (loose-type et)]
+    (every? (fn [[g _ wv]]
+              (or (false? g)
+                  (if (true? g)
+                    (of-shape? st wv lt)
+                    (on-path st g #(of-shape? st wv lt)))))
+            writes)))
+
+(defn- seqv-view-elem-type [st s]
+  (let [et (widen-elem-type st (:et s) (:sfx s))]
+    (when (and (seq (:writes s)) (not (seqv-writes-compatible? st et (:writes s))))
+      (give-up! "view over a collection with updated elements of incompatible type"))
+    et))
+
 (defn- infer-view-type
   "The writ element type of view v, for building a sorted :seqv template."
   [st v src-kt]
   (let [{:keys [src proj steps]} (:view v)]
     (if (every? #(contains? #{:filter :distinct} (first %)) steps)
-      (cond (:seqv src) (widen-elem-type (:et (:seqv src)) (:sfx (:seqv src)))
+      (cond (:seqv src) (seqv-view-elem-type st (:seqv src))
             (:range src) 'Int
             (:amap src) (let [am (:amap src)
                               stores (live-stores am)]
                           (case proj
                             :keys src-kt
-                            :vals (widen-elem-type (:vt am) (mapv #(nth % 3) stores))
-                            :entries (list 'Tuple src-kt
-                                           (widen-elem-type (:vt am) (mapv #(nth % 3) stores))))))
+                            :vals (widen-elem-type st (:vt am) (mapv #(nth % 3) stores))
+                            :entries (list :writ.prove.symbolic.unbounded/entry src-kt
+                                           (widen-elem-type st (:vt am) (mapv #(nth % 3) stores))))))
       (let [g (:gen @st 0)
             [_ e] (try (swap! st assoc :gen (inc max-gen))
                        (view-at st v (witness-key st src-kt))
@@ -534,7 +559,7 @@
   membership connecting its elements to v.  Memoized so two sorts of the same
   view and keyfn return the same :seqv."
   [st keyfn v]
-  (let [src-kt (view-key-type v)
+  (let [src-kt (view-key-type st v)
         et (infer-view-type st v src-kt)
         _ (give-up-on-nan! et)
         _ (check-sort-key! st v keyfn src-kt)

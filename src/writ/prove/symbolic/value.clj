@@ -59,10 +59,20 @@
   [s]
   [(boolean (:clj-set s)) (boolean (:distinct s)) (boolean (:ordered s)) (:kind s)])
 
+(defn- vec-tag
+  "When v is a vector headed by a concrete keyword literal, its code; else nil."
+  [v]
+  (when (and (:vec v) (= :vector (:kind v)) (seq (:vec v)))
+    (let [h (first (:vec v))]
+      (when (and (= :keyword (:ctype h)) (integer? (:const h)))
+        (:const h)))))
+
 (defn- merge-key
   "What must agree for two values to merge into one: their shape, a
-  constant's kind so the kinds of an Any stay apart, a map's open tail,
-  and a set's observable collection flags."
+  constant's kind so the kinds of an Any stay apart, a vector's sequential
+  kind, map-entry flag, and literal keyword tag so vector/seq arms, entries,
+  and equal-arity data constructors stay apart, a `:seqv`'s sequential kind,
+  a map's open tail, and a set's observable collection flags."
   [v]
   (cond (contains? v :const) [:const (:ctype v)]
         ;; a record's value and a map that holds no other keys stay apart
@@ -70,7 +80,10 @@
         (:set v) [:set (set-flags (:set v))]
         ;; a seq of chars stays apart from a value of any other kind, so
         ;; what each holds is still asked of the one it is
-        (contains? v :opaque) [:opaque (:chars v)]
+        (contains? v :opaque) [:opaque (:chars v) (:writ.prove.symbolic/orig (meta v))]
+        (:vec v) [:vec (count (:vec v)) (:kind v) (boolean (:entry v)) (vec-tag v)]
+        (:seqv v) (let [{:keys [base off len sfx kind]} (:seqv v)]
+                    [:seqv base off len (count sfx) kind])
         :else (shape v)))
 
 (def ^:dynamic *same*
@@ -150,7 +163,8 @@
         (:union v) (every? (comp self-equal? second) (:union v))
         (:set v) (boolean (and (:elems (:set v)) (every? (comp self-equal? second) (:elems (:set v)))))
         (:amap v) (every? (fn [[_ k _ w]] (and (self-equal? k) (self-equal? w))) (:stores (:amap v)))
-        (:seqv v) (every? self-equal? (:sfx (:seqv v)))
+        (:seqv v) (and (every? self-equal? (:sfx (:seqv v)))
+                       (every? (fn [[_ _ w]] (self-equal? w)) (:writes (:seqv v))))
         :else false)))
 
 (defn give-up-on-nan!
@@ -212,6 +226,17 @@
             (and (:ordered sa) (:ordered sb) elems) (assoc :ordered true)
             (and (:kind sa) (= (:kind sa) (:kind sb))) (assoc :kind (:kind sa)))}))
 
+(defn- merge-opaque
+  "Merge two opaque values under c, preserving shared sequence and element-type metadata."
+  [st c a b]
+  (let [v (cond-> {:opaque (define! st :int [:ite c (:opaque a) (:opaque b)])}
+            (and (:seq a) (:seq b)) (assoc :seq true)
+            (and (or (:seq a) (:seqable a)) (or (:seq b) (:seqable b))) (assoc :seqable true)
+            (and (contains? a :elem-ty) (contains? b :elem-ty) (= (:elem-ty a) (:elem-ty b)))
+            (assoc :elem-ty (:elem-ty a))
+            (:chars a) (assoc :chars true))]
+    (if (:writ.prove.symbolic/orig (meta a)) (with-meta v (meta a)) v)))
+
 (defn- merge-shaped
   "Merge two values of one shape under c, by that shape."
   [st c a b]
@@ -220,14 +245,27 @@
     :const (merge-consts st c a b)
     :bool {:bool (define! st :bool [:or [:and c (:bool a)] [:and [:not c] (:bool b)]])}
     :nil a
-    :opaque (cond-> {:opaque (define! st :int [:ite c (:opaque a) (:opaque b)])}
-              (and (:seq a) (:seq b)) (assoc :seq true)
-              (:chars a) (assoc :chars true))
+    :opaque (merge-opaque st c a b)
     :set (merge-sets c (:set a) (:set b))
     ;; the same named fn either way is that fn
     :fn (if (and (:named a) (= (:named a) (:named b))) a (give-up! "a fn value chosen by a test"))
     (cond-> {:vec (mapv #(merge-values st c %1 %2) (:vec a) (:vec b))}
-      (and (:kind a) (= (:kind a) (:kind b))) (assoc :kind (:kind a)))))
+      (and (:kind a) (= (:kind a) (:kind b))) (assoc :kind (:kind a))
+      (and (:entry a) (:entry b)) (assoc :entry true))))
+
+(defn- merge-seqv
+  "Two vectors of unknown length with the same slice, merged under c."
+  [st c a b]
+  (let [sa (:seqv a) sb (:seqv b)
+        wa (:writes sa) wb (:writes sb)
+        n (count (take-while true? (map = wa wb)))
+        guard (fn [g ws] (map (fn [[h k v]] [(conj-f g h) k v]) ws))
+        ws (when (or (seq wa) (seq wb))
+             (vec (concat (take n wa) (guard c (drop n wa)) (guard [:not c] (drop n wb)))))]
+    {:seqv (cond-> (assoc sa :sfx (mapv #(merge-values st c %1 %2) (:sfx sa) (:sfx sb)))
+             ws (assoc :writes ws)
+             (not= (:kind sa) (:kind sb)) (dissoc :kind)
+             (not (and (:distinct sa) (:distinct sb))) (dissoc :distinct))}))
 
 (defn- merge-same
   "Merge two values of one shape under formula c."
@@ -236,10 +274,7 @@
     (= a b) a
     (:map a) (merge-maps st c a b)
     (:amap a) (merge-amaps st c a b)
-    (:seqv a) (let [sa (:seqv a) sb (:seqv b)]
-                {:seqv (cond-> (assoc sa :sfx (mapv #(merge-values st c %1 %2) (:sfx sa) (:sfx sb)))
-                         (not= (:kind sa) (:kind sb)) (dissoc :kind)
-                         (not (and (:distinct sa) (:distinct sb))) (dissoc :distinct))})
+    (:seqv a) (merge-seqv st c a b)
     (contains? a :const) (merge-consts st c a b)
     :else (merge-shaped st c a b)))
 
@@ -330,7 +365,8 @@
     :opaque {:opaque (fresh! st :int)}
     :set (give-up! "a set of sets")
     :fn (give-up! "a set of fns")
-    {:vec (mapv #(fresh-like st %) (:vec v))})))
+    (cond-> {:vec (mapv #(fresh-like st %) (:vec v))}
+      (:entry v) (assoc :entry true)))))
 
 (defn guarded-elems
   "The guarded elements of a seq whose order is known, or nil."
@@ -459,6 +495,25 @@
   [v]
   (or (opaque? v) (= :string (:ctype v))))
 
+(defn- proven-opaque-seq?
+  "Is opaque value v guaranteed on the current path to be seqable and countable:
+  already known to be a seq (:seq) or seqable (:seqable), or forced on the
+  current path to satisfy sequential?, vector?, seq?, map?, or set??"
+  [st v]
+  (or (:seq v)
+      (:seqable v)
+      (let [unknowns (:unknowns @st)
+            preds (keep #(get unknowns [% v]) '[sequential? vector? seq? map? set?])]
+        (boolean (and (seq preds)
+                      (forced? st (into [:or false] preds)))))))
+
+(defn check-opaque-seq!
+  "Under :total, require opaque value v (when not a string) to be proven
+  seqable/countable on the current path before applying sequence op, else give up."
+  [st op v]
+  (when (and (:total @st) (opaque? v) (not (proven-opaque-seq? st v)))
+    (give-up! (str op " on a value of type Any"))))
+
 (defn- decided
   "A comparison of two literal integers, decided: [:> 4 0] is true, so an
   if on it runs one branch."
@@ -471,9 +526,13 @@
 (defn num-test
   "The formula of a numeric test of vs.  On an opaque value -- a double, or
   a value it throws on -- the test is some boolean the solver may choose:
-  that only adds models, so a formula valid over them holds."
+  that only adds models, so a formula valid over them holds.  Under :total
+  an opaque value may be a collection or other non-number that throws, so
+  the check gives up."
   [st op vs f]
-  (if (some opaque? vs) (unknown! st op vs :bool) (decided (f))))
+  (if (some opaque? vs)
+    (if (:total @st) (give-up! (str op " on a value of type Any")) (unknown! st op vs :bool))
+    (decided (f))))
 
 (defn compare-int [op a b]
   [op (int-of a) (int-of b)])
@@ -610,7 +669,7 @@
 (defn opaque-seq
   "The seq of opaque v where it has elements."
   [st v]
-  (cond-> {:opaque (unknown! st 'seq v :int)} (chars? v) (assoc :seq true :chars true)))
+  (cond-> {:opaque (unknown! st 'seq v :int) :seq true} (chars? v) (assoc :chars true)))
 
 ;; --- linear terms, for the images of sets --------------------------------------
 

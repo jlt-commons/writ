@@ -1040,3 +1040,13 @@
             (spec/check n)))
       (finally
         (swap! spec/registry assoc n original)))))
+
+(deftest data-conforms-rejects-namespaced-constructor-keywords
+  (let [tenv '{Alarm {:arity 0 :params [] :ctors {Alarm {:fields [Any Any]}}}
+               Ev {:arity 0 :params [] :ctors {Ping {:fields [Int]} Pong {:fields [String]}}}}]
+    (is (true? (spec/conforms? 'Alarm [:Alarm 1 nil] tenv)))
+    (is (true? (spec/conforms? '(Vec Alarm) [[:Alarm 1 nil]] tenv)))
+    (is (false? (spec/conforms? 'Alarm [:other/Alarm 1 nil] tenv)))
+    (is (false? (spec/conforms? '(Vec Alarm) [[:other/Alarm 1 nil]] tenv)))
+    (is (true? (spec/conforms? 'Ev [:Ping 1] tenv)))
+    (is (false? (spec/conforms? 'Ev [:other/Ping 1] tenv)))))

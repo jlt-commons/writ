@@ -44,6 +44,20 @@
          [[(first kp) (first wp)]
           (into [(one-if g) (one-if p)] (concat (second kp) (second wp)))])))))
 
+(defn- sig-writes [writes]
+  (combine-signatures
+   (for [[g k w] writes]
+     (when-let [wp (sig-parts w)]
+       [(first wp) (into [(one-if g) k] (second wp))]))))
+
+(defn- sig-seqv [{:keys [base off len sfx writes kind]}]
+  (when-let [[ks ts] (combine-signatures (map sig-parts sfx))]
+    (let [prefix (conj (vec (:args base)) off len)]
+      (if (seq writes)
+        (when-let [[wks wts] (sig-writes writes)]
+          [[:seqv (:id base) kind ks wks] (into prefix (concat ts wts))])
+        [[:seqv (:id base) kind ks] (into prefix ts)]))))
+
 (defn- sig-guarded [gvs]
   (combine-signatures
    (for [[g x] gvs]
@@ -72,15 +86,12 @@
     (:nil v) [:nil []]
     (contains? v :opaque) [:opaque [(:opaque v)]]
     (:vec v) (when-let [[ks ts] (combine-signatures (map sig-parts (:vec v)))]
-               [[:vec (:kind v) ks] ts])
+               [[:vec (:kind v) (boolean (:entry v)) ks] ts])
     (:map v) (when-let [[ks ts] (sig-entries (:map v))] [[:map (:rest v) ks] ts])
     (:amap v) (let [{:keys [base stores]} (:amap v)]
                 (when-let [[ks ts] (sig-stores stores)]
                   [[:amap (:id base) ks] (into (vec (:args base)) ts)]))
-    (:seqv v) (let [{:keys [base off len sfx kind]} (:seqv v)]
-                (when-let [[ks ts] (combine-signatures (map sig-parts sfx))]
-                  [[:seqv (:id base) kind ks]
-                   (into (conj (vec (:args base)) off len) ts)]))
+    (:seqv v) (sig-seqv (:seqv v))
     (:set v) (sig-set (:set v))
     (:union v) (when-let [[ks ts] (sig-guarded (:union v))] [[:union ks] ts])
     :else nil))
