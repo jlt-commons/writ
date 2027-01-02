@@ -2365,8 +2365,9 @@ boundary as regular `:laws`: `writ.bundle.kernel` does not re-derive model-body
 correspondence against spec, fake, or target sources, which is re-established
 only by checking the spec again from its sources. Duplicate `shell-law` names
 are rejected at registration (`surface`) and before checking (`fakes`, `check`),
-and malformed top-level kernel section shapes (including stray, scalar, non-map,
-or explicit `nil` `:certificates` and stray `:export` on shell-only sections)
+and malformed top-level kernel section shapes (including non-vector `:laws`,
+missing or non-string `:export` on non-empty `:laws`, stray, scalar, non-map,
+or explicit `nil` `:certificates`, and stray `:export` on shell-only sections)
 return `:invalid-kernel-section` cleanly before inspecting certificates.
 `surface`, `fakes`, `check`, `bundle`, `bundle/kernel`, and `report` moved
 hashes for this.

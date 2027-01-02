@@ -50,7 +50,7 @@
   {:path "src/writ/brand.clj"
    :sha256 "a0b38395abad8f3f6dcdd566903d4607ab3a0dfee47abcfe166ad4d277898636"}
   {:path "src/writ/bundle.clj"
-   :sha256 "b6598ea30654357090a231b39b1af7452f135052bd3140a4bb27e090ebda0ce1"}
+   :sha256 "9e272249646d6700b4a7d4cd951556e4cd7cf025ea6c0276ca99f8eb653b271a"}
   {:path "src/writ/bundle/kernel.clj"
    :sha256 "bd13fb65dac33e757a968b493957afc5c980027a28eab66a3a86ed2b1df29cd9"}
   {:path "src/writ/canonical.clj"

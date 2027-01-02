@@ -178,8 +178,11 @@
   inspecting :certificates."
   [ev]
   (or (not (map? ev))
+      (not (vector? (:laws ev)))
       (and (empty? (:laws ev))
            (or (contains? ev :export) (contains? ev :certificates)))
+      (and (seq (:laws ev))
+           (not (string? (:export ev))))
       (and (contains? ev :certificates)
            (not (and (vector? (:certificates ev))
                      (every? map? (:certificates ev)))))))

@@ -253,6 +253,14 @@
                        (edit-ev ev #(assoc % :certificates nil))))
             "explicit top-level :certificates nil on non-empty :laws is refused cleanly")
         (is (= :invalid-kernel-section
+               (forged "top-export-nil-with-certs.bundle"
+                       (edit-ev ev #(assoc % :export nil :certificates [{}]))))
+            "non-empty :laws with :export nil and :certificates [{}] returns :invalid-kernel-section before certificate scan")
+        (is (true? (#'writ.bundle/bad-kernel-section? {:laws :bad}))
+            "scalar :laws is flagged as a bad kernel section without throwing")
+        (is (true? (#'writ.bundle/bad-kernel-section? {:laws '()}))
+            "non-vector :laws is flagged as a bad kernel section")
+        (is (= :invalid-kernel-section
                (:error (bk/verify (assoc evm :certificates :bad)
                                   #{'an-order-holds-its-sku-and-qty 'order:total}
                                   #{'saves-the-order-under-its-number})))
