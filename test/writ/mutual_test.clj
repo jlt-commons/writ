@@ -16,13 +16,24 @@
 
 (deftest fns-declared-ahead-may-call-each-other
   (is (nil? (book-error '[(declare odd-n?)
-                          (defn even-n? [n] (if (pos? n) (odd-n? (dec n)) true))
-                          (defn odd-n? [n] (if (pos? n) (even-n? (dec n)) false))]))))
+                          (defn even-n? [^Int n] (if (pos? n) (odd-n? (dec n)) true))
+                          (defn odd-n? [^Int n] (if (pos? n) (even-n? (dec n)) false))])))
+  (testing "untyped numeric descent is refused because large doubles loop on dec"
+    (is (re-find #"call each other"
+                 (str (book-error '[(declare odd-n?)
+                                    (defn even-n? [n] (if (pos? n) (odd-n? (dec n)) true))
+                                    (defn odd-n? [n] (if (pos? n) (even-n? (dec n)) false))]))))))
 
 (deftest a-call-may-pass-the-parameter-on-when-the-cycle-shrinks-it
   (is (nil? (book-error '[(declare g)
-                          (defn f [n] (g n))
-                          (defn g [n] (if (pos? n) (f (dec n)) 0))]))))
+                          (defn f [^Int n] (g n))
+                          (defn g [^Int n] (if (pos? n) (f (dec n)) 0))]))))
+
+(deftest mutual-climbing-and-decreasing-cycle-is-refused
+  (is (re-find #"call each other"
+               (str (book-error '[(declare g)
+                                  (defn f [^Nat i ^Nat b] (if (< i b) (g (inc i) b) 0))
+                                  (defn g [^Nat i ^Nat b] (if (zero? i) 0 (f (dec i) b)))])))))
 
 (deftest a-cycle-that-never-shrinks-is-refused
   (is (re-find #"`f` and `g` call each other"

@@ -648,7 +648,7 @@
 (defn- check-termination*
   [nm params body-ast {:keys [marked? shadow tenv measures requires]}]
   (let [info (assoc (term-info params body-ast shadow tenv)
-                    :nat-used (atom #{}) :nat-calls (atom []))
+                    :nat-used (atom #{}) :int-used (atom #{}) :nat-calls (atom []))
         ;; a measure outside the linear fragment becomes proof-required
         ;; laws when a spec is there to prove them
         via? (or (contains? *decreases-via* nm)
@@ -669,7 +669,7 @@
     ;; opt out, so its self-calls must descend unconditionally
     (doseq [f (named-fns body-ast)]
       (let [finfo (assoc (term-info (:params f) (:body f) shadow tenv)
-                         :nat-used (atom #{}) :nat-calls (atom []))]
+                         :nat-used (atom #{}) :int-used (atom #{}) :nat-calls (atom []))]
         (walk-term (:body f) [(assoc (frame (filter some? (:params f))) :tries 0)]
                    {:nm (qname-of (:name f)) :self (:name f) :self-params (:params f)
                     :marked? true :info finfo}

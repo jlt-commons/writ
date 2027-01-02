@@ -1417,7 +1417,19 @@ The manifest covers these parts of an end-to-end code claim:
   while `prove.ends/group-counted` propagates counted parameters across
   in-group calls, preventing an unguarded passthrough caller from receiving
   `:ends [Any]` when its mutual callee relies on `Nat` (which previously let
-  `goal-returns?` accept a looping `Int` call).
+  `goal-returns?` accept a looping `Int` call). Round 1 review hardening on
+  `writ.check.descent` and `writ.check` further tightened four invariants:
+  (a) `let` aliases are no longer pre-seeded into `:nat`/`:int` so `preserved-nats`,
+  `preserved-ints`, and `group-good-domain` revalidate `let` bindings dynamically
+  against the current fixpoint; (b) climbing edges are disabled in mutual-recursion
+  matrices (`:no-climb? true`) and single-fn calls cannot mix climbing and
+  decreasing (or mutate a climbing bound) on the same column; (c) all numeric
+  descent (both decreasing and climbing) requires an integer domain (`Int`/`Nat`
+  preserved across calls/loops or an explicit `integer?`/`int?`/`nat-int?`/
+  `pos-int?`/`neg-int?` guard), rejecting large-double fixed points like `1.0e30`
+  under `[Any]`; and (d) literal subtraction records a compact `[:num-range lo hi]`
+  need and uses promoting arithmetic (`inc'`, `dec'`, `+'`) so huge subtractions
+  and `Long/MAX_VALUE` bounds neither allocate `(range d)` nor overflow.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

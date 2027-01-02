@@ -10,9 +10,9 @@
   Whenever writ.prove.ends/with-ends assigns :ends to a definition or
   writ.prove.returns.check/goal-returns? accepts a call site, the generated
   code is instrumented with a strict step counter and executed across
-  concrete sample values drawn from the accepted types.  Any accepted call
-  that loops, overflows the stack, or (for goal-returns?) throws fails the
-  test."
+  concrete sample values drawn from the accepted types.  Any sandbox
+  evaluation or compilation failure, or any accepted call that loops,
+  overflows the stack, or (for goal-returns?) throws fails the test."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
             [writ.prove :as prover]
@@ -35,6 +35,9 @@
 
 (def ^:private sandbox-ns 'writ.prove-ends-fuzz-test.sandbox)
 
+(defn- instrument-bindings [bindings instrument]
+  (vec (mapcat (fn [[b e]] [b (instrument e)]) (partition 2 bindings))))
+
 (defn- instrument
   "Insert (writ.prove-ends-fuzz-test/tick!) at the entry of every defn, loop,
   and fn body in form, preserving tail position for recur."
@@ -46,12 +49,11 @@
         (ns declare quote) form
         defn (let [[nm params & body] more]
                (apply list 'defn nm params '(writ.prove-ends-fuzz-test/tick!) (map instrument body)))
-        loop (let [[bindings & body] more
-                   bs (vec (mapcat (fn [[b e]] [b (instrument e)]) (partition 2 bindings)))]
-               (apply list 'loop bs '(writ.prove-ends-fuzz-test/tick!) (map instrument body)))
-        let (let [[bindings & body] more
-                  bs (vec (mapcat (fn [[b e]] [b (instrument e)]) (partition 2 bindings)))]
-              (apply list 'let bs (map instrument body)))
+        loop (let [[bindings & body] more]
+               (apply list 'loop (instrument-bindings bindings instrument)
+                      '(writ.prove-ends-fuzz-test/tick!) (map instrument body)))
+        let (let [[bindings & body] more]
+              (apply list 'let (instrument-bindings bindings instrument) (map instrument body)))
         fn (if (symbol? (first more))
              (let [[nm params & body] more]
                (apply list 'fn nm params '(writ.prove-ends-fuzz-test/tick!) (map instrument body)))
@@ -70,16 +72,20 @@
     :else form))
 
 (defn- eval-sandbox!
-  "Evaluate instrumented forms inside sandbox-ns and return the namespace."
+  "Evaluate instrumented forms inside sandbox-ns, returning {:ok ns-obj} or
+  {:error msg}."
   [forms]
-  (let [ns-obj (or (find-ns sandbox-ns) (create-ns sandbox-ns))]
-    (doseq [sym (keys (ns-interns ns-obj))]
-      (ns-unmap ns-obj sym))
-    (binding [*ns* ns-obj]
-      (refer 'clojure.core)
-      (doseq [f (rest forms)]
-        (eval (instrument f))))
-    ns-obj))
+  (try
+    (let [ns-obj (or (find-ns sandbox-ns) (create-ns sandbox-ns))]
+      (doseq [sym (keys (ns-interns ns-obj))]
+        (ns-unmap ns-obj sym))
+      (binding [*ns* ns-obj]
+        (refer 'clojure.core)
+        (doseq [f (rest forms)]
+          (eval (instrument f))))
+      {:ok ns-obj})
+    (catch Throwable e
+      {:error (str (type e) ": " (ex-message e))})))
 
 (defn- run-call
   "Run f on args vs under step-limit, forcing the full printed value.
@@ -108,6 +114,7 @@
 (def ^:private type-samples
   {'Nat [0 1 2 3 5 10]
    'Int [-10 -3 -1 0 1 2 5 10]
+   'Double [0.0 1.5 -1.5 1.0e30 -1.0e30]
    'Bool [true false]
    '(Vec Nat) [[] [0] [1] [1 2 3] [0 5 2]]
    '(Vec Int) [[] [-1] [-10 0] [1 2 3] [2 -3 1]]
@@ -118,7 +125,7 @@
    '(Maybe Nat) [nil 0 1 5]
    '(Maybe (Vec Nat)) [nil [] [1] [1 2 3]]
    '(Vec (Vec Nat)) [[] [[]] [[1] [2 3]]]
-   'Any [nil 0 -1 -10 1 10 1.5 [] [1] [1 2 3] '() '(1 2) :a "ab" true false {} #{1}]})
+   'Any [nil 0 -1 -10 1 10 1.5 1.0e30 -1.0e30 [] [1] [1 2 3] '() '(1 2) :a "ab" true false {} #{1}]})
 
 (defn- sample-tuples
   "Concrete input tuples drawn from param-types (a seq of types), always
@@ -133,12 +140,11 @@
       (zero? n) [[]]
       (= 1 n) (mapv vector (first pools))
       :else
-      (let [;; Systematic corner pairs/triples: first few entries of each pool
-            corners (let [small (mapv #(vec (take 3 %)) pools)]
-                      (case n
-                        2 (for [a (first small) b (second small)] [a b])
-                        (for [a (take 2 (first small)) b (take 2 (second small)) c (take 2 (nth small 2))]
-                          [a b c])))
+      (let [small (mapv #(vec (take 3 %)) pools)
+            corners (case n
+                      2 (for [a (first small) b (second small)] [a b])
+                      (for [a (take 2 (first small)) b (take 2 (second small)) c (take 2 (nth small 2))]
+                        [a b c]))
             draws (repeatedly 10 (fn [] (mapv #(pick random %) pools)))]
         (vec (distinct (concat corners draws)))))))
 
@@ -190,102 +196,101 @@
                 (list 'if (list 'even? sym) (list 'quot sym 2) (list 'dec sym))
                 (list 'if (list 'even? sym) (list 'quot sym 2) (list 'inc (list '* 3 sym)))]))
 
+(defn- gen-direct-int-1arg [random]
+  (let [g (int-guard random 'n)
+        step (int-step random 'n)
+        rec-call (case (.nextInt random 4)
+                   0 (list 'f step)
+                   1 (list '+ 1 (list 'f step))
+                   2 (list 'let ['r (list 'f step)] (list 'inc 'r))
+                   3 (if (chance? random 1 2)
+                       (list '+ (list 'f (list 'dec 'n)) (list 'f (list '- 'n 2)))
+                       (list 'f step)))
+        body (cond
+               (chance? random 1 6)
+               (if (chance? random 1 2)
+                 (list 'case 'n 0 0 1 1 rec-call)
+                 (list 'case 'n 0 0 rec-call))
+               (chance? random 1 2) (list 'if g rec-call 0)
+               :else (list 'if g 0 rec-call))]
+    {:category :direct-int
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[n] body)]
+     :calls [{:types {'n 'Nat} :form '(f n)}
+             {:types {'n 'Int} :form '(f n)}
+             {:types {'n 'Any} :form '(f n)}]}))
+
+(defn- gen-direct-int-climb [random]
+  (let [cmp (pick random '[< <= > >=])
+        bound (pick random '[b 10 (max b 0) (min b 10)])
+        step-a (pick random '[(inc a) (+ a 1) (+ a 2) a (dec a)])
+        step-b (pick random '[b b b (inc b) (dec b) 0])
+        test (if (contains? '#{< <=} cmp) (list cmp 'a bound) (list cmp bound 'a))
+        body (if (chance? random 1 4)
+               (list 'let ['d (list '- 'b 'a)] (list 'if (list 'pos? 'd) (list 'f step-a step-b) 0))
+               (list 'if test (list 'f step-a step-b) 0))]
+    {:category :direct-int
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[a b] body)]
+     :calls [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
+             {:types {'a 'Int 'b 'Int} :form '(f a b)}
+             {:types {'a 'Nat 'b 'Int} :form '(f a b)}]}))
+
+(defn- gen-direct-int-lex [random]
+  (let [ga (pick random '[(pos? a) (zero? a) (> a 0) (= a 0) (>= a 2)])
+        gb (pick random '[(pos? b) (zero? b) (= b 0) (> b 0) (< b 5)])
+        step-a1 (pick random '[(dec a) (- a 2) a b (inc a)])
+        step-b1 (pick random '[b 0 -1 (dec b) (inc b) a])
+        step-a2 (pick random '[a a (dec a) b (inc a)])
+        step-b2 (pick random '[(dec b) (- b 2) (inc b) b])
+        inner (if (contains? '#{zero? =} (first gb))
+                (list 'if gb 0 (list 'f step-a2 step-b2))
+                (list 'if gb (list 'f step-a2 step-b2) 0))
+        body (if (contains? '#{zero? =} (first ga))
+               (list 'if ga inner (list 'f step-a1 step-b1))
+               (list 'if ga (list 'f step-a1 step-b1) inner))]
+    {:category :direct-int
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[a b] body)]
+     :calls [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
+             {:types {'a 'Int 'b 'Int} :form '(f a b)}]}))
+
+(defn- gen-direct-int-bigint [i]
+  (let [variant (mod (quot i 5) 7)
+        [body extra]
+        (case variant
+          0 ['(if (> n 9223372036854775800) (f (dec n)) 0)
+             {'Nat [0 1 9223372036854775805 9223372036854775808N]
+              'Int [-1 0 9223372036854775805 9223372036854775808N]}]
+          1 ['(if (< n 9223372036854775807) (f (inc n)) 0)
+             {'Nat [9223372036854775803 9223372036854775807 9223372036854775808N]
+              'Int [9223372036854775803 9223372036854775807 9223372036854775808N]}]
+          2 ['(if (pos? n) (f (quot n 2)) 0)
+             {'Nat [0 1 100000000000000000000N]
+              'Int [-100000000000000000000N -1 0 1 100000000000000000000N]}]
+          3 ['(if (neg? n) (f (quot n 2)) 0)
+             {'Nat [0 1 100000000000000000000N]
+              'Int [-100000000000000000000N -1 0 1 100000000000000000000N]}]
+          4 ['(if (= n 100000000000000000000N) 0 (f (dec n)))
+             {'Nat [0 1 100000000000000000000N 100000000000000000005N]
+              'Int [-1 0 100000000000000000000N]}]
+          5 ['(if (> n 9223372036854775807) (f (dec n)) 0)
+             {'Nat [0 9223372036854775807 9223372036854775810N]
+              'Int [-1 9223372036854775807 9223372036854775810N]}]
+          6 ['(if (>= n 100000000000000000000N) (f (- n 100000000000000000000N)) 0)
+             {'Nat [0 100000000000000000000N 300000000000000000005N]
+              'Int [-1 0 100000000000000000000N 300000000000000000005N]}])]
+    {:category :direct-int
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[n] body)]
+     :extra-samples extra
+     :calls [{:types {'n 'Nat} :form '(f n)}
+             {:types {'n 'Int} :form '(f n)}
+             {:types {'n 'Any} :form '(f n)}
+             {:types {'n 'Double} :form '(f n)}]}))
+
 (defn- gen-direct-int [random i]
-  (let [kind (mod i 5)]
-    (case kind
-      ;; 1-arg int recursion with if/let/case
-      (0 1)
-      (let [g (int-guard random 'n)
-            step (int-step random 'n)
-            rec-call (case (.nextInt random 4)
-                       0 (list 'f step)
-                       1 (list '+ 1 (list 'f step))
-                       2 (list 'let ['r (list 'f step)] (list 'inc 'r))
-                       3 (if (chance? random 1 2)
-                           (list '+ (list 'f (list 'dec 'n)) (list 'f (list '- 'n 2)))
-                           (list 'f step)))
-            body (cond
-                   (chance? random 1 6)
-                   (if (chance? random 1 2)
-                     (list 'case 'n 0 0 1 1 rec-call)
-                     (list 'case 'n 0 0 rec-call))
-                   (chance? random 1 2)
-                   (list 'if g rec-call 0)
-                   :else
-                   (list 'if g 0 rec-call))
-            forms [(list 'ns sandbox-ns)
-                   (list 'defn 'f '[n] body)]]
-        {:category :direct-int
-         :forms forms
-         :calls [{:types {'n 'Nat} :form '(f n)}
-                 {:types {'n 'Int} :form '(f n)}]})
-
-      ;; 2-arg climbing / bound recursion
-      2
-      (let [cmp (pick random '[< <= > >=])
-            bound (pick random '[b 10 (max b 0) (min b 10)])
-            step-a (pick random '[(inc a) (+ a 1) (+ a 2) a (dec a)])
-            step-b (pick random '[b b b (inc b) (dec b) 0])
-            test (if (contains? '#{< <=} cmp) (list cmp 'a bound) (list cmp bound 'a))
-            body (if (chance? random 1 4)
-                   (list 'let ['d (list '- 'b 'a)] (list 'if (list 'pos? 'd) (list 'f step-a step-b) 0))
-                   (list 'if test (list 'f step-a step-b) 0))
-            forms [(list 'ns sandbox-ns)
-                   (list 'defn 'f '[a b] body)]]
-        {:category :direct-int
-         :forms forms
-         :calls [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
-                 {:types {'a 'Int 'b 'Int} :form '(f a b)}
-                 {:types {'a 'Nat 'b 'Int} :form '(f a b)}]})
-
-      ;; 2-arg lexicographic / mutual guard / Nat-violation trap
-      3
-      (let [ga (pick random '[(pos? a) (zero? a) (> a 0) (= a 0) (>= a 2)])
-            gb (pick random '[(pos? b) (zero? b) (= b 0) (> b 0) (< b 5)])
-            step-a1 (pick random '[(dec a) (- a 2) a b (inc a)])
-            step-b1 (pick random '[b 0 -1 (dec b) (inc b) a])
-            step-a2 (pick random '[a a (dec a) b (inc a)])
-            step-b2 (pick random '[(dec b) (- b 2) (inc b) b])
-            inner (if (contains? '#{zero? =} (first gb))
-                    (list 'if gb 0 (list 'f step-a2 step-b2))
-                    (list 'if gb (list 'f step-a2 step-b2) 0))
-            body (if (contains? '#{zero? =} (first ga))
-                   (list 'if ga inner (list 'f step-a1 step-b1))
-                   (list 'if ga (list 'f step-a1 step-b1) inner))
-            forms [(list 'ns sandbox-ns)
-                   (list 'defn 'f '[a b] body)]]
-        {:category :direct-int
-         :forms forms
-         :calls [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
-                 {:types {'a 'Int 'b 'Int} :form '(f a b)}]})
-
-      ;; BigInt edge cases
-      4
-      (let [variant (mod (quot i 5) 5)
-            [body extra]
-            (case variant
-              0 [(list 'if (list '> 'n 9223372036854775800) (list 'f (list 'dec 'n)) 0)
-                 {'Nat [0 1 9223372036854775805 9223372036854775808N]
-                  'Int [-1 0 9223372036854775805 9223372036854775808N]}]
-              1 [(list 'if (list '< 'n 9223372036854775807) (list 'f (list 'inc 'n)) 0)
-                 {'Nat [9223372036854775803 9223372036854775807 9223372036854775808N]
-                  'Int [9223372036854775803 9223372036854775807 9223372036854775808N]}]
-              2 [(list 'if (list 'pos? 'n) (list 'f (list 'quot 'n 2)) 0)
-                 {'Nat [0 1 100000000000000000000N]
-                  'Int [-100000000000000000000N -1 0 1 100000000000000000000N]}]
-              3 [(list 'if (list 'neg? 'n) (list 'f (list 'quot 'n 2)) 0)
-                 {'Nat [0 1 100000000000000000000N]
-                  'Int [-100000000000000000000N -1 0 1 100000000000000000000N]}]
-              4 [(list 'if (list '= 'n 100000000000000000000N) 0 (list 'f (list 'dec 'n)))
-                 {'Nat [0 1 100000000000000000000N 100000000000000000005N]
-                  'Int [-1 0 100000000000000000000N]}])
-            forms [(list 'ns sandbox-ns)
-                   (list 'defn 'f '[n] body)]]
-        {:category :direct-int
-         :forms forms
-         :extra-samples extra
-         :calls [{:types {'n 'Nat} :form '(f n)}
-                 {:types {'n 'Int} :form '(f n)}]}))))
+  (case (mod i 5)
+    (0 1) (gen-direct-int-1arg random)
+    2 (gen-direct-int-climb random)
+    3 (gen-direct-int-lex random)
+    4 (gen-direct-int-bigint i)))
 
 ;; --- category 2: direct collection recursion ----------------------------------------
 
@@ -323,73 +328,68 @@
                 (list 'let ['r (list 'rest sym)] 'r)
                 (list 'let ['r (list 'next sym)] 'r)]))
 
+(defn- gen-direct-coll-1arg [random]
+  (let [g (coll-guard random 'v)
+        step (coll-step random 'v)
+        rec-expr (pick random [(list 'f step)
+                               (list 'inc (list 'f step))
+                               (list '+ (list 'first 'v) (list 'f step))])
+        base-expr (pick random [0 (list 'count 'v)])
+        stop-on-true? (contains? '#{empty? nil? zero?} (first g))
+        body (if (if (chance? random 4 5) stop-on-true? (not stop-on-true?))
+               (list 'if g base-expr rec-expr)
+               (list 'if g rec-expr base-expr))
+        ty (pick random '[(Vec Nat) (Vec Int) (List Nat) (Seq Nat) (Maybe (Vec Nat))])]
+    {:category :direct-coll
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[v] body)]
+     :calls [{:types {'v ty} :form '(f v)}
+             {:types {'v '(Vec Nat)} :form '(f v)}]}))
+
+(defn- gen-direct-coll-index [random]
+  (let [cmp (pick random '[< <=])
+        step-v (pick random '[v v (rest v) (conj v 1)])
+        step-i (pick random '[(inc i) (+ i 1) (+ i 2) i (dec i)])
+        rec (pick random [(list 'f step-v step-i)
+                          (list '+ (list 'nth 'v 'i) (list 'f step-v step-i))])
+        body (list 'if (list cmp 'i (list 'count 'v)) rec 0)]
+    {:category :direct-coll
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[v i] body)]
+     :calls [{:types {'v '(Vec Nat) 'i 'Nat} :form '(f v i)}
+             {:types {'v '(Vec Int) 'i 'Int} :form '(f v i)}]}))
+
+(defn- gen-direct-coll-acc [random]
+  (let [g (pick random '[(empty? v) (seq v) (nil? v)])
+        step-v (pick random '[(rest v) (next v) (butlast v) (drop 1 v) (cons 1 v) v])
+        step-acc (pick random '[(inc acc) (+ acc 1) acc])
+        body (if (= 'seq (first g))
+               (list 'if g (list 'f step-v step-acc) 'acc)
+               (list 'if g 'acc (list 'f step-v step-acc)))]
+    {:category :direct-coll
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[v acc] body)]
+     :calls [{:types {'v '(Vec Nat) 'acc 'Nat} :form '(f v acc)}
+             {:types {'v '(List Nat) 'acc 'Int} :form '(f v acc)}]}))
+
+(defn- gen-direct-coll-lex [random]
+  (let [gv (pick random '[(empty? v) (nil? v)])
+        gn (pick random '[(pos? n) (zero? n) (= n 0)])
+        step-v (pick random '[(rest v) (next v) (drop 1 v) v])
+        next-n (pick random '[n 0 -1 (dec n) (inc n)])
+        step-n (pick random '[(dec n) (- n 2) n (inc n)])
+        inner (if (= 'pos? (first gn))
+                (list 'if gn (list 'f 'v step-n) 0)
+                (list 'if gn 0 (list 'f 'v step-n)))
+        body (list 'if gv inner (list 'f step-v next-n))]
+    {:category :direct-coll
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[v n] body)]
+     :calls [{:types {'v '(Vec Nat) 'n 'Nat} :form '(f v n)}
+             {:types {'v '(Vec Int) 'n 'Int} :form '(f v n)}]}))
+
 (defn- gen-direct-coll [random i]
-  (case (mod i 3)
-    ;; 1-arg collection recursion
-    0
-    (let [g (coll-guard random 'v)
-          step (coll-step random 'v)
-          rec-expr (pick random [(list 'f step)
-                                 (list 'inc (list 'f step))
-                                 (list '+ (list 'first 'v) (list 'f step))])
-          base-expr (pick random [0 (list 'count 'v)])
-          stop-on-true? (contains? '#{empty? nil? zero?} (first g))
-          body (if (if (chance? random 4 5) stop-on-true? (not stop-on-true?))
-                 (list 'if g base-expr rec-expr)
-                 (list 'if g rec-expr base-expr))
-          forms [(list 'ns sandbox-ns)
-                 (list 'defn 'f '[v] body)]
-          ty (pick random '[(Vec Nat) (Vec Int) (List Nat) (Seq Nat) (Maybe (Vec Nat))])]
-      {:category :direct-coll
-       :forms forms
-       :calls [{:types {'v ty} :form '(f v)}
-               {:types {'v '(Vec Nat)} :form '(f v)}]})
-
-    ;; 2-arg coll + climbing index / accumulator
-    1
-    (if (chance? random 1 2)
-      (let [cmp (pick random '[< <=])
-            step-v (pick random '[v v (rest v) (conj v 1)])
-            step-i (pick random '[(inc i) (+ i 1) (+ i 2) i (dec i)])
-            rec (pick random [(list 'f step-v step-i)
-                              (list '+ (list 'nth 'v 'i) (list 'f step-v step-i))])
-            body (list 'if (list cmp 'i (list 'count 'v)) rec 0)
-            forms [(list 'ns sandbox-ns)
-                   (list 'defn 'f '[v i] body)]]
-        {:category :direct-coll
-         :forms forms
-         :calls [{:types {'v '(Vec Nat) 'i 'Nat} :form '(f v i)}
-                 {:types {'v '(Vec Int) 'i 'Int} :form '(f v i)}]})
-      (let [g (pick random '[(empty? v) (seq v) (nil? v)])
-            step-v (pick random '[(rest v) (next v) (butlast v) (drop 1 v) (cons 1 v) v])
-            step-acc (pick random '[(inc acc) (+ acc 1) acc])
-            body (if (= 'seq (first g))
-                   (list 'if g (list 'f step-v step-acc) 'acc)
-                   (list 'if g 'acc (list 'f step-v step-acc)))
-            forms [(list 'ns sandbox-ns)
-                   (list 'defn 'f '[v acc] body)]]
-        {:category :direct-coll
-         :forms forms
-         :calls [{:types {'v '(Vec Nat) 'acc 'Nat} :form '(f v acc)}
-                 {:types {'v '(List Nat) 'acc 'Int} :form '(f v acc)}]}))
-
-    ;; 2-arg coll + int lexicographic (including Nat-violation trap)
-    2
-    (let [gv (pick random '[(empty? v) (nil? v)])
-          gn (pick random '[(pos? n) (zero? n) (= n 0)])
-          step-v (pick random '[(rest v) (next v) (drop 1 v) v])
-          next-n (pick random '[n 0 -1 (dec n) (inc n)])
-          step-n (pick random '[(dec n) (- n 2) n (inc n)])
-          inner (if (= 'pos? (first gn))
-                  (list 'if gn (list 'f 'v step-n) 0)
-                  (list 'if gn 0 (list 'f 'v step-n)))
-          body (list 'if gv inner (list 'f step-v next-n))
-          forms [(list 'ns sandbox-ns)
-                 (list 'defn 'f '[v n] body)]]
-      {:category :direct-coll
-       :forms forms
-       :calls [{:types {'v '(Vec Nat) 'n 'Nat} :form '(f v n)}
-               {:types {'v '(Vec Int) 'n 'Int} :form '(f v n)}]})))
+  (case (mod i 4)
+    0 (gen-direct-coll-1arg random)
+    1 (gen-direct-coll-index random)
+    2 (gen-direct-coll-acc random)
+    3 (gen-direct-coll-lex random)))
 
 ;; --- category 3: mutually recursive 2- and 3-fn groups ------------------------------
 
@@ -407,256 +407,248 @@
       :sub2 (list 'if (list '>= p 2) (apply list callee (list '- p 2) other-args) 0))))
 
 (defn- mutual-coll-branch [random callee]
-  (let [mode (pick random [:rest-empty :next-nil :drop-empty :unchanged-empty :unchanged-bare :cons-trap :rest-nil-trap])]
-    (case mode
-      :rest-empty (list 'if (list 'empty? 'v) 0 (list callee (list 'rest 'v)))
-      :next-nil (list 'if (list 'nil? 'v) 0 (list callee (list 'next 'v)))
-      :drop-empty (list 'if (list 'empty? 'v) 0 (list callee (list 'drop 1 'v)))
-      :unchanged-empty (list 'if (list 'empty? 'v) 0 (list callee 'v))
-      :unchanged-bare (list callee 'v)
-      :cons-trap (list 'if (list 'empty? 'v) 0 (list callee (list 'cons 1 'v)))
-      :rest-nil-trap (list 'if (list 'nil? 'v) 0 (list callee (list 'rest 'v))))))
+  (case (pick random [:rest-empty :next-nil :drop-empty :unchanged-empty :unchanged-bare :cons-trap :rest-nil-trap])
+    :rest-empty (list 'if (list 'empty? 'v) 0 (list callee (list 'rest 'v)))
+    :next-nil (list 'if (list 'nil? 'v) 0 (list callee (list 'next 'v)))
+    :drop-empty (list 'if (list 'empty? 'v) 0 (list callee (list 'drop 1 'v)))
+    :unchanged-empty (list 'if (list 'empty? 'v) 0 (list callee 'v))
+    :unchanged-bare (list callee 'v)
+    :cons-trap (list 'if (list 'empty? 'v) 0 (list callee (list 'cons 1 'v)))
+    :rest-nil-trap (list 'if (list 'nil? 'v) 0 (list callee (list 'rest 'v)))))
+
+(defn- gen-mutual-2fn-int [random]
+  (let [two-arg? (chance? random 1 3)
+        params (if two-arg? '[a b] '[n])
+        f-body (cond
+                 (and two-arg? (chance? random 1 2))
+                 (list 'if '(pos? a)
+                       (list 'g '(dec a) (pick random '[-1 0 b (dec b)]))
+                       0)
+                 (and (not two-arg?) (chance? random 1 4))
+                 (list 'if '(pos? n)
+                       (list 'if '(even? n) '(f (dec n)) '(g (dec n)))
+                       0)
+                 :else (mutual-int-branch random 'g params))
+        g-body (if (and two-arg? (chance? random 1 2))
+                 (list 'if (pick random '[(zero? b) (pos? b)])
+                       (if (chance? random 1 2) 0 '(g a (dec b)))
+                       '(if (pos? a) (f (dec a) b) (g a (dec b))))
+                 (mutual-int-branch random 'f params))
+        calls (if two-arg?
+                [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
+                 {:types {'a 'Int 'b 'Int} :form '(f a b)}]
+                [{:types {'n 'Nat} :form '(f n)}
+                 {:types {'n 'Int} :form '(f n)}
+                 {:types {'n 'Nat} :form '(g n)}
+                 {:types {'n 'Int} :form '(g n)}])]
+    {:category :mutual
+     :forms [(list 'ns sandbox-ns) '(declare g) (list 'defn 'f params f-body) (list 'defn 'g params g-body)]
+     :calls calls}))
+
+(defn- gen-mutual-2fn-coll [random]
+  {:category :mutual
+   :forms [(list 'ns sandbox-ns)
+           '(declare g)
+           (list 'defn 'f '[v] (mutual-coll-branch random 'g))
+           (list 'defn 'g '[v] (mutual-coll-branch random 'f))]
+   :calls [{:types {'v '(Vec Nat)} :form '(f v)}
+           {:types {'v '(List Nat)} :form '(f v)}
+           {:types {'v '(Vec Int)} :form '(g v)}]})
+
+(defn- gen-mutual-3fn-int [random]
+  (let [sub-cycle-trap? (chance? random 1 4)
+        h-body (if sub-cycle-trap?
+                 '(if (pos? n) (if (even? n) (g n) (f (dec n))) 0)
+                 (mutual-int-branch random 'f '[n]))]
+    {:category :mutual
+     :forms [(list 'ns sandbox-ns)
+             '(declare g h)
+             (list 'defn 'f '[n] (mutual-int-branch random 'g '[n]))
+             (list 'defn 'g '[n] (mutual-int-branch random 'h '[n]))
+             (list 'defn 'h '[n] h-body)]
+     :calls [{:types {'n 'Nat} :form '(f n)}
+             {:types {'n 'Int} :form '(f n)}
+             {:types {'n 'Nat} :form '(h n)}]}))
+
+(defn- gen-mutual-3fn-coll [random]
+  {:category :mutual
+   :forms [(list 'ns sandbox-ns)
+           '(declare g h)
+           (list 'defn 'f '[v] (mutual-coll-branch random 'g))
+           (list 'defn 'g '[v] (mutual-coll-branch random 'h))
+           (list 'defn 'h '[v] (mutual-coll-branch random 'f))]
+   :calls [{:types {'v '(Vec Nat)} :form '(f v)}
+           {:types {'v '(List Nat)} :form '(g v)}]})
+
+(defn- gen-mutual-permuted [random]
+  (let [shrink-f? (chance? random 3 4)
+        trap-g? (chance? random 1 4)
+        f-body (if shrink-f?
+                 '(if (pos? a) (g b (dec a)) 0)
+                 '(if (pos? a) (g b a) 0))
+        g-body (if trap-g?
+                 '(if (pos? y) (f (inc y) x) 0)
+                 '(if (pos? y) (f y x) 0))]
+    {:category :mutual
+     :forms [(list 'ns sandbox-ns)
+             '(declare g)
+             (list 'defn 'f '[a b] f-body)
+             (list 'defn 'g '[x y] g-body)]
+     :calls [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
+             {:types {'a 'Int 'b 'Int} :form '(f a b)}]}))
 
 (defn- gen-mutual [random i]
   (case (mod i 4)
-    ;; 2-fn int mutual recursion (1 or 2 args, including bare passthrough & self-call mix)
-    0
-    (let [two-arg? (chance? random 1 3)
-          params (if two-arg? '[a b] '[n])
-          f-body (cond
-                   (and two-arg? (chance? random 1 2))
-                   (list 'if '(pos? a)
-                         (list 'g '(dec a) (pick random '[-1 0 b (dec b)]))
-                         0)
-                   (and (not two-arg?) (chance? random 1 4))
-                   ;; self-call + mutual call mix
-                   (list 'if (list 'pos? 'n)
-                         (list 'if (list 'even? 'n) (list 'f (list 'dec 'n)) (list 'g (list 'dec 'n)))
-                         0)
-                   :else (mutual-int-branch random 'g params))
-          g-body (if (and two-arg? (chance? random 1 2))
-                   (list 'if (pick random '[(zero? b) (pos? b)])
-                         (if (chance? random 1 2) 0 (list 'g 'a '(dec b)))
-                         (list 'if '(pos? a) (list 'f '(dec a) 'b) (list 'g 'a '(dec b))))
-                   (mutual-int-branch random 'f params))
-          forms [(list 'ns sandbox-ns)
-                 '(declare g)
-                 (list 'defn 'f params f-body)
-                 (list 'defn 'g params g-body)]
-          calls (if two-arg?
-                  [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
-                   {:types {'a 'Int 'b 'Int} :form '(f a b)}]
-                  [{:types {'n 'Nat} :form '(f n)}
-                   {:types {'n 'Int} :form '(f n)}
-                   {:types {'n 'Nat} :form '(g n)}
-                   {:types {'n 'Int} :form '(g n)}])]
-      {:category :mutual :forms forms :calls calls})
-
-    ;; 2-fn collection mutual recursion
-    1
-    (let [f-body (mutual-coll-branch random 'g)
-          g-body (mutual-coll-branch random 'f)
-          forms [(list 'ns sandbox-ns)
-                 '(declare g)
-                 (list 'defn 'f '[v] f-body)
-                 (list 'defn 'g '[v] g-body)]]
-      {:category :mutual
-       :forms forms
-       :calls [{:types {'v '(Vec Nat)} :form '(f v)}
-               {:types {'v '(List Nat)} :form '(f v)}
-               {:types {'v '(Vec Int)} :form '(g v)}]})
-
-    ;; 3-fn mutual recursion (int or coll, including sub-cycle traps)
-    2
-    (if (chance? random 2 3)
-      (let [sub-cycle-trap? (chance? random 1 4)
-            f-body (mutual-int-branch random 'g '[n])
-            g-body (mutual-int-branch random 'h '[n])
-            h-body (if sub-cycle-trap?
-                     (list 'if (list 'pos? 'n) (list 'if (list 'even? 'n) (list 'g 'n) (list 'f (list 'dec 'n))) 0)
-                     (mutual-int-branch random 'f '[n]))
-            forms [(list 'ns sandbox-ns)
-                   '(declare g h)
-                   (list 'defn 'f '[n] f-body)
-                   (list 'defn 'g '[n] g-body)
-                   (list 'defn 'h '[n] h-body)]]
-        {:category :mutual
-         :forms forms
-         :calls [{:types {'n 'Nat} :form '(f n)}
-                 {:types {'n 'Int} :form '(f n)}
-                 {:types {'n 'Nat} :form '(h n)}]})
-      (let [f-body (mutual-coll-branch random 'g)
-            g-body (mutual-coll-branch random 'h)
-            h-body (mutual-coll-branch random 'f)
-            forms [(list 'ns sandbox-ns)
-                   '(declare g h)
-                   (list 'defn 'f '[v] f-body)
-                   (list 'defn 'g '[v] g-body)
-                   (list 'defn 'h '[v] h-body)]]
-        {:category :mutual
-         :forms forms
-         :calls [{:types {'v '(Vec Nat)} :form '(f v)}
-                 {:types {'v '(List Nat)} :form '(g v)}]}))
-
-    ;; 2-arg permuted mutual recursion (different param slots shrink across group)
-    3
-    (let [shrink-f? (chance? random 3 4)
-          trap-g? (chance? random 1 4)
-          f-body (if shrink-f?
-                   (list 'if (list 'pos? 'a) (list 'g 'b (list 'dec 'a)) 0)
-                   (list 'if (list 'pos? 'a) (list 'g 'b 'a) 0))
-          g-body (if trap-g?
-                   (list 'if (list 'pos? 'y) (list 'f (list 'inc 'y) 'x) 0)
-                   (list 'if (list 'pos? 'y) (list 'f 'y 'x) 0))
-          forms [(list 'ns sandbox-ns)
-                 '(declare g)
-                 (list 'defn 'f '[a b] f-body)
-                 (list 'defn 'g '[x y] g-body)]]
-      {:category :mutual
-       :forms forms
-       :calls [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
-               {:types {'a 'Int 'b 'Int} :form '(f a b)}]})))
+    0 (gen-mutual-2fn-int random)
+    1 (gen-mutual-2fn-coll random)
+    2 (if (chance? random 2 3)
+        (gen-mutual-3fn-int random)
+        (gen-mutual-3fn-coll random))
+    3 (gen-mutual-permuted random)))
 
 ;; --- category 4: loop/recur ---------------------------------------------------------
 
+(defn- gen-loop-single-int [random]
+  (let [pattern (pick random [:down :down-sub :climb :climb-2 :quot :zero-down :spin-up :spin-same :moving-goalpost])
+        init-acc (pick random '[0 1 2])
+        [params body calls]
+        (case pattern
+          :down ['[n]
+                 (list 'loop ['i 'n 'acc init-acc]
+                       (list 'if (pick random '[(pos? i) (> i 0) (>= i 1)])
+                             '(recur (dec i) (inc acc))
+                             'acc))
+                 [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
+          :down-sub ['[n]
+                     (list 'loop ['i 'n 'acc init-acc]
+                           (list 'if (pick random '[(>= i 2) (> i 1)])
+                                 '(recur (- i 2) (+ acc 2))
+                                 'acc))
+                     [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
+          :climb ['[n]
+                  (list 'loop ['i 0 'acc init-acc]
+                        (list 'if (pick random '[(< i n) (<= i n)])
+                              '(recur (inc i) (+ acc i))
+                              'acc))
+                  [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
+          :climb-2 ['[n]
+                    (list 'loop ['i 0] (list 'if '(< i n) '(recur (+ i 2)) 'i))
+                    [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
+          :quot ['[n]
+                 (list 'loop ['i 'n 'acc init-acc] '(if (pos? i) (recur (quot i 2) (inc acc)) acc))
+                 [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
+          :zero-down ['[n]
+                      (list 'loop ['i 'n 'acc init-acc] '(if (zero? i) acc (recur (dec i) (inc acc))))
+                      [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
+          :spin-up ['[n]
+                    '(loop [i n] (if (pos? i) (recur (inc i)) 0))
+                    [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
+          :spin-same ['[n]
+                      '(loop [i 0] (if (< i n) (recur i) 0))
+                      [{:types {'n 'Nat} :form '(f n)}]]
+          :moving-goalpost ['[n]
+                            '(loop [i 0 lim n] (if (< i lim) (recur (inc i) (inc lim)) i))
+                            [{:types {'n 'Nat} :form '(f n)}]])]
+    {:category :loop
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f params body)]
+     :calls calls}))
+
+(defn- gen-loop-coll [random]
+  (let [g (pick random '[(empty? xs) (seq xs) (nil? xs)])
+        step (pick random '[(rest xs) (next xs) (butlast xs) (drop 1 xs) (cons 1 xs) xs])
+        body (if (chance? random 1 3)
+               (let [cmp (pick random '[< <=])
+                     si (pick random '[(inc i) i (dec i)])]
+                 (list 'loop '[i 0 acc 0]
+                       (list 'if (list cmp 'i '(count v))
+                             (list 'recur si '(+ acc (nth v i)))
+                             'acc)))
+               (if (= 'seq (first g))
+                 (list 'loop '[xs v k 0] (list 'if g (list 'recur step '(inc k)) 'k))
+                 (list 'loop '[xs v k 0] (list 'if g 'k (list 'recur step '(inc k))))))]
+    {:category :loop
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[v] body)]
+     :calls [{:types {'v '(Vec Nat)} :form '(f v)}
+             {:types {'v '(List Nat)} :form '(f v)}]}))
+
+(defn- gen-loop-multi-binding [i]
+  (let [variant (mod (quot i 5) 5)
+        [params body calls]
+        (case variant
+          0 ['[x y]
+             '(loop [a x b y] (if (pos? a) (recur b a) 0))
+             [{:types {'x 'Nat 'y 'Nat} :form '(f x y)}]]
+          1 ['[x y]
+             '(loop [a x b y] (if (pos? b) (recur a (dec b)) a))
+             [{:types {'x 'Nat 'y 'Nat} :form '(f x y)} {:types {'x 'Int 'y 'Int} :form '(f x y)}]]
+          2 ['[x y]
+             '(loop [a x b y] (if (pos? b) (recur (inc a) (dec b)) a))
+             [{:types {'x 'Nat 'y 'Nat} :form '(f x y)}]]
+          3 ['[n]
+             '(loop [j n i 0]
+                (if (pos? j)
+                  (recur (dec j) -1)
+                  (if (zero? i) 0 (recur j (dec i)))))
+             [{:types {'n 'Nat} :form '(f n)}]]
+          4 ['[x y]
+             '(loop [a x b y]
+                (if (pos? a)
+                  (recur (dec a) b)
+                  (if (pos? b) (recur a (dec b)) 0)))
+             [{:types {'x 'Nat 'y 'Nat} :form '(f x y)} {:types {'x 'Int 'y 'Int} :form '(f x y)}]])]
+    {:category :loop
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f params body)]
+     :calls calls}))
+
+(defn- gen-loop-nested [random]
+  (let [outer-ok? (chance? random 3 4)
+        inner-ok? (chance? random 3 4)
+        inner-mode (pick random [:down-m :climb-to-i :down-i :nested-nat-trap])
+        body (if (= :nested-nat-trap inner-mode)
+               '(loop [a n b 0]
+                  (if (pos? a)
+                    (recur (dec a) -1)
+                    (loop [c b]
+                      (if (zero? c) 0 (recur (dec c))))))
+               (let [inner-loop (case inner-mode
+                                  :down-m (if inner-ok?
+                                            '(loop [j m s acc] (if (pos? j) (recur (dec j) (inc s)) s))
+                                            '(loop [j m s acc] (if (pos? j) (recur (inc j) (inc s)) s)))
+                                  :climb-to-i (if inner-ok?
+                                                '(loop [j 0 s acc] (if (< j i) (recur (inc j) (inc s)) s))
+                                                '(loop [j 0 s acc] (if (< j i) (recur j (inc s)) s)))
+                                  :down-i (if inner-ok?
+                                            '(loop [j i s acc] (if (pos? j) (recur (dec j) (inc s)) s))
+                                            '(loop [j i s acc] (if (zero? j) s (recur (dec j) (inc s))))))
+                     outer-step (if outer-ok? '(dec i) '(inc i))]
+                 (list 'loop '[i n acc 0]
+                       (list 'if '(pos? i)
+                             (list 'recur outer-step inner-loop)
+                             'acc))))]
+    {:category :loop
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[n m] body)]
+     :calls [{:types {'n 'Nat 'm 'Nat} :form '(f n m)}
+             {:types {'n 'Int 'm 'Int} :form '(f n m)}]}))
+
+(defn- gen-loop-tail-recur [random]
+  (let [ga (pick random '[(pos? a) (zero? a) (< a b)])
+        step-a (pick random '[(dec a) (- a 2) (inc a) (+ a 2) a])
+        step-b (pick random '[b (inc b) (dec b)])
+        body (if (= 'zero? (first ga))
+               (list 'if ga 0 (list 'recur step-a step-b))
+               (list 'if ga (list 'recur step-a step-b) 0))]
+    {:category :loop
+     :forms [(list 'ns sandbox-ns) (list 'defn 'f '[a b] body)]
+     :calls [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
+             {:types {'a 'Int 'b 'Int} :form '(f a b)}]}))
+
 (defn- gen-loop [random i]
   (case (mod i 5)
-    ;; Single int loop (countdown, climbing, quot, non-descending traps)
-    0
-    (let [pattern (pick random [:down :climb :climb-2 :quot :zero-down :spin-up :spin-same :moving-goalpost])
-          [params body calls]
-          (case pattern
-            :down ['[n]
-                   '(loop [i n acc 0] (if (pos? i) (recur (dec i) (inc acc)) acc))
-                   [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
-            :climb ['[n]
-                    '(loop [i 0 acc 0] (if (< i n) (recur (inc i) (+ acc i)) acc))
-                    [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
-            :climb-2 ['[n]
-                      '(loop [i 0] (if (< i n) (recur (+ i 2)) i))
-                      [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
-            :quot ['[n]
-                   '(loop [i n acc 0] (if (pos? i) (recur (quot i 2) (inc acc)) acc))
-                   [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
-            :zero-down ['[n]
-                        '(loop [i n] (if (zero? i) 0 (recur (dec i))))
-                        [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
-            :spin-up ['[n]
-                      '(loop [i n] (if (pos? i) (recur (inc i)) 0))
-                      [{:types {'n 'Nat} :form '(f n)} {:types {'n 'Int} :form '(f n)}]]
-            :spin-same ['[n]
-                        '(loop [i 0] (if (< i n) (recur i) 0))
-                        [{:types {'n 'Nat} :form '(f n)}]]
-            :moving-goalpost ['[n]
-                              '(loop [i 0 lim n] (if (< i lim) (recur (inc i) (inc lim)) i))
-                              [{:types {'n 'Nat} :form '(f n)}]])
-          forms [(list 'ns sandbox-ns)
-                 (list 'defn 'f params body)]]
-      {:category :loop :forms forms :calls calls})
-
-    ;; Collection loop (rest/next/drop/index climbing + traps)
-    1
-    (let [g (pick random '[(empty? xs) (seq xs) (nil? xs)])
-          step (pick random '[(rest xs) (next xs) (butlast xs) (drop 1 xs) (cons 1 xs) xs])
-          body (if (chance? random 1 3)
-                 (let [cmp (pick random '[< <=])
-                       si (pick random '[(inc i) i (dec i)])]
-                   (list 'loop '[i 0 acc 0]
-                         (list 'if (list cmp 'i (list 'count 'v))
-                               (list 'recur si (list '+ 'acc (list 'nth 'v 'i)))
-                               'acc)))
-                 (if (= 'seq (first g))
-                   (list 'loop '[xs v k 0] (list 'if g (list 'recur step '(inc k)) 'k))
-                   (list 'loop '[xs v k 0] (list 'if g 'k (list 'recur step '(inc k))))))
-          forms [(list 'ns sandbox-ns)
-                 (list 'defn 'f '[v] body)]]
-      {:category :loop
-       :forms forms
-       :calls [{:types {'v '(Vec Nat)} :form '(f v)}
-               {:types {'v '(List Nat)} :form '(f v)}]})
-
-    ;; Swapped / reordered args & Nat-violation multi-binding loops
-    2
-    (let [variant (mod (quot i 5) 5)
-          [params body calls]
-          (case variant
-            ;; Swapped args trap: (recur b a)
-            0 ['[x y]
-               '(loop [a x b y] (if (pos? a) (recur b a) 0))
-               [{:types {'x 'Nat 'y 'Nat} :form '(f x y)}]]
-            ;; Second arg shrinks, first unchanged (terminates)
-            1 ['[x y]
-               '(loop [a x b y] (if (pos? b) (recur a (dec b)) a))
-               [{:types {'x 'Nat 'y 'Nat} :form '(f x y)} {:types {'x 'Int 'y 'Int} :form '(f x y)}]]
-            ;; First arg modified before shrinking second arg
-            2 ['[x y]
-               '(loop [a x b y] (if (pos? b) (recur (inc a) (dec b)) a))
-               [{:types {'x 'Nat 'y 'Nat} :form '(f x y)}]]
-            ;; Nat-violation loop trap: branch 1 sets i to -1, branch 2 relies on i being Nat
-            3 ['[n]
-               '(loop [j n i 0]
-                  (if (pos? j)
-                    (recur (dec j) -1)
-                    (if (zero? i) 0 (recur j (dec i)))))
-               [{:types {'n 'Nat} :form '(f n)}]]
-            ;; Lexicographic 2-binding loop (terminates!)
-            4 ['[x y]
-               '(loop [a x b y]
-                  (if (pos? a)
-                    (recur (dec a) b)
-                    (if (pos? b) (recur a (dec b)) 0)))
-               [{:types {'x 'Nat 'y 'Nat} :form '(f x y)} {:types {'x 'Int 'y 'Int} :form '(f x y)}]])
-          forms [(list 'ns sandbox-ns)
-                 (list 'defn 'f params body)]]
-      {:category :loop :forms forms :calls calls})
-
-    ;; Nested loops (outer + inner, mixing terminating & traps)
-    3
-    (let [outer-ok? (chance? random 3 4)
-          inner-ok? (chance? random 3 4)
-          inner-mode (pick random [:down-m :climb-to-i :down-i :nested-nat-trap])
-          body (if (= :nested-nat-trap inner-mode)
-                 '(loop [a n b 0]
-                    (if (pos? a)
-                      (recur (dec a) -1)
-                      (loop [c b]
-                        (if (zero? c) 0 (recur (dec c))))))
-                 (let [inner-loop (case inner-mode
-                                    :down-m (if inner-ok?
-                                              '(loop [j m s acc] (if (pos? j) (recur (dec j) (inc s)) s))
-                                              '(loop [j m s acc] (if (pos? j) (recur (inc j) (inc s)) s)))
-                                    :climb-to-i (if inner-ok?
-                                                  '(loop [j 0 s acc] (if (< j i) (recur (inc j) (inc s)) s))
-                                                  '(loop [j 0 s acc] (if (< j i) (recur j (inc s)) s)))
-                                    :down-i (if inner-ok?
-                                              '(loop [j i s acc] (if (pos? j) (recur (dec j) (inc s)) s))
-                                              '(loop [j i s acc] (if (zero? j) s (recur (dec j) (inc s))))))
-                       outer-step (if outer-ok? '(dec i) '(inc i))]
-                   (list 'loop '[i n acc 0]
-                         (list 'if '(pos? i)
-                               (list 'recur outer-step inner-loop)
-                               'acc))))
-          forms [(list 'ns sandbox-ns)
-                 (list 'defn 'f '[n m] body)]]
-      {:category :loop
-       :forms forms
-       :calls [{:types {'n 'Nat 'm 'Nat} :form '(f n m)}
-               {:types {'n 'Int 'm 'Int} :form '(f n m)}]})
-
-    ;; defn-level tail recur (no loop form)
-    4
-    (let [ga (pick random '[(pos? a) (zero? a) (< a b)])
-          step-a (pick random '[(dec a) (- a 2) (inc a) (+ a 2) a])
-          step-b (pick random '[b (inc b) (dec b)])
-          body (if (= 'zero? (first ga))
-                 (list 'if ga 0 (list 'recur step-a step-b))
-                 (list 'if ga (list 'recur step-a step-b) 0))
-          forms [(list 'ns sandbox-ns)
-                 (list 'defn 'f '[a b] body)]]
-      {:category :loop
-       :forms forms
-       :calls [{:types {'a 'Nat 'b 'Nat} :form '(f a b)}
-               {:types {'a 'Int 'b 'Int} :form '(f a b)}]})))
+    0 (gen-loop-single-int random)
+    1 (gen-loop-coll random)
+    2 (gen-loop-multi-binding i)
+    3 (gen-loop-nested random)
+    4 (gen-loop-tail-recur random)))
 
 ;; --- category 5: higher-order definitions & callbacks -------------------------------
 
@@ -672,100 +664,130 @@
     (defn fold-v [cb acc v] (if (empty? v) acc (fold-v cb (cb acc (first v)) (rest v))))
     (defn self-app [cb n] (if (pos? n) (cb cb n) 0))])
 
+(def ^:private ho-fixture-names
+  (into #{} (map #(symbol (str sandbox-ns) (str (second %)))) ho-base-fns))
+
+(defn- gen-ho-closed-cb [random]
+  (let [cb (pick random '[inc pos? down spins spin
+                          (fn [x] (inc (down x)))
+                          (fn [x] (spins (dec x)))
+                          (fn [x] (spin (inc x)))
+                          (comp inc down)
+                          (comp inc spins)
+                          (comp inc spin)])
+        call-kind (pick random [:over :over0 :each :apply-n :call-cb :map-reduce])
+        calls (case call-kind
+                :over [{:types {'n 'Nat} :form (list 'over cb 'n)}
+                       {:types {'n 'Int} :form (list 'over cb 'n)}]
+                :over0 [{:types {'n 'Nat} :form (list 'over0 cb 'n)}
+                        {:types {'n 'Int} :form (list 'over0 cb 'n)}]
+                :each [{:types {'v '(Vec Nat)} :form (list 'each cb 'v)}
+                       {:types {'v '(Vec Int)} :form (list 'each cb 'v)}]
+                :apply-n [{:types {'n 'Nat 'x 'Nat} :form (list 'apply-n cb 'n 'x)}
+                          {:types {'n 'Nat 'x 'Int} :form (list 'apply-n cb 'n 'x)}]
+                :call-cb [{:types {'n 'Nat} :form (list 'call-cb cb 'n)}
+                          {:types {'n 'Int} :form (list 'call-cb cb 'n)}]
+                :map-reduce [{:types {'v '(Vec Nat)} :form (list 'reduce '+ 0 (list 'map cb 'v))}
+                             {:types {'v '(Vec Int)} :form (list 'reduce '+ 0 (list 'map cb 'v))}])]
+    {:category :higher-order
+     :forms (into [(list 'ns sandbox-ns)] ho-base-fns)
+     :fixture-names ho-fixture-names
+     :calls calls}))
+
+(defn- gen-ho-capturing-cb [random]
+  (let [inner (pick random '[(+ k (down x)) (+ k (spins x)) (+ k (spin x)) (+ k x) (spins (- x k))])
+        cb (list 'fn '[x] inner)
+        ho (pick random [:each :over :mapv :fold])
+        calls (case ho
+                :each [{:types {'k 'Nat 'v '(Vec Nat)} :form (list 'each cb 'v)}
+                       {:types {'k 'Int 'v '(Vec Int)} :form (list 'each cb 'v)}]
+                :over [{:types {'k 'Nat 'n 'Nat} :form (list 'over cb 'n)}
+                       {:types {'k 'Int 'n 'Int} :form (list 'over cb 'n)}]
+                :mapv [{:types {'k 'Nat 'v '(Vec Nat)} :form (list 'mapv cb 'v)}
+                       {:types {'k 'Int 'v '(Vec Int)} :form (list 'mapv cb 'v)}]
+                :fold [{:types {'k 'Nat 'v '(Vec Nat)}
+                        :form (list 'fold-v (list 'fn '[a x] (list '+ 'a inner)) 0 'v)}])]
+    {:category :higher-order
+     :forms (into [(list 'ns sandbox-ns)] ho-base-fns)
+     :fixture-names ho-fixture-names
+     :calls calls}))
+
+(defn- gen-ho-returned-fn [random]
+  (let [ret-body (pick random '[(+ k (down x)) (+ k (spins x)) (+ k (spin x)) (+ k x)])
+        forms (into [(list 'ns sandbox-ns)]
+                    (concat ho-base-fns
+                            [(list 'defn 'mk '[k] (list 'fn '[x] ret-body))
+                             (list 'defn 'use-mk '[k v] (list 'let ['cb (list 'fn '[x] ret-body)]
+                                                              '(each cb v)))
+                             (list 'defn 'use-mk-n '[k n] '(over (mk k) n))]))]
+    {:category :higher-order
+     :forms forms
+     :fixture-names ho-fixture-names
+     :calls [{:types {'k 'Nat 'v '(Vec Nat)} :form '(use-mk k v)}
+             {:types {'k 'Int 'v '(Vec Int)} :form '(use-mk k v)}
+             {:types {'k 'Nat 'n 'Nat} :form '(use-mk-n k n)}]}))
+
+(defn- gen-ho-trap [i]
+  (let [variant (mod (quot i 6) 5)
+        [extra-defs calls]
+        (case variant
+          0 [[]
+             [{:types {'n 'Nat} :form '(self-app self-app n)}
+              {:types {'n 'Int} :form '(self-app self-app n)}]]
+          1 [['(defn over-self [n] (if (pos? n) (over (fn [m] (over-self (inc m))) n) 0))]
+             [{:types {'n 'Nat} :form '(over-self n)}]]
+          2 [['(defn call-self [n] (if (pos? n) (call-cb (fn [m] (call-self m)) n) 0))]
+             [{:types {'n 'Nat} :form '(call-self n)}]]
+          3 [['(defn maps-self [n] (if (pos? n) (count (map maps-self (list n))) 0))]
+             [{:types {'n 'Nat} :form '(maps-self n)}]]
+          4 [['(defn sa [p q n] (if (pos? n) (p q p n) 0))
+              '(defn sb [p q n] (if (pos? n) (p q p n) 0))]
+             [{:types {'n 'Nat} :form '(sa sb sa n)}]])]
+    {:category :higher-order
+     :forms (into [(list 'ns sandbox-ns)] (concat ho-base-fns extra-defs))
+     :fixture-names ho-fixture-names
+     :calls calls}))
+
+(defn- gen-ho-recursive-coll [random]
+  (let [guard (pick random '[(empty? v) (seq v) (nil? v)])
+        step (pick random '[(rest v) (next v) (drop 1 v) v (cons 1 v)])
+        comb (pick random '[+ *])
+        base (pick random '[0 1 2])
+        ho-body (if (= 'seq (first guard))
+                  (list 'if guard (list comb '(cb (first v)) (list 'f 'cb step)) base)
+                  (list 'if guard base (list comb '(cb (first v)) (list 'f 'cb step))))
+        cb (pick random '[inc down spins spin (fn [x] (inc x))])]
+    {:category :higher-order
+     :forms (into [(list 'ns sandbox-ns)]
+                  (concat ho-base-fns [(list 'defn 'f '[cb v] ho-body)]))
+     :fixture-names ho-fixture-names
+     :calls [{:types {'v '(Vec Nat)} :form (list 'f cb 'v)}
+             {:types {'v '(Vec Int)} :form (list 'f cb 'v)}]}))
+
+(defn- gen-ho-recursive-int [random]
+  (let [guard (pick random '[(pos? n) (zero? n) (>= n 2)])
+        step (pick random '[(dec n) (- n 2) (inc n) n])
+        init (pick random '[0 1])
+        rec-expr (list 'f 'cb step '(cb acc))
+        ho-body (if (= 'zero? (first guard))
+                  (list 'if guard 'acc rec-expr)
+                  (list 'if guard rec-expr 'acc))
+        cb (pick random '[inc down spins spin (fn [x] (+ x 2))])]
+    {:category :higher-order
+     :forms (into [(list 'ns sandbox-ns)]
+                  (concat ho-base-fns [(list 'defn 'f '[cb n acc] ho-body)]))
+     :fixture-names ho-fixture-names
+     :calls [{:types {'n 'Nat} :form (list 'f cb 'n init)}
+             {:types {'n 'Int} :form (list 'f cb 'n init)}]}))
+
 (defn- gen-higher-order [random i]
-  (case (mod i 5)
-    ;; Passing closed callbacks (core, terminating, Nat-only, looping, comp, fn literals) to HOFs
-    0
-    (let [cb (pick random '[inc pos? down spins spin
-                            (fn [x] (inc (down x)))
-                            (fn [x] (spins (dec x)))
-                            (fn [x] (spin (inc x)))
-                            (comp inc down)
-                            (comp inc spins)
-                            (comp inc spin)])
-          call-kind (pick random [:over :over0 :each :apply-n :call-cb :map-reduce])
-          forms (into [(list 'ns sandbox-ns)] ho-base-fns)
-          calls (case call-kind
-                  :over [{:types {'n 'Nat} :form (list 'over cb 'n)}
-                         {:types {'n 'Int} :form (list 'over cb 'n)}]
-                  :over0 [{:types {'n 'Nat} :form (list 'over0 cb 'n)}
-                          {:types {'n 'Int} :form (list 'over0 cb 'n)}]
-                  :each [{:types {'v '(Vec Nat)} :form (list 'each cb 'v)}
-                         {:types {'v '(Vec Int)} :form (list 'each cb 'v)}]
-                  :apply-n [{:types {'n 'Nat 'x 'Nat} :form (list 'apply-n cb 'n 'x)}
-                            {:types {'n 'Nat 'x 'Int} :form (list 'apply-n cb 'n 'x)}]
-                  :call-cb [{:types {'n 'Nat} :form (list 'call-cb cb 'n)}
-                            {:types {'n 'Int} :form (list 'call-cb cb 'n)}]
-                  :map-reduce [{:types {'v '(Vec Nat)} :form (list 'reduce '+ 0 (list 'map cb 'v))}
-                               {:types {'v '(Vec Int)} :form (list 'reduce '+ 0 (list 'map cb 'v))}])]
-      {:category :higher-order :forms forms :calls calls})
-
-    ;; Capturing callbacks passed to HOFs or core HOFs
-    1
-    (let [inner (pick random '[(+ k (down x)) (+ k (spins x)) (+ k (spin x)) (+ k x) (spins (- x k))])
-          cb (list 'fn '[x] inner)
-          ho (pick random [:each :over :mapv :fold])
-          forms (into [(list 'ns sandbox-ns)] ho-base-fns)
-          calls (case ho
-                  :each [{:types {'k 'Nat 'v '(Vec Nat)} :form (list 'each cb 'v)}
-                         {:types {'k 'Int 'v '(Vec Int)} :form (list 'each cb 'v)}]
-                  :over [{:types {'k 'Nat 'n 'Nat} :form (list 'over cb 'n)}
-                         {:types {'k 'Int 'n 'Int} :form (list 'over cb 'n)}]
-                  :mapv [{:types {'k 'Nat 'v '(Vec Nat)} :form (list 'mapv cb 'v)}
-                         {:types {'k 'Int 'v '(Vec Int)} :form (list 'mapv cb 'v)}]
-                  :fold [{:types {'k 'Nat 'v '(Vec Nat)}
-                          :form (list 'fold-v (list 'fn '[a x] (list '+ 'a inner)) 0 'v)}])]
-      {:category :higher-order :forms forms :calls calls})
-
-    ;; Returning fns and passing returned / let-bound fns
-    2
-    (let [ret-body (pick random '[(+ k (down x)) (+ k (spins x)) (+ k (spin x)) (+ k x)])
-          forms (into [(list 'ns sandbox-ns)]
-                      (concat ho-base-fns
-                              [(list 'defn 'mk '[k] (list 'fn '[x] ret-body))
-                               (list 'defn 'use-mk '[k v] (list 'let ['cb (list 'fn '[x] ret-body)]
-                                                                (list 'each 'cb 'v)))
-                               (list 'defn 'use-mk-n '[k n] (list 'over (list 'mk 'k) 'n))]))]
-      {:category :higher-order
-       :forms forms
-       :calls [{:types {'k 'Nat 'v '(Vec Nat)} :form '(use-mk k v)}
-               {:types {'k 'Int 'v '(Vec Int)} :form '(use-mk k v)}
-               {:types {'k 'Nat 'n 'Nat} :form '(use-mk-n k n)}]})
-
-    ;; Callback-recursion traps (self-app, over-self, maps-self, mutual callback recursion)
-    3
-    (let [variant (mod (quot i 5) 5)
-          [extra-defs calls]
-          (case variant
-            0 [[]
-               [{:types {'n 'Nat} :form '(self-app self-app n)}
-                {:types {'n 'Int} :form '(self-app self-app n)}]]
-            1 [['(defn over-self [n] (if (pos? n) (over (fn [m] (over-self (inc m))) n) 0))]
-               [{:types {'n 'Nat} :form '(over-self n)}]]
-            2 [['(defn call-self [n] (if (pos? n) (call-cb (fn [m] (call-self m)) n) 0))]
-               [{:types {'n 'Nat} :form '(call-self n)}]]
-            3 [['(defn maps-self [n] (if (pos? n) (count (map maps-self (list n))) 0))]
-               [{:types {'n 'Nat} :form '(maps-self n)}]]
-            4 [['(defn sa [p q n] (if (pos? n) (p q p n) 0))
-                '(defn sb [p q n] (if (pos? n) (p q p n) 0))]
-               [{:types {'n 'Nat} :form '(sa sb sa n)}]])
-          forms (into [(list 'ns sandbox-ns)] (concat ho-base-fns extra-defs))]
-      {:category :higher-order :forms forms :calls calls})
-
-    ;; Higher-order fn that recurses on a collection/int while invoking its callback
-    4
-    (let [guard (pick random '[(empty? v) (seq v) (nil? v)])
-          step (pick random '[(rest v) (next v) (drop 1 v) v (cons 1 v)])
-          ho-body (if (= 'seq (first guard))
-                    (list 'if guard (list '+ (list 'cb (list 'first 'v)) (list 'f 'cb step)) 0)
-                    (list 'if guard 0 (list '+ (list 'cb (list 'first 'v)) (list 'f 'cb step))))
-          cb (pick random '[inc down spins spin (fn [x] (inc x))])
-          forms (into [(list 'ns sandbox-ns)]
-                      (concat ho-base-fns [(list 'defn 'f '[cb v] ho-body)]))]
-      {:category :higher-order
-       :forms forms
-       :calls [{:types {'v '(Vec Nat)} :form (list 'f cb 'v)}
-               {:types {'v '(Vec Int)} :form (list 'f cb 'v)}]})))
+  (case (mod i 6)
+    0 (gen-ho-closed-cb random)
+    1 (gen-ho-capturing-cb random)
+    2 (gen-ho-returned-fn random)
+    3 (gen-ho-trap i)
+    4 (gen-ho-recursive-coll random)
+    5 (gen-ho-recursive-int random)))
 
 ;; --- checker + execution driver -----------------------------------------------------
 
@@ -791,113 +813,238 @@
 
 (defn- check-ends-def
   "Verify a top-level defn q that with-ends marked as ending at (:ends d):
-  running it on concrete finite inputs of (:ends d) must not loop."
+  running it on concrete finite inputs of (:ends d) must not loop.
+  Returns {:executed? bool :failure map-or-nil}."
   [random ns-obj q d extra-samples forms]
   (let [ends (:ends d)
         nm (symbol (name q))
         v (ns-resolve ns-obj nm)]
-    (when (and ends v (bound? v))
+    (if-not (and v (bound? v))
+      {:executed? false
+       :failure {:where :with-ends-resolve :fn q :ends ends :forms forms}}
       (let [f @v
-            tuples (sample-tuples random ends extra-samples)]
-        (some (fn [vs]
-                (let [res (run-call f vs)]
-                  (when (:loop res)
-                    {:where :with-ends :fn q :ends ends :args vs :result res :forms forms})))
-              tuples)))))
+            tuples (sample-tuples random ends extra-samples)
+            failure (some (fn [vs]
+                            (let [res (run-call f vs)]
+                              (when (:loop res)
+                                {:where :with-ends :fn q :ends ends :args vs :result res :forms forms})))
+                          tuples)]
+        {:executed? (and (nil? failure) (boolean (seq tuples)))
+         :failure failure}))))
 
 (defn- check-returns-call
-  "Check goal-returns? on a call site; if accepted, execute it on concrete
-  inputs of its parameter types and fail on non-termination OR any throw."
-  [random known ns-delay {:keys [types form]} extra-samples forms]
+  "Check goal-returns? on a call site; if accepted, compile and execute it on
+  concrete inputs of its parameter types and fail loudly on compile errors,
+  non-termination, or any throw."
+  [random known ns-res {:keys [types form]} extra-samples forms]
   (let [vars (vec (keys types))
         term (term-of (:own known) forms vars form)]
     (when (and term
                (returns/goal-returns? (rw/context (assoc known :types types :fuel 20000)) #{} term))
-      (let [ns-obj @ns-delay
-            compiled (when ns-obj
-                       (binding [*ns* ns-obj]
-                         (try (eval (list 'fn vars (instrument form)))
-                              (catch Throwable _ nil))))
-            tuples (sample-tuples random (mapv types vars) extra-samples)
-            failure (when compiled
-                      (some (fn [vs]
-                              (let [res (run-call compiled vs)]
-                                (when (or (:loop res) (:throws res))
-                                  {:where :goal-returns? :form form :types types :args vs
-                                   :result res :forms forms})))
-                            tuples))]
-        {:accepted? true :failure failure}))))
+      (if-let [err (:error @ns-res)]
+        {:executed? false
+         :failure {:where :sandbox-eval :form form :types types :error err :forms forms}}
+        (let [ns-obj (:ok @ns-res)
+              compiled (try
+                         {:ok (binding [*ns* ns-obj]
+                                (eval (list 'fn vars (instrument form))))}
+                         (catch Throwable e
+                           {:error (str (type e) ": " (ex-message e))}))]
+          (if-let [err (:error compiled)]
+            {:executed? false
+             :failure {:where :compile-call :form form :types types :error err :forms forms}}
+            (let [tuples (sample-tuples random (mapv types vars) extra-samples)
+                  failure (some (fn [vs]
+                                  (let [res (run-call (:ok compiled) vs)]
+                                    (when (or (:loop res) (:throws res))
+                                      {:where :goal-returns? :form form :types types :args vs
+                                       :result res :forms forms})))
+                                tuples)]
+              {:executed? (and (nil? failure) (boolean (seq tuples)))
+               :key [forms form types]
+               :failure failure})))))))
+
+(defn- loop-owner
+  "For a lifted loop helper symbol like ns/f$loop0, return its top-level owner
+  symbol ns/f; nil for non-loop symbols."
+  [q]
+  (let [s (name q)
+        idx (.indexOf ^String s "$loop")]
+    (when (pos? idx)
+      (symbol (namespace q) (subs s 0 idx)))))
+
+(defn- run-ends-checks [random ns-res ends-defs fixture-names extra-samples forms]
+  (if (empty? ends-defs)
+    {:executed-keys #{} :failures []}
+    (if-let [err (:error @ns-res)]
+      {:executed-keys #{}
+       :failures [{:where :sandbox-eval :error err :forms forms}]}
+      (let [ns-obj (:ok @ns-res)]
+        (reduce (fn [acc [q d]]
+                  (let [{:keys [executed? failure]} (check-ends-def random ns-obj q d extra-samples forms)]
+                    (cond-> acc
+                      (and executed? (not (contains? fixture-names q)))
+                      (update :executed-keys conj [forms q])
+                      failure (update :failures conj failure))))
+                {:executed-keys #{} :failures []}
+                ends-defs)))))
 
 (defn- run-case
-  "Check one generated case against with-ends and goal-returns?.
-  Returns {:accepted-ends n :accepted-returns n :failures [...]}"
-  [random {:keys [forms sigs calls extra-samples]}]
+  "Check one generated case against with-ends (including lifted $loop helpers)
+  and goal-returns?. Only cleanly executed cases count toward coverage."
+  [random {:keys [forms sigs calls extra-samples fixture-names]}]
   (let [[defs own] (prover/definitions [[sandbox-ns forms]] (or sigs {}))
         known {:defs defs :own own :tenv {} :target sandbox-ns :allow-vacuous true
                :return-cache (atom [])}
+        fixture-names (or fixture-names #{})
         top-names (set (keep #(when (and (seq? %) (= 'defn (first %)))
                                 (symbol (str sandbox-ns) (str (second %))))
                              forms))
         ends-defs (filter (fn [[q d]] (and (contains? top-names q) (:ends d))) defs)
-        ;; Evaluate sandbox lazily only when at least one check accepts
-        ns-delay (delay (try (eval-sandbox! forms) (catch Throwable _ nil)))
-        ends-failures (vec (keep (fn [[q d]]
-                                   (when-let [ns-obj @ns-delay]
-                                     (check-ends-def random ns-obj q d extra-samples forms)))
-                                 ends-defs))
-        call-results (mapv #(check-returns-call random known ns-delay % extra-samples forms) calls)
-        ret-accepted (count (filter :accepted? call-results))
-        ret-failures (vec (keep :failure call-results))]
-    {:accepted-ends (count ends-defs)
-     :accepted-returns ret-accepted
-     :failures (into ends-failures ret-failures)}))
+        loop-ends (filter (fn [[q d]] (and (loop-owner q) (:ends d))) defs)
+        ns-res (delay (eval-sandbox! forms))
+        {:keys [executed-keys failures]}
+        (run-ends-checks random ns-res ends-defs fixture-names extra-samples forms)
+        call-results (vec (keep #(check-returns-call random known ns-res % extra-samples forms) calls))
+        ret-keys (into #{} (keep #(when (:executed? %) (:key %))) call-results)
+        ret-failures (vec (keep :failure call-results))
+        executed-owners (into #{} (keep (fn [[_ form _]]
+                                          (when (and (seq? form) (symbol? (first form)))
+                                            (symbol (str sandbox-ns) (str (first form))))))
+                              ret-keys)
+        loop-keys (into #{} (keep (fn [[q _]]
+                                    (let [owner (loop-owner q)]
+                                      (when (and owner
+                                                 (not (contains? fixture-names owner))
+                                                 (contains? executed-owners owner))
+                                        [forms q]))))
+                        loop-ends)]
+    {:ends-keys executed-keys
+     :loop-ends-keys loop-keys
+     :returns-keys ret-keys
+     :failures (into failures ret-failures)}))
 
 (defn- fuzz-category
-  "Run n seeded cases of a category generator.
-  Returns {:failures [...] :accepted-ends n :accepted-returns n}."
+  "Run n seeded cases of a category generator, deduplicating executed coverage
+  keys so repeated fixtures cannot inflate acceptance counts."
   [seed n gen-fn]
   (let [random (java.util.Random. seed)]
     (reduce (fn [acc i]
               (let [case-map (gen-fn random i)
-                    {:keys [accepted-ends accepted-returns failures]} (run-case random case-map)]
+                    {:keys [ends-keys loop-ends-keys returns-keys failures]} (run-case random case-map)]
                 (-> acc
-                    (update :accepted-ends + accepted-ends)
-                    (update :accepted-returns + accepted-returns)
+                    (update :ends-keys into ends-keys)
+                    (update :loop-ends-keys into loop-ends-keys)
+                    (update :returns-keys into returns-keys)
                     (update :failures into (map #(assoc % :seed seed :index i) failures)))))
-            {:failures [] :accepted-ends 0 :accepted-returns 0}
+            {:failures [] :ends-keys #{} :loop-ends-keys #{} :returns-keys #{}}
             (range n))))
 
 ;; --- tests --------------------------------------------------------------------------
 
 (deftest direct-int-termination-fuzz
-  (let [{:keys [failures accepted-ends accepted-returns]} (fuzz-category 31301 150 gen-direct-int)]
+  (let [{:keys [failures ends-keys returns-keys]} (fuzz-category 31301 150 gen-direct-int)]
     (is (= [] (vec (take 5 failures))))
-    (testing "non-vacuous acceptance coverage"
-      (is (<= 20 accepted-ends))
-      (is (<= 20 accepted-returns)))))
+    (testing "non-vacuous distinct execution coverage"
+      (is (<= 20 (count ends-keys)))
+      (is (<= 20 (count returns-keys))))))
 
 (deftest direct-coll-termination-fuzz
-  (let [{:keys [failures accepted-ends accepted-returns]} (fuzz-category 31302 140 gen-direct-coll)]
+  (let [{:keys [failures ends-keys returns-keys]} (fuzz-category 31302 140 gen-direct-coll)]
     (is (= [] (vec (take 5 failures))))
-    (testing "non-vacuous acceptance coverage"
-      (is (<= 15 accepted-ends))
-      (is (<= 15 accepted-returns)))))
+    (testing "non-vacuous distinct execution coverage"
+      (is (<= 15 (count ends-keys)))
+      (is (<= 15 (count returns-keys))))))
 
 (deftest mutual-recursion-termination-fuzz
-  (let [{:keys [failures accepted-ends accepted-returns]} (fuzz-category 31303 150 gen-mutual)]
+  (let [{:keys [failures ends-keys returns-keys]} (fuzz-category 31303 150 gen-mutual)]
     (is (= [] (vec (take 5 failures))))
-    (testing "non-vacuous acceptance coverage"
-      (is (<= 15 accepted-ends))
-      (is (<= 15 accepted-returns)))))
+    (testing "non-vacuous distinct execution coverage"
+      (is (<= 15 (count ends-keys)))
+      (is (<= 15 (count returns-keys))))))
 
 (deftest loop-recur-termination-fuzz
-  (let [{:keys [failures accepted-returns]} (fuzz-category 31304 75 gen-loop)]
+  (let [{:keys [failures ends-keys loop-ends-keys returns-keys]} (fuzz-category 31304 110 gen-loop)]
     (is (= [] (vec (take 5 failures))))
-    (testing "non-vacuous acceptance coverage"
-      (is (<= 15 accepted-returns)))))
+    (testing "non-vacuous distinct execution coverage (defn-recur, lifted $loop helpers, and goal-returns?)"
+      (is (<= 5 (count ends-keys)))
+      (is (<= 15 (count loop-ends-keys)))
+      (is (<= 15 (count returns-keys))))))
 
 (deftest higher-order-termination-fuzz
-  (let [{:keys [failures accepted-returns]} (fuzz-category 31305 100 gen-higher-order)]
+  (let [{:keys [failures ends-keys returns-keys]} (fuzz-category 31305 150 gen-higher-order)]
     (is (= [] (vec (take 5 failures))))
-    (testing "non-vacuous acceptance coverage"
-      (is (<= 20 accepted-returns)))))
+    (testing "non-vacuous distinct execution coverage without fixture inflation"
+      (is (<= 15 (count ends-keys)))
+      (is (<= 20 (count returns-keys))))))
+
+(deftest deliberate-non-terminating-traps-are-rejected-and-loop
+  (let [traps
+        [{:name "direct-int-spin"
+          :forms [(list 'ns sandbox-ns) '(defn f [n] (if (pos? n) (f (inc n)) 0))]
+          :call {:types {'n 'Nat} :form '(f n)}
+          :fn 'f :witness [1] :expect-nil-ends? true}
+         {:name "large-double-dec-fixed-point"
+          :forms [(list 'ns sandbox-ns) '(defn f [n] (if (> n 100000000000000000000N) (f (dec n)) 0))]
+          :call {:types {'n 'Any} :form '(f n)}
+          :fn 'f :witness [1.0e30] :expect-ends '[Int]}
+         {:name "nat-let-alias-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(defn f [a b c]
+                     (let [z b]
+                       (if (pos? a)
+                         (f (dec a) -1 z)
+                         (if (zero? c) 0 (f a b (dec c))))))]
+          :call {:types {'a 'Nat 'b 'Nat 'c 'Nat} :form '(f a b c)}
+          :fn 'f :witness [2 0 0] :expect-nil-ends? true}
+         {:name "mutual-climb-vs-decrease-cycle"
+          :forms [(list 'ns sandbox-ns)
+                  '(declare g)
+                  '(defn f [i b] (if (< i b) (g (inc i) b) 0))
+                  '(defn g [i b] (if (zero? i) 0 (f (dec i) b)))]
+          :call {:types {'i 'Nat 'b 'Nat} :form '(f i b)}
+          :fn 'f :witness [0 1] :expect-nil-ends? true}
+         {:name "direct-coll-grow"
+          :forms [(list 'ns sandbox-ns) '(defn f [v] (if (empty? v) 0 (f (cons 1 v))))]
+          :call {:types {'v '(Vec Nat)} :form '(f v)}
+          :fn 'f :witness [[1]] :expect-nil-ends? true}
+         {:name "loop-moving-goalpost"
+          :forms [(list 'ns sandbox-ns) '(defn f [n] (loop [i 0 lim n] (if (< i lim) (recur (inc i) (inc lim)) i)))]
+          :call {:types {'n 'Nat} :form '(f n)}
+          :fn 'f :witness [1] :expect-nil-ends? true}
+         {:name "nested-loop-nat-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(defn f [n]
+                     (loop [a n b 0]
+                       (if (pos? a)
+                         (recur (dec a) -1)
+                         (loop [c b] (if (zero? c) 0 (recur (dec c)))))))]
+          :call {:types {'n 'Nat} :form '(f n)}
+          :fn 'f :witness [1] :expect-nil-ends? false}
+         {:name "higher-order-self-app"
+          :forms [(list 'ns sandbox-ns) '(defn self-app [cb n] (if (pos? n) (cb cb n) 0))]
+          :call {:types {'n 'Nat} :form '(self-app self-app n)}
+          :eval-form '(fn [n] (self-app self-app n)) :witness [1] :expect-nil-ends? true}]]
+    (doseq [{:keys [name forms call fn eval-form witness expect-nil-ends? expect-ends]} traps]
+      (testing name
+        (let [[defs own] (prover/definitions [[sandbox-ns forms]] {})
+              known {:defs defs :own own :tenv {} :target sandbox-ns :allow-vacuous true
+                     :return-cache (atom [])}
+              vars (vec (keys (:types call)))
+              term (term-of own forms vars (:form call))
+              ns-res (eval-sandbox! forms)]
+          (is (:ok ns-res) (pr-str ns-res))
+          (when expect-nil-ends?
+            (is (every? #(nil? (:ends %)) (vals defs))
+                (str name " unexpectedly got :ends: " (pr-str defs))))
+          (when expect-ends
+            (is (= expect-ends (:ends (defs (symbol (str sandbox-ns) (clojure.core/name fn)))))
+                (str name " got unexpected :ends")))
+          (is (not (and term (returns/goal-returns? (rw/context (assoc known :types (:types call) :fuel 20000)) #{} term)))
+              (str name " was unexpectedly accepted by goal-returns?"))
+          (let [callable (if eval-form
+                           (binding [*ns* (:ok ns-res)] (eval (instrument eval-form)))
+                           @(ns-resolve (:ok ns-res) fn))
+                res (run-call callable witness)]
+            (is (= :step-limit (:loop res))
+                (str name " witness " witness " did not hit step budget: " (pr-str res)))))))))

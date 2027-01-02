@@ -54,8 +54,8 @@
 (deftest each-arity-terminates-on-its-own
   (is (re-find #"does not descend"
                (str (book-error '[(defn g ([x] (g x)) ([x y] y))]))))
-  (is (nil? (book-error '[(defn h ([n] (h n 0))
-                                 ([n acc] (if (pos? n) (h (dec n) (inc acc)) acc)))]))))
+  (is (nil? (book-error '[(defn h ([^Int n] (h n 0))
+                                 ([^Int n acc] (if (pos? n) (h (dec n) (inc acc)) acc)))]))))
 
 (deftest each-arity-gets-its-own-stand-ins
   (let [r (spec/check 'writ.spec-demo.arities-weak-spec {:seed 42})]

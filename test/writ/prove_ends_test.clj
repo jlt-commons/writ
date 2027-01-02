@@ -144,10 +144,35 @@
 (deftest large-literal-bounds-do-not-exhaust-memory
   (let [forms '[(ns ends.big)
                 (defn big-long [n] (if (> n 9223372036854775800) (big-long (dec n)) 0))
-                (defn big-int [n] (if (> n 100000000000000000000N) (big-int (dec n)) 0))]
-        [defs] (prover/definitions [['ends.big forms]])]
-    (is (= '[Any] (:ends (defs 'ends.big/big-long))))
-    (is (= '[Any] (:ends (defs 'ends.big/big-int))))))
+                (defn big-int [n] (if (> n 100000000000000000000N) (big-int (dec n)) 0))
+                (defn max-long-gt [n] (if (> n 9223372036854775807) (max-long-gt (dec n)) 0))
+                (defn max-long-ge [n] (if (>= n 9223372036854775807) (max-long-ge (dec n)) 0))
+                (defn huge-sub-ok [n] (if (>= n 100000000000000000000N)
+                                        (huge-sub-ok (- n 100000000000000000000N))
+                                        0))
+                (defn huge-sub-short [n] (if (>= n 99999999999999999999N)
+                                           (huge-sub-short (- n 100000000000000000000N))
+                                           0))
+                (defn guarded-any [n] (if (and (integer? n) (> n 100000000000000000000N))
+                                        (guarded-any (dec n))
+                                        0))]
+        [defs own] (prover/definitions [['ends.big forms]])
+        ctx {:defs defs :own own :tenv {} :target 'ends.big :allow-vacuous true}
+        ret? (fn [types form]
+               (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                 (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+    (is (= '[Int] (:ends (defs 'ends.big/big-long))))
+    (is (= '[Int] (:ends (defs 'ends.big/big-int))))
+    (is (= '[Int] (:ends (defs 'ends.big/max-long-gt))))
+    (is (= '[Int] (:ends (defs 'ends.big/max-long-ge))))
+    (is (= '[Int] (:ends (defs 'ends.big/huge-sub-ok))))
+    (is (nil? (:ends (defs 'ends.big/huge-sub-short))))
+    (is (= '[Any] (:ends (defs 'ends.big/guarded-any))))
+    (testing "large double inputs cannot slip past numeric descent"
+      (is (not (ret? '{n Any} '(ends.big/big-int n))))
+      (is (not (ret? '{n Double} '(ends.big/big-int n))))
+      (is (ret? '{n Int} '(ends.big/big-int n)))
+      (is (ret? '{n Int} '(ends.big/huge-sub-ok n))))))
 
 (deftest breaking-a-nat-invariant-rejects-zero-guarded-descent
   (let [forms '[(ns ends.nat)
@@ -155,6 +180,11 @@
                   (if (pos? j)
                     (breaks-nat (dec j) -1)
                     (if (zero? i) 0 (breaks-nat j (dec i)))))
+                (defn breaks-nat-let-alias [a b c]
+                  (let [z b]
+                    (if (pos? a)
+                      (breaks-nat-let-alias (dec a) -1 z)
+                      (if (zero? c) 0 (breaks-nat-let-alias a b (dec c))))))
                 (defn breaks-coll-nat [v n]
                   (if (empty? v)
                     (if (= n 0) 0 (breaks-coll-nat v (dec n)))
@@ -170,6 +200,15 @@
                       (recur (dec a) -1)
                       (loop [c b]
                         (if (zero? c) 0 (recur (dec c)))))))
+                (defn breaks-int-double [a b]
+                  (let [z b]
+                    (if (pos? a)
+                      (breaks-int-double (dec a) 1.0e30)
+                      (if (pos? b) (breaks-int-double a (dec z)) 0))))
+                (defn bounce-same-col [i b]
+                  (if (zero? i)
+                    (if (< i b) (bounce-same-col (inc i) b) 0)
+                    (bounce-same-col (dec i) b)))
                 (defn valid-loop-dec [v]
                   (loop [xs v n 0]
                     (if (empty? xs) n (recur (rest xs) (dec n)))))]
@@ -179,18 +218,32 @@
                (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
                  (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
     (is (nil? (:ends (defs 'ends.nat/breaks-nat))))
+    (is (nil? (:ends (defs 'ends.nat/breaks-nat-let-alias))))
     (is (nil? (:ends (defs 'ends.nat/breaks-coll-nat))))
+    (is (nil? (:ends (defs 'ends.nat/breaks-int-double))))
+    (is (nil? (:ends (defs 'ends.nat/bounce-same-col))))
     (is (not (ret? '{n Nat} '(ends.nat/breaks-loop-nat n))))
     (is (not (ret? '{n Nat} '(ends.nat/breaks-nested-nat n))))
     (is (ret? '{v (Vec Int)} '(ends.nat/valid-loop-dec v)))))
 
 (deftest mutual-recursion-propagates-and-preserves-nat-invariants
   (let [forms '[(ns ends.mutual-nat)
-                (declare mg mg2)
+                (declare mg mg2 mg-alias g-ping)
                 (defn mf [n] (mg n))
                 (defn mg [n] (if (zero? n) 0 (mf (dec n))))
                 (defn mf2 [a b] (if (pos? a) (mg2 (dec a) -1) 0))
-                (defn mg2 [x y] (if (zero? y) 0 (if (pos? x) (mf2 (dec x) y) (mg2 x (dec y)))))]
+                (defn mg2 [x y] (if (zero? y) 0 (if (pos? x) (mf2 (dec x) y) (mg2 x (dec y)))))
+                (defn mf-alias [a b c]
+                  (let [z b]
+                    (if (pos? a) (mg-alias (dec a) -1 z) 0)))
+                (defn mg-alias [x y z]
+                  (if (zero? z)
+                    0
+                    (if (pos? x) (mf-alias (dec x) y z) (mg-alias x y (dec z)))))
+                (defn f-ping [i b]
+                  (if (< i b) (g-ping (inc i) b) 0))
+                (defn g-ping [i b]
+                  (if (zero? i) 0 (f-ping (dec i) b)))]
         [defs own] (prover/definitions [['ends.mutual-nat forms]])
         ctx {:defs defs :own own :tenv {} :target 'ends.mutual-nat :allow-vacuous true}
         ret? (fn [types form]
@@ -201,4 +254,8 @@
     (is (ret? '{n Nat} '(ends.mutual-nat/mf n)))
     (is (not (ret? '{n Int} '(ends.mutual-nat/mf n))))
     (is (nil? (:ends (defs 'ends.mutual-nat/mf2))))
-    (is (nil? (:ends (defs 'ends.mutual-nat/mg2))))))
+    (is (nil? (:ends (defs 'ends.mutual-nat/mg2))))
+    (is (nil? (:ends (defs 'ends.mutual-nat/mf-alias))))
+    (is (nil? (:ends (defs 'ends.mutual-nat/mg-alias))))
+    (is (nil? (:ends (defs 'ends.mutual-nat/f-ping))))
+    (is (nil? (:ends (defs 'ends.mutual-nat/g-ping))))))
