@@ -244,14 +244,26 @@
     int-ty int-ty
     :else data))
 
+(defn- normalize-numeric-member
+  "Normalize literal members (integer literals via kind/literal-base, and
+  any float literal if present) before numeric classification."
+  [t]
+  (cond
+    (kind/literal-type? t) (kind/literal-base t)
+    (or (double? t) (float? t)) (if (Double/isFinite t) 'Double 'Double!)
+    :else t))
+
+(defn- numeric-members [ts]
+  (map normalize-numeric-member (mapcat members ts)))
+
 (defn- join-numeric
   "Least upper bound of numeric types (including (Or ...) of them),
   preserving mixed integer/float choices and keeping Float!/Double!
   distinct from finite Float/Double. Returns nil if any member is not
   a known numeric type."
   [ts]
-  (let [ms (mapcat members ts)]
-    (when (and (seq ts) (every? #(contains? numeric-types %) ms))
+  (let [ms (numeric-members ts)]
+    (when (and (seq ts) (seq ms) (every? #(contains? numeric-types %) ms))
       (let [int-ty (cond (some #(= 'Int %) ms) 'Int
                          (some #(= 'Nat %) ms) 'Nat)
             flt-ty (cond (some #(contains? bang-float-types %) ms) 'Double!
@@ -311,7 +323,7 @@
       (and (contains? lazy-transforms f) (some #(= infinite %) args))))
 
 (defn- definite-float? [t]
-  (let [ms (members t)]
+  (let [ms (numeric-members [t])]
     (and (seq ms) (every? #(contains? float-types %) ms))))
 
 (defn- mixed-arith-ret [f args ms]
@@ -319,23 +331,46 @@
                        (and (contains? numeric-nat f) (not-any? #(= 'Int %) ms)))
                  'Nat
                  'Int)
-        flt-ty (if (some #(contains? bang-float-types %) ms) 'Double! 'Double)]
+        flt-ty (cond
+                 (some #(contains? bang-float-types %) ms) 'Double!
+                 (some #(contains? finite-float-types %) ms) 'Double)]
     (numeric-union int-ty flt-ty)))
 
 (defn- numeric-ret [f args]
   (if (contains? '#{max min} f)
     (or (join-numeric args) data)
-    (let [ms (mapcat members args)]
+    (let [ms (numeric-members args)]
       (cond
         (some definite-float? args)
-        (if (some #(contains? bang-float-types %) ms) 'Double! 'Double)
-        ;; integers are exact (they promote), so an integer's abs is a Nat
-        (and (= 'abs f) (= 1 (count args)) (contains? '#{Nat Int} (first args))) 'Nat
-        (and (contains? numeric-nat f) (seq args) (every? #(= 'Nat %) args)) 'Nat
-        (every? #(contains? '#{Nat Int} %) args) 'Int
-        (and (seq args) (every? #(contains? numeric-types %) ms)) (mixed-arith-ret f args ms)
+        (if (some #(or (contains? bang-float-types %) (= 'Any! %)) ms) 'Double! 'Double)
+        (empty? args) 'Int
+        (and (seq ms) (every? #(contains? numeric-types %) ms)) (mixed-arith-ret f args ms)
         ;; a number either way (or a throw): Data, width unknown
         :else data))))
+
+(defn- const-div
+  ([a] (/ 1.0 (double a)))
+  ([a b] (/ (double a) (double b)))
+  ([a b & more] (reduce (fn [x y] (/ (double x) (double y)))
+                        (/ (double a) (double b))
+                        more)))
+
+(def ^:private const-float-ops
+  {'+ + '- - '* * '/ const-div 'inc inc 'dec dec 'abs abs 'quot quot 'rem rem 'mod mod})
+
+(defn- const-float-ret
+  "When a core arithmetic call applies to numeric literals with at least one
+  float literal, evaluate it so constant overflow or non-finite results
+  (e.g. (* 1.0e308 1.0e308) -> ##Inf, (/ 1.0 0.0) -> ##Inf) infer Double!."
+  [f ast-args]
+  (when-let [op (get const-float-ops f)]
+    (when (and (seq ast-args)
+               (every? #(and (= :lit (:op %)) (number? (:val %))) ast-args)
+               (some #(or (double? (:val %)) (float? (:val %))) ast-args))
+      (let [v (try (apply op (map :val ast-args))
+                   (catch Exception _ nil))]
+        (when (and (or (double? v) (float? v)) (not (Double/isFinite v)))
+          'Double!)))))
 
 (defn- seq-ret [args tenv]
   (let [c (first args)]
@@ -999,11 +1034,10 @@
 
       (record-op? ctx s ast ats) (record-op ctx s ast ats)
 
-      (and (nil? (namespace s)) (not (contains? (:shadow ctx) s)))
-      (core-ret s ats tenv)
-
-      (= "clojure.core" (namespace s))
-      (core-ret (symbol (name s)) ats tenv)
+      (or (and (nil? (namespace s)) (not (contains? (:shadow ctx) s)))
+          (= "clojure.core" (namespace s)))
+      (let [f (symbol (name s))]
+        (or (const-float-ret f (:args ast)) (core-ret f ats tenv)))
 
       :else nil)))
 

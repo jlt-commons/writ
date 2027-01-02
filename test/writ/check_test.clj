@@ -437,4 +437,84 @@
              ['[x :- Float!] 'Double! '(x)]
              ['[x :- Double!] 'Double! '((+ x 1.0))]
              ['[c :- Bool] 'Double! '((if c 1.0 ##Inf))]]]
-      (is (w/check 'ok-bang params (list* ':- ret body)) (str params " -> " ret " " body)))))
+      (is (w/check 'ok-bang params (list* ':- ret body)) (str params " -> " ret " " body))))
+  (testing "numeric unions with integer literals preserve union types in min/max and if in both orders"
+    (doseq [[params body expected-re rejected-rets accepted-rets]
+            [['[x :- (Or 1 Double!)] '((min x 2.0)) #"has type \(Or Nat Double!\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Nat Double!) (Or Double! Nat) (Or Int Double!) (Or Nat Float!)]]
+             ['[x :- (Or 1 Double!)] '((min 2.0 x)) #"has type \(Or Nat Double!\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Nat Double!) (Or Double! Nat) (Or Int Double!)]]
+             ['[x :- (Or 1 Double!)] '((max x 2.0)) #"has type \(Or Nat Double!\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Nat Double!) (Or Int Double!)]]
+             ['[x :- (Or 1 Double!)] '((max 2.0 x)) #"has type \(Or Nat Double!\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Nat Double!) (Or Int Double!)]]
+             ['[x :- (Or -1 Double)] '((min x 2.0)) #"has type \(Or Int Double\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Int Double) (Or Double Int) (Or Int Float) (Or Int Double!)]]
+             ['[x :- (Or -1 Double)] '((min 2.0 x)) #"has type \(Or Int Double\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Int Double) (Or Double Int)]]
+             ['[x :- (Or -1 Double)] '((max x 2.0)) #"has type \(Or Int Double\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Int Double) (Or Double Int)]]
+             ['[x :- (Or -1 Double)] '((max 2.0 x)) #"has type \(Or Int Double\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Int Double) (Or Double Int)]]
+             ['[c :- Bool, x :- (Or 1 Double!)] '((if c x 2.0)) #"has type \(Or Nat Double!\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Nat Double!) (Or Int Double!)]]]]
+      (doseq [ret rejected-rets]
+        (let [m (check-msg 'bad-lit-union params (list* ':- ret body))]
+          (is (some? m) (str params " -> " ret " " body))
+          (is (re-find expected-re m) m)))
+      (doseq [ret accepted-rets]
+        (is (w/check 'ok-lit-union params (list* ':- ret body)) (str params " -> " ret " " body)))))
+  (testing "integer-only unions in arithmetic stay Int/Nat without adding a float alternative"
+    (doseq [[params body expected-re rejected-rets accepted-rets]
+            [['[x :- (Or Nat Int)] '((+ x 1)) #"has type Int"
+              '[Nat Double Float Bool] '[Int (Or Int Double)]]
+             ['[x :- (Or Nat Int)] '((- x 1)) #"has type Int"
+              '[Nat Double Float Bool] '[Int]]
+             ['[x :- (Or Nat Int)] '((inc x)) #"has type Int"
+              '[Nat Double Float Bool] '[Int]]
+             ['[x :- (Or Nat Int)] '((abs x)) #"has type Nat"
+              '[Double Float Bool] '[Nat Int]]
+             ['[x :- (Or 1 2)] '((+ x 1)) #"has type Nat"
+              '[Double Float Bool] '[Nat Int]]
+             ['[x :- (Or 1 2)] '((* x 2)) #"has type Nat"
+              '[Double Float Bool] '[Nat Int]]
+             ['[x :- (Or 1 2)] '((- x 1)) #"has type Int"
+              '[Nat Double Float Bool] '[Int]]
+             ['[x :- (Or -1 2)] '((+ x 1)) #"has type Int"
+              '[Nat Double Float Bool] '[Int]]
+             ['[x :- (Or -1 2)] '((abs x)) #"has type Nat"
+              '[Double Float Bool] '[Nat Int]]
+             ['[x :- (Or 1 Double!)] '((+ x 1)) #"has type \(Or Nat Double!\)"
+              '[Bool Double Float Double! Nat Int (Or Nat Double)]
+              '[(Or Nat Double!) (Or Int Double!)]]
+             ['[x :- (Or 1 Double)] '((+ x 1)) #"has type \(Or Nat Double\)"
+              '[Bool Double Float Double! Nat Int]
+              '[(Or Nat Double) (Or Int Double)]]]]
+      (doseq [ret rejected-rets]
+        (let [m (check-msg 'bad-int-union params (list* ':- ret body))]
+          (is (some? m) (str params " -> " ret " " body))
+          (is (re-find expected-re m) m)))
+      (doseq [ret accepted-rets]
+        (is (w/check 'ok-int-union params (list* ':- ret body)) (str params " -> " ret " " body)))))
+  (testing "constant-literal float overflow and nonfinite ops infer Double!"
+    (doseq [body ['((* 1.0e308 1.0e308))
+                  '((+ 1.0e308 1.0e308))
+                  '((- -1.0e308 1.0e308))
+                  '((/ 1.0 0.0))
+                  '((/ 0.0 0.0))
+                  '((+ (* 1.0e308 1.0e308) 1.0))]]
+      (doseq [ret '[Double Float]]
+        (let [m (check-msg 'bad-const-ovf [] (list* ':- ret body))]
+          (is (some? m) (str ret " " body))
+          (is (re-find #"returns (Double|Float) but its body has type Double!" m) m)))
+      (doseq [ret '[Double! Float!]]
+        (is (w/check 'ok-const-ovf [] (list* ':- ret body)) (str ret " " body))))))

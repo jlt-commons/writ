@@ -2575,13 +2575,26 @@ Float/Double conformance aligned to floats only (#305):
   host interop is not wrapped at runtime and may still return integers
   unchecked (such as `Math/round`).
 - `writ.types` and `writ.spec.static` no longer widen `Nat` or `Int` to
-  `Float`/`Double`/`Float!`/`Double!`, preserve mixed `min`/`max` result
-  types as `(Or Nat Double)` / `(Or Int Double)` (or `Double!` when a `!`
-  float is present) rather than falling back to `data`, classify non-finite
-  float literals (`##NaN`, `##Inf`, `##-Inf`) as `Double!`, preserve
+  `Float`/`Double`/`Float!`/`Double!`, normalize literal members through
+  `kind/literal-base` before numeric union classification (`join-numeric` and
+  `numeric-ret`) so mixed numeric unions such as `(Or 1 Double!)` preserve
+  `(Or Nat Double!)` rather than falling back to `data`, omit the float
+  alternative in `mixed-arith-ret` when a numeric union has integer members
+  only (so `(Or Nat Int)` and `(Or 1 2)` stay `Int`/`Nat`), classify
+  non-finite float literals (`##NaN`, `##Inf`, `##-Inf`) and constant-literal
+  float arithmetic that overflows or produces a non-finite value (such as
+  `(* 1.0e308 1.0e308)` or `(/ 1.0 0.0)`) as `Double!`, preserve
   `Float!`/`Double!` through `unbang` (which now erases only `Any!` to `Any`),
   and allow widening from finite `Float`/`Double` to unrestricted
-  `Float!`/`Double!` but never vice versa.
+  `Float!`/`Double!` but never vice versa. Non-constant float arithmetic over
+  finite `Float`/`Double` operands continues to infer `Double` (upgrading to
+  `Double!` whenever any operand carries `Float!`/`Double!`/`Any!`), because
+  existing finite-`Double` specs such as `writ.spec-demo.hypot-spec`
+  (`(Math/sqrt (+ (* x x) (* y y)))` with `(assume Math/sqrt [Double -> Double])`
+  and `[Coord Double -> Length]`) require arithmetic on finite `Double` values
+  to stay `Double`; runtime `Float`/`Double` conformance (`Double/isFinite`)
+  still rejects any non-constant overflow to `##Inf`/`##-Inf`/`##NaN`, and the
+  kernel model quantifies over unrestricted 64-bit IEEE `Float`.
 - `writ.prove.scheme` no longer maps `Float`/`Double` to `number?` in
   `scalar-checks` (while keeping `Float`, `Double`, `Float!`, `Double!`
   excluded from `type-var?`), preventing lemmas over any of the four float

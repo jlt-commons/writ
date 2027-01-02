@@ -1060,7 +1060,14 @@
                ["(ns writ.test.bang-floats) (defn f [x] (+ x 1.0))" {'f {:params '[Double!] :ret 'Double}}]
                ["(ns writ.test.bang-floats) (defn f [c] (if c 1.0 ##Inf))" {'f {:params '[Bool] :ret 'Double}}]
                ["(ns writ.test.bang-floats) (defn f [] (min 1 2.0))" {'f {:params [] :ret 'Double}}]
-               ["(ns writ.test.bang-floats) (defn f [] (min 1 2.0))" {'f {:params [] :ret 'Bool}}]]]
+               ["(ns writ.test.bang-floats) (defn f [] (min 1 2.0))" {'f {:params [] :ret 'Bool}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min x 2.0))" {'f {:params '[(Or 1 2)] :ret 'Bool}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (min x 2.0))" {'f {:params '[(Or 1 2)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (min (if c 1 x) 2.0))" {'f {:params '[Bool Double!] :ret 'Bool}}]
+               ["(ns writ.test.bang-floats) (defn f [c x] (min (if c 1 x) 2.0))" {'f {:params '[Bool Double!] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1))" {'f {:params '[(Or 1 2)] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* 1.0e308 1.0e308))" {'f {:params [] :ret 'Double}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 0.0))" {'f {:params [] :ret 'Double}}]]]
         (let [r (check src anns)]
           (is (not (:ok r)) (pr-str [src anns r])))))
     (testing "widening finite Float/Double to Float!/Double! and returning nonfinite literals as Float!/Double! succeeds"
@@ -1073,6 +1080,10 @@
                ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Float] :ret 'Float!}}]
                ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Double!] :ret 'Float!}}]
                ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Float!] :ret 'Double!}}]
-               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Any!] :ret 'Any}}]]]
+               ["(ns writ.test.bang-floats) (defn f [x] x)" {'f {:params '[Any!] :ret 'Any}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1))" {'f {:params '[(Or 1 2)] :ret 'Nat}}]
+               ["(ns writ.test.bang-floats) (defn f [x] (+ x 1))" {'f {:params '[(Or -1 2)] :ret 'Int}}]
+               ["(ns writ.test.bang-floats) (defn f [] (* 1.0e308 1.0e308))" {'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.bang-floats) (defn f [] (/ 1.0 0.0))" {'f {:params [] :ret 'Double!}}]]]
         (let [r (check src anns)]
           (is (:ok r) (pr-str [src anns r])))))))
