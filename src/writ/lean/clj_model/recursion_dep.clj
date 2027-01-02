@@ -251,13 +251,40 @@
       (when (and n-entry (= NatT (nth n-entry 2)))
         nid))))
 
+(defn- entry-fvars [entry]
+  (let [t (nth entry 2 nil)
+        v (nth entry 3 nil)]
+    (cond-> (if t (rgen/fvars-in t) [])
+      v (into (rgen/fvars-in v)))))
+
+(defn- filter-other-ctx
+  "Drop `nid` and transitively any context entry whose type (or value) references `nid` or
+   a previously dropped fvar id, so `other-ctx` stays self-contained."
+  [ctx nid]
+  (loop [kept ctx dropped #{nid}]
+    (let [newly-dropped (into #{}
+                              (keep (fn [entry]
+                                      (let [id (first entry)]
+                                        (when (or (dropped id)
+                                                  (some dropped (entry-fvars entry)))
+                                          id))))
+                              kept)]
+      (if (empty? newly-dropped)
+        (vec kept)
+        (let [dropped' (into dropped newly-dropped)]
+          (recur (filterv #(not (dropped' (first %))) kept) dropped'))))))
+
 (defn- dep-spec-info [grp init-templates]
   (when-let [nid (nat-arg-fvar-id grp init-templates)]
     (when-let [target (rgen/extract-vlong-eq-target (:q-body grp) (:r-id grp))]
-      (let [other-ctx (filterv #(not= nid (first %)) (:ctx grp))
-            allowed (set (cons nid (map first other-ctx)))
+      (let [other-ctx (filter-other-ctx (:ctx grp) nid)
+            other-ids (set (map first other-ctx))
+            allowed (conj other-ids nid)
             init-arg (first (:args (first init-templates)))]
-        (when (every? allowed (rgen/fvars-in target))
+        (when (and (every? allowed (rgen/fvars-in target))
+                   (every? allowed (rgen/fvars-in init-arg))
+                   (every? other-ids (rgen/fvars-in (:F grp)))
+                   (every? other-ids (rgen/fvars-in (:tag grp))))
           {:nid nid :other-ctx other-ctx
            :arg-abs (e/abstract1 init-arg nid)
            :spec-abs (e/abstract1 target nid)})))))

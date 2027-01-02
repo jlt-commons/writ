@@ -207,19 +207,19 @@
    opaque term at the ground-operand checks in `reify-term` below. That is what made
    `x / (3 : Int)` reify as an unconstrained atom instead of a quotient with bounds.
 
-   Returns a Long, or nil when the expression is not a ground literal."
+   Returns an integer (Long or BigInt), or nil when the expression is not a ground literal."
   [expr]
   (cond
-    (e/lit-nat? expr) (long (e/lit-nat-val expr))
+    (e/lit-nat? expr) (e/lit-nat-val expr)
     (e/app? expr)
     (let [[h as] (e/get-app-fn-args expr)]
       (when (and (e/const? h) (= 1 (count as)) (e/lit-nat? (first as)))
-        (let [k (long (e/lit-nat-val (first as)))
+        (let [k (e/lit-nat-val (first as))
               cn (name/->string (e/const-name h))]
           (cond
             (= cn "Int.ofNat") k
             ;; Int.negSucc k denotes -(k+1)
-            (= cn "Int.negSucc") (- (- k) 1)
+            (= cn "Int.negSucc") (-' -1 k)
             :else nil))))
     :else nil))
 
@@ -427,7 +427,7 @@
 (defn- reify-tdiv-atom
   "Reify `Int.tdiv a b`: fold when both operands are ground integers, otherwise intern as an
    atom and tag literal divisors for `add-tdiv-bounds`."
-  [st table expr a b]
+  [st table {:keys [expr a b]}]
   (let [av (ground-value false a)
         bv (ground-value false b)]
     (if (and av bv)
@@ -442,7 +442,7 @@
 (defn- reify-tmod-atom
   "Reify `Int.tmod a b`: fold when both operands are ground integers, otherwise intern as an
    atom and tag literal divisors for `add-tdiv-bounds`."
-  [st table expr a b]
+  [st table {:keys [expr a b]}]
   (let [av (ground-value false a)
         bv (ground-value false b)]
     (if (and av bv)
@@ -465,7 +465,7 @@
 (defn- reify-mul-tdiv-atom
   "Recognise non-linear `b * Int.tdiv a b` or `Int.tdiv a b * b` over `Int`, interning it as
    an opaque atom tagged for `add-tdiv-bounds` (`CljM.mul_tdiv_add_*`)."
-  [st table expr x y]
+  [st table {:keys [expr x y]}]
   (when-let [info (or (when-let [[a d] (tdiv-args y)]
                         (when (tc/is-def-eq st x d) {:a a :b x :tdiv-left? false :expr expr}))
                       (when-let [[a d] (tdiv-args x)]
@@ -743,7 +743,7 @@
                   (cond
                     (empty? (:coeffs l1)) [t2 (op/lc-mul l1 l2) (op/mk-mul-eval-proof l1 l2 p1 p2 :left)]
                     (empty? (:coeffs l2)) [t2 (op/lc-mul l1 l2) (op/mk-mul-eval-proof l1 l2 p1 p2 :right)]
-                    :else (reify-mul-tdiv-atom st table expr (nth args 4) (nth args 5))))
+                    :else (reify-mul-tdiv-atom st table {:expr expr :x (nth args 4) :y (nth args 5)})))
                 :else nil))  ;; fall through to WHNF path
 
             ;; HDiv.hDiv _ _ _ _ a b → atom + div-bounds tag
@@ -784,10 +784,10 @@
 
             ;; Int.tdiv / Int.tmod (BARE, as CljM.quot spells truncating division)
             (and (= head-name (:int-tdiv omega-names)) (= 2 (count args)))
-            (reify-tdiv-atom st table expr (nth args 0) (nth args 1))
+            (reify-tdiv-atom st table {:expr expr :a (nth args 0) :b (nth args 1)})
 
             (and (= head-name (:int-tmod omega-names)) (= 2 (count args)))
-            (reify-tmod-atom st table expr (nth args 0) (nth args 1))
+            (reify-tmod-atom st table {:expr expr :a (nth args 0) :b (nth args 1)})
 
             ;; Neg.neg α inst a → -a (pre-WHNF to avoid unfolding)
             (and (= head-name (:neg-name omega-names)) (= 3 (count args)))

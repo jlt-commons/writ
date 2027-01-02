@@ -60,19 +60,19 @@
 
 (defn int-lit [n]
   (if (neg? n)
-    (e/app (c "Int.negSucc") (e/lit-nat (dec (- n))))
+    (e/app (c "Int.negSucc") (e/lit-nat (dec' (-' n))))
     (e/app (c "Int.ofNat") (e/lit-nat n))))
 
 (defn int-lit-val
   "Integer value of an `Int` literal (`Int.ofNat k`, `OfNat.ofNat Int k _`, `Int.negSucc k`,
    or `Neg.neg Int _ l`), or nil."
   [x]
-  (or (when-let [[n] (const-app? x "Int.ofNat" 1)] (when (e/lit-nat? n) (long (e/lit-nat-val n))))
-      (when-let [[n] (const-app? x "Int.negSucc" 1)] (when (e/lit-nat? n) (- -1 (long (e/lit-nat-val n)))))
+  (or (when-let [[n] (const-app? x "Int.ofNat" 1)] (when (e/lit-nat? n) (e/lit-nat-val n)))
+      (when-let [[n] (const-app? x "Int.negSucc" 1)] (when (e/lit-nat? n) (-' -1 (e/lit-nat-val n))))
       (when-let [[ty n _] (const-app? x "OfNat.ofNat" 3)]
-        (when (and (= ty IntT) (e/lit-nat? n)) (long (e/lit-nat-val n))))
+        (when (and (= ty IntT) (e/lit-nat? n)) (e/lit-nat-val n)))
       (when-let [[ty _ inner] (const-app? x "Neg.neg" 3)]
-        (when (= ty IntT) (some-> (int-lit-val inner) -)))))
+        (when (= ty IntT) (some-> (int-lit-val inner) -')))))
 
 (defn- closed-vlong [x]
   (when-let [[e] (const-app? x "CljM.V.vlong" 1)]
@@ -479,7 +479,7 @@
         (= b base) (int-lit-val a)))
     (const-app? x "HSub.hSub" 6)
     (let [[_ _ _ _ a b] (const-app? x "HSub.hSub" 6)]
-      (when (= a base) (some-> (int-lit-val b) -)))
+      (when (= a base) (some-> (int-lit-val b) -')))
     :else nil))
 
 (defn- int-delta
@@ -496,16 +496,18 @@
           (e/fvar? b) (int-lit-val a)))
       (const-app? x "HSub.hSub" 6)
       (let [[_ _ _ _ a b] (const-app? x "HSub.hSub" 6)]
-        (when (e/fvar? a) (some-> (int-lit-val b) -)))
+        (when (e/fvar? a) (some-> (int-lit-val b) -')))
       :else nil)))
 
 (defn- quot-guard-expr
-  "Build `a-acc + Int.tdiv (a-cnt + c) denom = rhs`."
+  "Build `a-acc + Int.tdiv (c + a-cnt) denom = rhs` (putting positive literal `c` on the left
+   so Lean's `Nat.add` — structurally recursive on its second argument — never unfolds a huge
+   literal `c` during `whnf`)."
   [{:keys [denom rhs e-acc]} a-cnt a-acc c-off]
   (let [shifted (cond
                   (zero? c-off) a-cnt
-                  (pos? c-off) (int-add a-cnt (int-lit c-off))
-                  :else (int-sub a-cnt (int-lit (- c-off))))
+                  (pos? c-off) (int-add (int-lit c-off) a-cnt)
+                  :else (int-sub a-cnt (int-lit (-' c-off))))
         tdiv (e/app* (c "Int.tdiv") shifted denom)
         lhs (int-add a-acc tdiv)
         rhs' (if (zero-int? e-acc) rhs (int-add e-acc rhs))]
@@ -582,7 +584,7 @@
     (let [d-cnt (int-delta (nth (:args tm) (:p-cnt qspec)))
           d-acc (int-delta (nth (:args tm) (:p-acc qspec)))]
       (if (and (some? d-cnt) (some? d-acc))
-        (- c-parent d-cnt (* (:d qspec) d-acc))
+        (-' c-parent d-cnt (*' (:d qspec) d-acc))
         (:c0 qspec)))
     (:c0 qspec)))
 
