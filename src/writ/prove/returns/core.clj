@@ -49,16 +49,37 @@
   [i]
   (fn [{:keys [ctx tys]}] (readable-type? ctx (nth tys i 'Any))))
 
+(defn- bounded-int?
+  "Is integer term x of type ty guaranteed to lie in [lo, hi]?"
+  [ctx x ty lo hi]
+  (and (ty/integer-type? ty)
+       (or (= 'None ty)
+           (and (t/int-lit? x) (<= lo (second x) hi))
+           (and (or (and (= 'Nat ty) (<= lo 0)) (true-at? ctx [:call '<= [:lit lo] x]))
+                (true-at? ctx [:call '<= x [:lit hi]])))))
+
 (defn- long-int?
   "Is integer term x of type ty guaranteed to fit in a 64-bit signed Long,
-  as bit-shift-left and bit-shift-right require?"
+  as bit-shift-left, bit-shift-right, and repeat require?"
+  [ctx x ty]
+  (and (ty/integer-type? ty)
+       (or (and (= :call (head x)) (contains? '#{bit-shift-left bit-shift-right} (second x)))
+           (bounded-int? ctx x ty Long/MIN_VALUE Long/MAX_VALUE))))
+
+(defn- int32-int?
+  "Is integer term x of type ty guaranteed to fit in a 32-bit signed Int,
+  as nth requires?"
+  [ctx x ty]
+  (bounded-int? ctx x ty Integer/MIN_VALUE Integer/MAX_VALUE))
+
+(defn- drop-count?
+  "Is integer term x of type ty guaranteed to be at most Integer/MAX_VALUE,
+  as 2-arg drop requires on IDrop collections?"
   [ctx x ty]
   (and (ty/integer-type? ty)
        (or (= 'None ty)
-           (and (t/int-lit? x) (<= Long/MIN_VALUE (second x) Long/MAX_VALUE))
-           (and (= :call (head x)) (contains? '#{bit-shift-left bit-shift-right} (second x)))
-           (and (or (= 'Nat ty) (true-at? ctx [:call '<= [:lit Long/MIN_VALUE] x]))
-                (true-at? ctx [:call '<= x [:lit Long/MAX_VALUE]])))))
+           (and (t/int-lit? x) (<= (second x) Integer/MAX_VALUE))
+           (true-at? ctx [:call '<= x [:lit Integer/MAX_VALUE]]))))
 
 (defn- long-ints? [{:keys [ctx args tys]}]
   (every? true? (map #(long-int? ctx %1 %2) args tys)))
@@ -77,11 +98,14 @@
   (let [[x i] args, [ty i-ty] tys]
     (case (count args)
       2 (cond (not (ty/integer-type? i-ty)) false
-              (= 'Nil ty) true
+              (= 'Nil ty) (int32-int? ctx i i-ty)
               (ty/sequence? ty) (and (true-at? ctx [:call '<= [:lit 0] i])
-                                     (true-at? ctx [:call '< i [:call 'count x]]))
+                                     (true-at? ctx [:call '< i [:call 'count x]])
+                                     (if (and (= :call (head x)) (contains? '#{range repeat} (second x)))
+                                       (int32-int? ctx i i-ty)
+                                       (not (true-at? ctx [:call '< [:lit Integer/MAX_VALUE] i]))))
               :else (part? ctx x i ty))
-      3 (and (ty/integer-type? i-ty) (or (ty/sequence? ty) (ty/data? (:tenv ctx) ty)))
+      3 (and (int32-int? ctx i i-ty) (or (ty/sequence? ty) (ty/data? (:tenv ctx) ty)))
       false)))
 
 (defn- vector-valued?
@@ -325,9 +349,6 @@
     (entries '[keys vals] (both (arity 1) (argument 0 ty/mapping?)))
     (entries '[key val] (both (arity 1) (argument 0 ty/entry-type?)))
     (entries '[hash-map array-map] #(even? (count (:args %))))
-    (entries '[take drop] (fn [{:keys [args tys]}]
-                            (or (= 1 (count args))
-                                (and (= 2 (count args)) (ty/integer-type? (first tys)) (ty/collection? (second tys))))))
     (entries '[map filter remove keep]
              (fn [{:keys [args tys] :as call}]
                (or (= 1 (count args))
@@ -335,6 +356,14 @@
     (entries '[mapv filterv every? some not-any?]
              (both (arity 2) (argument 1 ty/collection?) over-elements))
     {'distinct (fn [{:keys [args] :as call}] (or (= 0 (count args)) (and (= 1 (count args)) (readable? call))))
+     'take (fn [{:keys [args tys]}]
+             (or (= 1 (count args))
+                 (and (= 2 (count args)) (ty/integer-type? (first tys)) (ty/collection? (second tys)))))
+     'drop (fn [{:keys [ctx args tys]}]
+             (or (= 1 (count args))
+                 (and (= 2 (count args))
+                      (drop-count? ctx (first args) (first tys))
+                      (ty/collection? (second tys)))))
      'nth nth-returns?
      'subvec subvec-returns?
      'get (arity 2 3)
@@ -357,7 +386,8 @@
      'keyword keyword-returns?
      'name (both (arity 1) (argument 0 #(contains? '#{String Keyword Symbol None} %)))
      'range (both (arity 1 2) integers?)
-     'repeat (both (arity 2) (argument 0 ty/integer-type?))
+     'repeat (fn [{:keys [ctx args tys]}]
+               (and (= 2 (count args)) (long-int? ctx (first args) (first tys))))
      'sort (both (arity 1) (argument 0 ty/sequence?)
                  (argument 0 #(contains? '#{Int Nat String Keyword None} (ty/elem %))))
      'sort-by sort-by-returns?

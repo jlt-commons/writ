@@ -1284,14 +1284,17 @@ The manifest covers these parts of an end-to-end code claim:
   (so `disj`, `key`/`val` on `MapEntry` values, and map targets of `into`
   are checked soundly without conflating plain 2-tuples or non-vector
   sequences) and `comp`/`complement`/keyword fn application in
-  `writ.prove.returns.check` and `infer`. `bit-shift-left` and
-  `bit-shift-right` require both operands to be proven within signed 64-bit
-  `Long` range (literals, shift results, or terms with proven lower and
-  `<= Long/MAX_VALUE` upper bounds — `count` is not exempt because Jolt
-  computes exact `BigInt` lengths for large `range`s and throws on
-  out-of-range `BigInt` shift operands), `sort-by` validates comparator
-  eligibility independently of collection emptiness (since Jolt rejects
-  collection comparators before inspecting the input), and `subvec`
+  `writ.prove.returns.check` and `infer`. `bit-shift-left`, `bit-shift-right`,
+  and `repeat` require operands (and `repeat`'s count) to be proven within
+  signed 64-bit `Long` range (literals, shift results, or terms with proven
+  lower and `<= Long/MAX_VALUE` upper bounds — `count` is not exempt because
+  Jolt computes exact `BigInt` lengths for large `range`s and throws on
+  out-of-range `BigInt` shift operands and `repeat` counts); 2-arg `drop`
+  requires a count `<= Integer/MAX_VALUE` (Jolt's `IDrop` casts positive
+  counts to 32-bit `int`), and `nth` requires signed 32-bit `Int` indices
+  where unchecked by a materialized sequence's length. `sort-by` validates
+  comparator eligibility independently of collection emptiness (since Jolt
+  rejects collection comparators before inspecting the input), and `subvec`
   requires a proven vector value (`vector?` or vector-returning form) with
   in-bounds integer indices. `returns/types.clj`, `returns/infer.clj`,
   `returns/check.clj`, and `returns/core.clj` are repinned for this (#313).
