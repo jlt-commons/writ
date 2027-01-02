@@ -52,14 +52,36 @@
                   (filter (set params)))
         (t/subterms body)))
 
+(defn- group-counted
+  "{q #{param-index ...}} for each q in group: parameter indexes used in
+  arithmetic in q's body, or passed directly to a counted parameter of
+  another definition in group."
+  [defs group]
+  (let [init (into {} (for [q group
+                            :let [d (get defs q)
+                                  cs (counted d)]]
+                        [q (set (keep-indexed #(when (contains? cs %2) %1) (:params d)))]))
+        edges (for [q group
+                    :let [pidx (zipmap (:params (get defs q)) (range))]
+                    t (t/subterms (:body (get defs q)))
+                    :when (and (= :app (head t)) (contains? group (second t)))
+                    [j arg] (map-indexed vector (drop 2 t))
+                    :let [i (get pidx arg)]
+                    :when (some? i)]
+                [q i (second t) j])]
+    (loop [m init]
+      (let [m* (reduce (fn [acc [q i to j]]
+                         (if (contains? (get acc to) j) (update acc q conj i) acc))
+                       m edges)]
+        (if (= m* m) m (recur m*))))))
+
 (defn- demands
   "The types to ask the rule about a definition at, the least demanding
   first: none, those its signature declares, and an integer for each
-  parameter it counts with."
-  [sigs q d]
+  parameter it counts with (directly or through a group callee)."
+  [sigs q d count-idxs]
   (let [declared (mapv #(if (contains? '#{Nat Int} %) % 'Any) (:params (get sigs q)))
-        counts? (counted d)
-        counting (fn [ty] (mapv #(if (counts? %) ty 'Any) (:params d)))]
+        counting (fn [ty] (vec (map-indexed (fn [i _] (if (contains? count-idxs i) ty 'Any)) (:params d))))]
     [(mapv (constantly 'Any) (:params d))
      (if (= (count declared) (count (:params d))) declared (counting 'Int))
      (counting 'Int)
@@ -83,8 +105,9 @@
 (defn- ends-at
   "{q types} for the definitions of group, where each is shown to end at
   arguments of its types; nil when they are not."
-  [defs own shadow sigs group]
-  (let [asked (into {} (for [q group] [q (demands sigs q (get defs q))]))
+  [{:keys [defs own shadow sigs]} group]
+  (let [gcounted (group-counted defs group)
+        asked (into {} (for [q group] [q (demands sigs q (get defs q) (get gcounted q))]))
         fns-at (fn [i]
                  (for [q group
                        :let [{:keys [params body]} (:source (get defs q))]]
@@ -104,7 +127,8 @@
   [defs own sigs]
   (let [shadow (into #{} (remove namespace) (keys own))
         groups (into #{} (keep #(when (:body (get defs %)) (group-of defs %))) (keys defs))
-        ends (into {} (map #(ends-at defs own shadow sigs %)) groups)]
+        ctx {:defs defs :own own :shadow shadow :sigs sigs}
+        ends (into {} (map #(ends-at ctx %)) groups)]
     (into {} (for [[q d] defs]
                [q (cond-> (dissoc d :source)
                     (contains? ends q) (assoc :ends (get ends q)))]))))

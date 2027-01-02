@@ -1526,12 +1526,122 @@ The manifest covers these parts of an end-to-end code claim:
   then in both.
 
   `test/writ/prove_ends_test.clj` holds fns that loop, in each way the check
-  could miss, `prove_returns_test.clj` laws that are false where a hypothesis
-  or a lemma throws, and `prove_returns_cache_test.clj` fns redefined under
-  one cache. `prove_returns_fuzz_test.clj` draws terms from fixed seeds, runs
+  could miss, `prove_ends_fuzz_test.clj` draws seeded recursive definitions
+  and groups (direct integer, direct collection, 2- and 3-fn mutual recursion,
+  `loop`/`recur`, and higher-order callbacks) and runs every accepted fn,
+  lifted `$loop` helper, and call under a step budget across concrete sample
+  inputs (failing if any accepted lifted `$loop` helper escapes execution),
+  `prove_returns_test.clj`
+  laws that are false where a hypothesis or a lemma throws, and
+  `prove_returns_cache_test.clj` fns redefined under one cache.
+  `prove_returns_fuzz_test.clj` draws terms from fixed seeds, runs
   those said to return, holds each value to its type, and fails unless each
   core fn in the table was accepted in some of them. The fuzz found the
   wrong entries of the first versions; it cannot show there are none left.
+  Termination fuzzing (#313) also uncovered three bugs in the descent and
+  `:ends` checks, fixed in `writ.book`, `writ.check.descent`, `writ.check`, and
+  `writ.prove.ends` (all repinned): (1) `descent/at-least` now records a
+  compact `[:at-least c bound]` fact instead of materializing `(range m)`
+  tuples, preventing O(m) hangs/OOMs on large or BigInt literal bounds;
+  (2) `descent/check-nat-preservation!` verifies by greatest fixpoint that any
+  `Nat` parameter or loop binder relied on by a `zero?`-guarded descent stays
+  nonnegative across every loop init and recursive call/recur (closing a
+  soundness bug where a branch shrinking an earlier column passed a negative
+  or unguarded `(dec n)` to a `Nat` column); and (3) `check/check-groups!`
+  checks the same `Nat`-preservation fixpoint across mutually recursive calls
+  while `prove.ends/group-counted` propagates counted parameters across
+  in-group calls, preventing an unguarded passthrough caller from receiving
+  `:ends [Any]` when its mutual callee relies on `Nat` (which previously let
+  `goal-returns?` accept a looping `Int` call). Round 1 review hardening on
+  `writ.check.descent` and `writ.check` further tightened four invariants:
+  (a) `let` aliases are no longer pre-seeded into `:nat`/`:int` so `preserved-nats`,
+  `preserved-ints`, and `group-good-domain` revalidate `let` bindings dynamically
+  against the current fixpoint; (b) climbing edges are disabled in mutual-recursion
+  matrices (`:no-climb? true`) and single-fn calls cannot mix climbing and
+  decreasing (or mutate a climbing bound) on the same column; (c) all numeric
+  descent (both decreasing and climbing) requires an integer domain (`Int`/`Nat`
+  preserved across calls/loops or an explicit `integer?`/`int?`/`nat-int?`/
+  `pos-int?`/`neg-int?` guard), rejecting large-double fixed points like `1.0e30`
+  under `[Any]`; and (d) literal subtraction records a compact `[:num-range lo hi]`
+  need and uses promoting arithmetic (`inc'`, `dec'`, `+'`) so huge subtractions
+  and `Long/MAX_VALUE` bounds neither allocate `(range d)` nor overflow. Round 2
+  hardening further ensures: (e) climbing bounds stay unchanged across every
+  same-frame call at or after the climbing column (`check-climb-consistency!`);
+  (f) `(count xs)` climbing bounds resolve `xs` recursively through `:binds`
+  aliases (`resolve-alias-ref`) and reject non-ref expressions; (g) one-sided
+  coercions in `if-origin` are marked `:exact? false :coerced? true` and branch
+  predicate/bound/numeric facts require exact origins (`exact-origin?`) before
+  propagating integer or bound facts; and (h) defn-level `recur` inside a mutual
+  group is recorded as a self-edge in `*group-calls*` (`writ.check`) and
+  `group-terminates?` verifies via `self-edge-ok?` that an `:equal` self-edge
+  strictly decreases on another preserved diagonal parameter column. Round 3
+  hardening further ensures: (i) both `passed-unchanged?` and unchanged
+  earlier-column checks in `check-descent!` require exact origins
+  (`unchanged-origin?`) so one-sided coercions or rebuilt values cannot pass as
+  unchanged columns; (j) `walk-term` tracks frame-outer bindings (`outer`,
+  strictly enclosing the recursive frame plus unshadowed top-level non-dynamic
+  constant `def`s) and `passed-unchanged?` treats a bound ref outside `names`
+  as stable only when `(contains? outer n)`, rejecting inner `loop`/`let`
+  bounds recomputed inside the frame; (k) `test-facts*` requires binary arity
+  `(= 2 (count (:args test)))` before deriving negative equality facts for `=`
+  and `==`; and (l) `writ.book` tracks top-level non-dynamic constant `def`s
+  (`:const-nats`, `:const-ints`, `:const-defs`, excluding `^:dynamic` vars) so
+  constant integer bounds and loop inits such as `(def max-digits 11)` are
+  recognized when unshadowed by local parameters or binders. Round 4 hardening
+  further ensures: (m) `writ.check` (`walk-term` and `check-termination*`)
+  tracks enclosing local binders (`:local-binders`, excluding top-level
+  `:const-defs`) and filters shadowed enclosing locals (plus the named fn's
+  own name) out of `:const-nats`, `:const-ints`, and `:const-defs` before
+  calling `term-info` for each nested named `fn`, preventing a shadowed
+  parameter or `let`/`fn` local from being mistaken for a top-level constant
+  `def`; and (n) `writ.check.descent` (`place-proven?`, `lift-place-fact`)
+  propagates `:nonnil` upward to parent `:nonempty` only across an explicit
+  allowlist of projections whose non-nil return guarantees a non-empty parent
+  (`next`, `nnext`, `nthnext`, `butlast`, `first`, `second`, `last`, `peek`,
+  `ffirst`, `nth`, `get`, `pop`, `subvec`), never allowing `rest`, `drop`, or
+  `nthrest` (which return `()` on `nil` or `[]`) to prove a parent non-empty
+  or non-nil. Round 5 hardening further ensures: (o) `place-of` in
+  `writ.check.descent` requires `(exact-origin? o)` so inexact branch merges
+  such as `(if (nil? x) (rest x) x)` never derive `:nonnil` or `:nonempty`
+  place facts on `x`; (p) `writ.check` (`check-termination*`) passes
+  `(into (set shadow) flocals)` to `term-info` for nested named `fn`s so
+  captured core names (`dec`, `rest`, `pos?`, etc.) are shadowed in `:bound`
+  and never treated as `clojure.core` ops; and (q) `writ.check.descent` tracks
+  `:finite-used` whenever `proven?` relies on `(:finite info)` (and propagates
+  `:strict-finite` in mutual-recursion matrices), stops pre-seeding `let`
+  aliases into `:finite`, and verifies finiteness preservation by greatest
+  fixpoint (`preserved-deep-finites` / `deep-finite-expr?` for hereditarily
+  finite values read by element/field projections, and `preserved-finites` /
+  `finite-expr?` for shallow finite collections in both `check-nat-preservation!`
+  and `check-group-nats!` via `group-good-domain`),
+  rejecting any loop, recursive fn, or mutual group that rebinds a finite
+  collection column to a potentially infinite expression such as `(range)`,
+  `(repeat x)`, `(iterate ...)`, `(cycle ...)`, `(repeatedly ...)`, or an
+  unknown call; in `deep-call-rules`, `keep` is kept shallow-only (in
+  `finite-call-rules`, since its callback can return infinite collections) and
+  unary `min`/`max` require a deep-finite operand (since 1-arg `min`/`max`
+  return their argument unchanged in Clojure/Jolt rather than coercing to a
+  number). Round 7b hardening further ensures: (r) `if-origin` in
+  `writ.check.descent` computes `:nonnil-safe?` and `:nonempty-safe?` by
+  requiring `lift-place-fact` to succeed on both branch suffixes from
+  non-rebuilt, non-coerced zero-net origins, letting `nonnil-place-of` and
+  `nonempty-place-of` soundly propagate `:nonnil`/`:nonempty` across tag-read
+  merges like `(if (vector? g) (first g) g)` while keeping `exact-origin?`
+  strictly for `:int`, `:nat`, `:pos`, `:nonzero`, `:eq`, `:at-least`,
+  `:below`, unchanged columns, and climbing bounds (and still rejecting
+  `rest`-merged `:nonnil` tests); (s) `deep-ref?`, `finite-expr?`, and
+  `group-call-entry` in `writ.check.descent` (and overlap/cycle/fn-reuse
+  checks in `writ.check`) never strip external namespaces with `qname-of`
+  when matching local parameters or binders; and (t) `writ.check/normalize-names`
+  (implemented in pinned `writ.check.names`) tracks lexical bindings (`defn`,
+  `fn`, `let`, `loop`, `if-let`, `when-let`, `if-some`, `when-some`,
+  `when-first`, `with-open`, `for`, `doseq`, `dotimes`, `letfn`, `catch`,
+  `match`, `forall`, `exists`, with destructuring) so a same-namespace
+  qualified symbol whose simple name is shadowed by an enclosing local stays
+  qualified (`ns/x`, not `x`), while `writ.book`, `writ.defn`, `writ.check`
+  (`names?`, `group-member?`, `check-names`, `check-local-cycles`), and
+  `writ.types` (`sig-of`) recognize kept same-ns qualified globals and
+  self-calls via `:ns-name`.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected
