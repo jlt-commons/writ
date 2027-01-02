@@ -662,7 +662,8 @@
 
 (defn- check-termination*
   [nm params body-ast {:keys [marked? shadow measures requires] :as opts}]
-  (let [info (assoc (term-info params body-ast shadow opts) :nat-used (atom #{}) :int-used (atom #{}) :nat-calls (atom []))
+  (let [info (assoc (term-info params body-ast shadow opts)
+                    :nat-used (atom #{}) :int-used (atom #{}) :finite-used (atom #{}) :nat-calls (atom []))
         top-outer (:const-defs info)
         top-locals (set (mapcat #(map qname-of (l/binding-names %)) (filter some? params)))
         named-envs (atom {})
@@ -682,8 +683,8 @@
             {:keys [outer locals]} (get @named-envs f {:outer top-outer :locals #{}})
             fouter (reduce disj outer (conj fps fname))
             flocals (conj locals fname)
-            finfo (assoc (term-info (:params f) (:body f) shadow (filter-const-opts opts flocals))
-                         :nat-used (atom #{}) :int-used (atom #{}) :nat-calls (atom []))]
+            finfo (assoc (term-info (:params f) (:body f) (into (set shadow) flocals) (filter-const-opts opts flocals))
+                         :nat-used (atom #{}) :int-used (atom #{}) :finite-used (atom #{}) :nat-calls (atom []))]
         (walk-term (:body f)
                    {:nm fname :self (:name f) :self-params (:params f) :self-outer fouter
                     :in-scope (into fouter fps) :local-binders (into flocals fps) :marked? true :info finfo}

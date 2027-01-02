@@ -216,9 +216,11 @@
        (zero? (:net o 0)) (empty? (:path o))))
 
 (defn- place-of
-  "The place a fact about `o`'s value is about: its column, or [c path]."
+  "The place a fact about `o`'s value is about: its column, or [c path].
+  Requires an exact origin so inexact branch merges never derive :nonnil or
+  :nonempty facts on a column."
   [o]
-  (when (and o (not (:rebuilt? o)) (not (:coerced? o)))
+  (when (exact-origin? o)
     (if (empty? (:path o)) (:col o) [(:col o) (:path o)])))
 
 (declare test-facts*)
@@ -321,10 +323,6 @@
 
 (defn- col-of [e info stop] (place-of (origin e info stop)))
 
-(defn- exact-col-of [e info stop]
-  (let [o (origin e info stop)]
-    (when (exact-origin? o) (place-of o))))
-
 (defn- at-least
   "e >= m: column c is at least (+' k m), so c minus j is positive for
   every j below (+' k m)."
@@ -380,24 +378,23 @@
   "test-facts for a test that is not an and, an or or a comparison's bound."
   [test info stop]
   (let [col (fn [e] (col-of e info stop))
-        exact-col (fn [e] (exact-col-of e info stop))
         h (core-head test info)
         [a b] (:args test)]
     (case h
       zero? [#{} (num-fact :nonzero a info stop)]
       pos? [(num-fact :pos a info stop) #{}]
       (integer? int? neg-int?)
-      [(into (one-fact :int (exact-col a)) (one-fact :nonnil (exact-col a))) #{}]
+      [(into (one-fact :int (col a)) (one-fact :nonnil (col a))) #{}]
       nat-int?
-      [(into (one-fact :int (exact-col a))
-             (into (one-fact :nat (exact-col a)) (one-fact :nonnil (exact-col a)))) #{}]
+      [(into (one-fact :int (col a))
+             (into (one-fact :nat (col a)) (one-fact :nonnil (col a)))) #{}]
       pos-int?
-      [(into (one-fact :int (exact-col a))
-             (into (num-fact :pos a info stop) (one-fact :nonnil (exact-col a)))) #{}]
+      [(into (one-fact :int (col a))
+             (into (num-fact :pos a info stop) (one-fact :nonnil (col a)))) #{}]
       (= ==) (if (= 2 (count (:args test))) (eq-facts a b info stop) no-facts)
       (< > <= >=) (literal-bound-facts h test info stop)
-      (seq not-empty) [(one-fact :nonempty (exact-col a)) #{}]
-      empty? [#{} (one-fact :nonempty (exact-col a))]
+      (seq not-empty) [(one-fact :nonempty (col a)) #{}]
+      empty? [#{} (one-fact :nonempty (col a))]
       nil? [#{} (one-fact :nonnil (col a))]
       (some? coll? map? vector? seq? sequential? list? set? string? contains?)
       [(one-fact :nonnil (col a)) #{}]
@@ -515,10 +512,12 @@
         :empty (place-proven? #{:nonempty} c p facts)
         :nil (place-proven? #{:nonnil :nonempty} c p facts)
         ;; below the column, only reads that keep a collection finite
-        :finite (and (contains? (:finite info) c)
-                     (every? #(contains? finite-reads (first %)) p))))))
+        :finite (when (and (contains? (:finite info) c)
+                           (every? #(contains? finite-reads (first %)) p))
+                  (when-let [u (:finite-used info)] (swap! u conj c))
+                  true)))))
 
-(declare nat-expr? int-expr?)
+(declare nat-expr? int-expr? deep-finite-expr? finite-expr?)
 
 (defn- nat-invoke? [t facts info nats]
   (let [h (core-head t info)
@@ -612,26 +611,194 @@
             bad (into (set drop-init) drop-call)]
         (if (empty? bad) nats (recur (reduce disj nats bad)))))))
 
-(defn preserved-ints
-  "The subset of (:int info) that stays an integer across every loop init
-  and every recorded recursive call or recur in (:nat-calls info)."
-  [info]
+(defn- preserved-domain
+  "Greatest fixpoint of `init-set` preserved across every loop init and
+  every recorded recursive call or recur in (:nat-calls info)."
+  [info init-set expr-fn]
   (let [calls (some-> (:nat-calls info) deref)
         loop-inits (:loop-inits info)]
-    (loop [ints (into (or (:int info) #{}) (:nat info))]
+    (loop [dom init-set]
       (let [drop-init (keep (fn [[b init]]
-                              (when (and (contains? ints b)
-                                         (not (int-expr? init #{} info ints)))
+                              (when (and (contains? dom b)
+                                         (not (expr-fn init #{} info dom)))
                                 b))
                             loop-inits)
             drop-call (for [{:keys [names args facts]} calls
                             [j a] (map-indexed vector args)
                             :let [c (nth names j nil)]
-                            :when (and c (contains? ints c)
-                                       (not (int-expr? a facts info ints)))]
+                            :when (and c (contains? dom c)
+                                       (not (expr-fn a facts info dom)))]
                         c)
             bad (into (set drop-init) drop-call)]
-        (if (empty? bad) ints (recur (reduce disj ints bad)))))))
+        (if (empty? bad) dom (recur (reduce disj dom bad)))))))
+
+(defn preserved-ints
+  "The subset of (:int info) that stays an integer across every loop init
+  and every recorded recursive call or recur in (:nat-calls info)."
+  [info]
+  (preserved-domain info (into (or (:int info) #{}) (:nat info)) int-expr?))
+
+(defn- finite-range? [args _fin? int?]
+  (case (count args)
+    1 (int? (first args))
+    2 (and (int? (first args)) (int? (second args)))
+    3 (and (int? (first args)) (int? (second args))
+           (let [s (lit-val (nth args 2))]
+             (and (integer? s) (not (zero? s)))))
+    false))
+
+(let [always (fn [_ _ _] true)
+      unary (fn [args ok? _] (and (= 1 (count args)) (ok? (first args))))
+      second-arg (fn [args ok? _] (and (= 2 (count args)) (ok? (second args))))
+      first-of-2 (fn [args ok? _] (and (= 2 (count args)) (ok? (first args))))
+      first-at-least-1 (fn [args ok? _] (and (<= 1 (count args)) (ok? (first args))))
+      all-args (fn [args ok? _] (every? ok? args))
+      any-rest (fn [args ok? _] (and (<= 2 (count args)) (boolean (some ok? (rest args)))))
+      lookup (fn [args ok? _]
+               (let [n (count args)]
+                 (and (<= 2 n 3) (ok? (first args)) (or (= 2 n) (ok? (nth args 2))))))
+      shared (merge
+              (zipmap '[seq vec set rest next nnext butlast pop distinct reverse vals keys] (repeat unary))
+              (zipmap '[drop filter filterv remove keep take-while drop-while] (repeat second-arg))
+              (zipmap '[nthrest nthnext] (repeat first-of-2))
+              {'range finite-range?
+               'subvec (fn [args ok? _] (and (<= 2 (count args) 3) (ok? (first args))))
+               'sort (fn [args ok? _] (and (<= 1 (count args) 2) (ok? (last args))))
+               'sort-by (fn [args ok? _] (and (<= 2 (count args) 3) (ok? (last args))))
+               'into (fn [args ok? _] (and (<= 1 (count args) 2) (every? ok? args)))})]
+  (def ^:private deep-call-rules
+    (merge shared
+           (zipmap '[count inc dec + - * quot rem mod min max] (repeat always))
+           (zipmap '[first second last peek ffirst] (repeat unary))
+           (zipmap '[nth get get-in] (repeat lookup))
+           (zipmap '[vector list hash-set hash-map array-map sorted-set sorted-map
+                     conj cons assoc dissoc disj concat merge zipmap]
+                   (repeat all-args))
+           {'repeat (fn [args ok? int?] (and (= 2 (count args)) (int? (first args)) (ok? (second args))))
+            'take second-arg}))
+  (def ^:private finite-call-rules
+    (merge shared
+           (zipmap '[vector list hash-set hash-map array-map sorted-set sorted-map] (repeat always))
+           (zipmap '[assoc dissoc disj] (repeat first-at-least-1))
+           (zipmap '[concat merge] (repeat all-args))
+           (zipmap '[map mapv] (repeat any-rest))
+           {'cons second-arg
+            'repeat (fn [args _ int?] (and (= 2 (count args)) (int? (first args))))
+            'take (fn [args ok? int?] (and (= 2 (count args)) (or (ok? (second args)) (int? (first args)))))
+            'conj (fn [args ok? _] (or (zero? (count args)) (ok? (first args))))
+            'zipmap (fn [args ok? _] (and (= 2 (count args)) (or (ok? (first args)) (ok? (second args)))))
+            'merge-with (fn [args ok? _] (and (<= 1 (count args)) (every? ok? (rest args))))})))
+
+(defn- branch-domain?
+  "Evaluate `expr-fn` across :do, :let, :if, and :case AST nodes."
+  [expr-fn t info {:keys [facts dom]}]
+  (case (:op t)
+    :do (expr-fn (:ret t) facts info dom)
+    :let (let [[info' dom']
+               (reduce (fn [[inf d] [b init]]
+                         (let [bn (qname-of b)
+                               inf' (update inf :binds dissoc bn)]
+                           [inf' (if (expr-fn init facts inf d) (conj d bn) (disj d bn))]))
+                       [info dom] (:bindings t))]
+           (expr-fn (:body t) facts info' dom'))
+    :if (let [[ft fe] (test-facts (:test t) info dom)]
+          (and (expr-fn (:then t) (into facts ft) info dom)
+               (expr-fn (:else t) (into facts fe) info dom)))
+    :case (and (every? #(expr-fn (:body %) facts info dom) (:clauses t))
+               (or (nil? (:default t)) (expr-fn (:default t) facts info dom)))
+    false))
+
+(defn- deep-invoke? [t facts info deeps]
+  (let [h (core-head t info)
+        args (:args t)
+        n (count args)
+        deep? #(deep-finite-expr? % facts info deeps)
+        ints (into (or (:int info) #{}) (:nat info))
+        int? #(int-expr? % facts info ints)]
+    (if (and (keyword? (lit-val (:fn t))) (<= 1 n 2))
+      (and (deep? (first args)) (or (= 1 n) (deep? (second args))))
+      (if-let [rule (get deep-call-rules h)]
+        (boolean (rule args deep? int?))
+        false))))
+
+(defn- deep-ref? [t facts info deeps]
+  (let [n (qname-of (:name t))]
+    (or (contains? deeps n)
+        (contains? (:int info) n)
+        (contains? (:nat info) n)
+        (and (contains? (:const-ints info) n)
+             (not (contains? (:loops info) n))
+             (not (contains? (:binds info) n)))
+        (when-let [init (and (not (contains? (:loops info) n))
+                             (get (:binds info) n))]
+          (deep-finite-expr? init facts (update info :binds dissoc n) deeps)))))
+
+(defn deep-finite-expr?
+  "Whether AST node `t` is guaranteed to evaluate to a hereditarily finite
+  value (no infinite lazy seq anywhere inside), assuming every name in `deeps`
+  holds one and `facts` hold."
+  [t facts info deeps]
+  (case (:op t)
+    :lit true
+    (:vec :set) (every? #(deep-finite-expr? % facts info deeps) (:items t))
+    :map (and (every? #(deep-finite-expr? % facts info deeps) (:keys t))
+              (every? #(deep-finite-expr? % facts info deeps) (:vals t)))
+    :ref (deep-ref? t facts info deeps)
+    :invoke (deep-invoke? t facts info deeps)
+    (branch-domain? deep-finite-expr? t info {:facts facts :dom deeps})))
+
+(defn- finite-invoke? [t facts info finites]
+  (let [h (core-head t info)
+        args (:args t)
+        n (count args)
+        fin? #(finite-expr? % facts info finites)
+        deeps (or (:deep-finites info) #{})
+        deep? #(deep-finite-expr? % facts info deeps)
+        ints (into (or (:int info) #{}) (:nat info))
+        int? #(int-expr? % facts info ints)]
+    (cond
+      (and (keyword? (lit-val (:fn t))) (<= 1 n 2))
+      (and (deep? (first args)) (or (= 1 n) (fin? (second args))))
+
+      (and (contains? '#{get get-in nth} h) (<= 2 n 3))
+      (and (deep? (first args)) (or (= 2 n) (fin? (nth args 2))))
+
+      (and (contains? '#{first second last peek ffirst} h) (= 1 n))
+      (deep? (first args))
+
+      :else (if-let [rule (get finite-call-rules h)]
+              (boolean (rule args fin? int?))
+              false))))
+
+(defn finite-expr?
+  "Whether AST node `t` is guaranteed to evaluate to a finite collection (or
+  nil), assuming every name in `finites` holds one and `facts` hold."
+  [t facts info finites]
+  (case (:op t)
+    :lit (let [v (:val t)] (or (nil? v) (string? v) (coll? v)))
+    (:vec :map :set) true
+    :ref (let [n (qname-of (:name t))]
+           (or (contains? finites n)
+               (when-let [init (and (not (contains? (:loops info) n))
+                                    (get (:binds info) n))]
+                 (finite-expr? init facts (update info :binds dissoc n) finites))))
+    :invoke (finite-invoke? t facts info finites)
+    (branch-domain? finite-expr? t info {:facts facts :dom finites})))
+
+(defn preserved-deep-finites
+  "The subset of (:deep-finites info) that stays hereditarily finite across
+  every loop init and every recorded recursive call or recur in (:nat-calls info)."
+  [info]
+  (let [info* (assoc info :int (preserved-ints info) :nat #{})]
+    (preserved-domain info* (or (:deep-finites info) #{}) deep-finite-expr?)))
+
+(defn preserved-finites
+  "The subset of (:finite info) that stays a finite collection across every
+  loop init and every recorded recursive call or recur in (:nat-calls info)."
+  [info]
+  (let [info* (assoc info :int (preserved-ints info) :nat #{}
+                     :deep-finites (preserved-deep-finites info))]
+    (preserved-domain info* (or (:finite info) #{}) finite-expr?)))
 
 (declare passed-unchanged?)
 
@@ -656,9 +823,9 @@
               (fail! "recursive call modifies climbing bound `" (display r) "`"))))))))
 
 (defn check-nat-preservation!
-  "Every column whose Nat or Int type was relied on must stay Nat/Int across
-  every loop init and recursive call, and no column may mix climbing with
-  decreasing."
+  "Every column whose Nat, Int, or finite-collection domain was relied on must
+  stay in that domain across every loop init and recursive call, and no column
+  may mix climbing with decreasing."
   [info]
   (check-climb-consistency! info)
   (when-let [used (seq (some-> (:nat-used info) deref))]
@@ -672,18 +839,26 @@
       (doseq [c (sort-by str used)]
         (when-not (contains? good c)
           (fail! "recursive call does not preserve integer `" (display c)
-                 "`, which another call relies on for numeric descent"))))))
+                 "`, which another call relies on for numeric descent")))))
+  (when-let [used (seq (some-> (:finite-used info) deref))]
+    (let [good (preserved-finites info)]
+      (doseq [c (sort-by str used)]
+        (when-not (contains? good c)
+          (fail! "recursive call does not preserve finite collection `" (display c)
+                 "`, which another call relies on for collection descent"))))))
 
 (declare check-descent!)
 
 (defn strict-descent
-  "Returns {:nat? bool :int? bool} when arg descends at param i (without
-  climbing), or nil if it does not descend."
+  "Returns {:nat? bool :int? bool :finite? bool} when arg descends at param i
+  (without climbing), or nil if it does not descend."
   [{:keys [nm params arg i facts info]}]
   (let [nat-used (atom #{})
         int-used (atom #{})
+        finite-used (atom #{})
         dinfo (assoc (dissoc info :nat-calls)
-                     :nat-used nat-used :int-used int-used :no-climb? true)
+                     :nat-used nat-used :int-used int-used
+                     :finite-used finite-used :no-climb? true)
         args (assoc (mapv (fn [p] {:op :ref :name p}) params) i arg)
         p (qname-of (nth params i))]
     (when (try (check-descent! {:nm nm :args args :names (mapv qname-of params)
@@ -691,12 +866,31 @@
                true
                (catch clojure.lang.ExceptionInfo _ false))
       {:nat? (contains? @nat-used p)
-       :int? (contains? @int-used p)})))
+       :int? (contains? @int-used p)
+       :finite? (contains? @finite-used p)})))
+
+(defn- restrict-domain-info [info k dropped {:keys [from from-params good-ints good-deeps]}]
+  (let [drop-of (fn [dom] (keep-indexed #(when-not (contains? dom [from %1]) %2) from-params))]
+    (case k
+      :int (-> info
+               (update :int #(reduce disj % dropped))
+               (update :nat #(reduce disj % dropped)))
+      :nat (update info :nat #(reduce disj % dropped))
+      :deep-finites (let [info' (cond-> (update info :deep-finites #(reduce disj % dropped))
+                                  good-ints (-> (update :int #(reduce disj % (drop-of good-ints)))
+                                                (update :nat #(reduce disj % (drop-of good-ints)))))]
+                      (assoc info' :int (preserved-ints info') :nat #{}))
+      :finite (let [info' (cond-> (update info :finite #(reduce disj % dropped))
+                            good-ints (-> (update :int #(reduce disj % (drop-of good-ints)))
+                                          (update :nat #(reduce disj % (drop-of good-ints))))
+                            good-deeps (update :deep-finites #(reduce disj % (drop-of good-deeps))))]
+                (assoc info' :int (preserved-ints info') :nat #{}
+                       :deep-finites (preserved-deep-finites info'))))))
 
 (defn- group-good-domain
   "Greatest fixpoint of #{[fn-name param-idx]} preserved across all calls in es
-  for domain key k (:nat or :int)."
-  [fn-infos es {:keys [k preserved-fn expr-fn]}]
+  for domain key k (:nat, :int, :deep-finites, or :finite)."
+  [fn-infos es {:keys [k preserved-fn expr-fn good-ints good-deeps]}]
   (let [init (into #{} (for [[m {:keys [params info]}] fn-infos
                              [i p] (map-indexed vector params)
                              :when (contains? (get info k) p)]
@@ -705,11 +899,9 @@
       (let [bad (into #{}
                       (for [{:keys [from to from-params args facts info]} es
                             :let [dropped (keep-indexed #(when-not (contains? dom [from %1]) %2) from-params)
-                                  info' (if (= :int k)
-                                          (-> info
-                                              (update :int #(reduce disj % dropped))
-                                              (update :nat #(reduce disj % dropped)))
-                                          (update info :nat #(reduce disj % dropped)))
+                                  info' (restrict-domain-info info k dropped
+                                                              {:from from :from-params from-params
+                                                               :good-ints good-ints :good-deeps good-deeps})
                                   local (preserved-fn info')]
                             [j a] (map-indexed vector args)
                             :when (and (contains? dom [to j])
@@ -718,20 +910,29 @@
         (if (empty? bad) dom (recur (reduce disj dom bad)))))))
 
 (defn check-group-nats!
-  "Compute the greatest fixpoints of #{[fn-name param-idx]} preserved as Nat
-  and Int across all calls in es, verify each member's own descents under that
-  restriction, and return {:nats ... :ints ...}."
+  "Compute the greatest fixpoints of #{[fn-name param-idx]} preserved as Nat,
+  Int, and finite collections across all calls in es, verify each member's own
+  descents under that restriction, and return {:nats ... :ints ... :finites ...}."
   [es]
   (let [fn-infos (into {} (map (fn [e] [(:from e) {:params (:from-params e) :info (:info e)}])) es)
         good-nats (group-good-domain fn-infos es {:k :nat :preserved-fn preserved-nats :expr-fn nat-expr?})
-        good-ints (group-good-domain fn-infos es {:k :int :preserved-fn preserved-ints :expr-fn int-expr?})]
+        good-ints (group-good-domain fn-infos es {:k :int :preserved-fn preserved-ints :expr-fn int-expr?})
+        good-deeps (group-good-domain fn-infos es {:k :deep-finites :preserved-fn preserved-deep-finites
+                                                   :expr-fn deep-finite-expr? :good-ints good-ints})
+        good-finites (group-good-domain fn-infos es {:k :finite :preserved-fn preserved-finites
+                                                     :expr-fn finite-expr? :good-ints good-ints
+                                                     :good-deeps good-deeps})]
     (doseq [[m {:keys [params info]}] fn-infos
             :let [drop-nat (keep-indexed #(when-not (contains? good-nats [m %1]) %2) params)
-                  drop-int (keep-indexed #(when-not (contains? good-ints [m %1]) %2) params)]]
+                  drop-int (keep-indexed #(when-not (contains? good-ints [m %1]) %2) params)
+                  drop-deep (keep-indexed #(when-not (contains? good-deeps [m %1]) %2) params)
+                  drop-fin (keep-indexed #(when-not (contains? good-finites [m %1]) %2) params)]]
       (check-nat-preservation! (-> info
                                    (update :nat #(reduce disj % drop-nat))
-                                   (update :int #(reduce disj % drop-int)))))
-    {:nats good-nats :ints good-ints}))
+                                   (update :int #(reduce disj % drop-int))
+                                   (update :deep-finites #(reduce disj % drop-deep))
+                                   (update :finite #(reduce disj % drop-fin)))))
+    {:nats good-nats :ints good-ints :finites good-finites}))
 
 (defn group-call-entry
   "Build a *group-calls* entry for a call from `self` to `callee`."
@@ -747,6 +948,7 @@
      :from-params (mapv qname-of params) :args args :facts facts :info info
      :strict-nat (into #{} (keep (fn [[ij k]] (when (and (map? k) (:nat? k)) ij))) entries)
      :strict-int (into #{} (keep (fn [[ij k]] (when (and (map? k) (:int? k)) ij))) entries)
+     :strict-finite (into #{} (keep (fn [[ij k]] (when (and (map? k) (:finite? k)) ij))) entries)
      :matrix (into {} (map (fn [[ij k]] [ij (if (= :equal k) :equal :strict)])) entries)}))
 
 (defn- acyclic?
@@ -762,33 +964,36 @@
   "A self-edge `from == to` that keeps `d(from)` `:equal` must still strictly
   decrease on some other diagonal parameter column of `from` whose domain is
   preserved across the group."
-  [{:keys [from matrix strict-nat strict-int]} di good-nats good-ints]
+  [{:keys [from matrix strict-nat strict-int strict-finite]} di {:keys [nats ints finites]}]
   (or (= :strict (get matrix [di di]))
       (boolean
        (some (fn [[[i j] kind]]
                (and (= i j) (not= i di) (= :strict kind)
-                    (or (not (contains? strict-nat [i j])) (contains? good-nats [from i]))
-                    (or (not (contains? strict-int [i j])) (contains? good-ints [from i]))))
+                    (or (not (contains? strict-nat [i j])) (contains? nats [from i]))
+                    (or (not (contains? strict-int [i j])) (contains? ints [from i]))
+                    (or (not (contains? strict-finite [i j])) (contains? finites [from i]))))
              matrix))))
 
 (defn group-terminates?
   "Whether a mutually recursive group `members` with calls `es` and parameter
   counts `nparams` admits a valid choice of one parameter per member."
   [members es nparams]
-  (let [{good-nats :nats good-ints :ints} (check-group-nats! es)
+  (let [{good-nats :nats good-ints :ints good-finites :finites :as domains} (check-group-nats! es)
         space (reduce * 1 (map #(nparams % 0) members))
         choices (reduce (fn [acc m] (for [c acc, i (range (nparams m 0))] (assoc c m i)))
                         [{}] members)
         ok? (fn [d]
-              (and (every? (fn [{:keys [from to matrix strict-nat strict-int] :as edge}]
+              (and (every? (fn [{:keys [from to matrix strict-nat strict-int strict-finite] :as edge}]
                              (let [ij [(d from) (d to)]]
                                (and (contains? matrix ij)
                                     (or (not (contains? strict-nat ij))
                                         (contains? good-nats [from (d from)]))
                                     (or (not (contains? strict-int ij))
                                         (contains? good-ints [from (d from)]))
+                                    (or (not (contains? strict-finite ij))
+                                        (contains? good-finites [from (d from)]))
                                     (or (not= from to)
-                                        (self-edge-ok? edge (d from) good-nats good-ints)))))
+                                        (self-edge-ok? edge (d from) domains)))))
                            es)
                    (acyclic? (for [{:keys [from to matrix]} es
                                    :when (and (not= from to) (= :equal (get matrix [(d from) (d to)])))]
@@ -921,63 +1126,33 @@
            (and (symbol? t) (contains? tenv t) (not (:tvar (get tenv t))))
            (and (seq? t) (contains? tenv (first t))))))
 
-(defn- finite-copy?
-  "A copy of a finite collection (a name in s), or what a collection fn
-  makes of one, is finite: (rest xs), (drop 2 xs), (filter p xs), ..."
-  [init s]
-  (let [h (when (= :invoke (:op init)) (core-head init {:bound #{}}))
-        args (:args init)
-        coll (case h
-               (seq vec rest next nnext butlast pop distinct reverse vals keys)
-               (when (= 1 (count args)) (first args))
-               (drop filter remove keep take-while drop-while sort sort-by)
-               (when (<= 1 (count args)) (last args))
-               ;; a part of a value: every value of a type is
-               ;; finite, only code makes an endless seq
-               (get get-in) (first args)
-               map (when (<= 2 (count args)) (some #(when (finite-copy? % s) %) (rest args)))
-               (nthrest nthnext subvec) (first args)
-               nil)]
-    (cond
-      coll (finite-copy? coll s)
-      ;; a collection the code writes out
-      (contains? #{:vec :set :map} (:op init)) true
-      (coll? (lit-val init)) true
-      ;; (:lots stock), a field of a finite value
-      (and (= :invoke (:op init)) (keyword? (lit-val (:fn init))) (= 1 (count args)))
-      (finite-copy? (first args) s)
-      (ref? init) (contains? s (qname-of (:name init)))
-      :else false)))
-
 (defn- note-let!
   "Record a let's bindings in the term-info atoms in st. Let aliases are not
-  pre-seeded into :nat/:int so fixpoint checks revalidate them dynamically."
-  [{:keys [binds finite]} n]
+  pre-seeded into :nat/:int/:finite so fixpoint checks revalidate them dynamically."
+  [{:keys [binds]} n]
   (doseq [[b init] (:bindings n)]
-    (swap! binds assoc b init)
-    ;; (let [lots (sort-by :expires (vals m))] (loop [lots lots] ...))
-    (when (finite-copy? init @finite)
-      (swap! finite conj (qname-of b)))))
+    (swap! binds assoc b init)))
 
 (defn- loop-source
   "The name a macro's loop binder walks, seen through (seq x) or (vec x)."
-  [init]
+  [init bound]
   (let [x (if (and (= :invoke (:op init)) (= 1 (count (:args init)))
-                   (contains? '#{seq vec} (core-head init {:bound #{}})))
+                   (contains? '#{seq vec} (core-head init {:bound bound})))
             (first (:args init))
             init)]
     (when (ref? x) (:name x))))
 
 (defn- note-loop!
   "Record a loop's bindings in the term-info atoms in st."
-  [{:keys [binds loops loop-inits sources nat int finite const-nats const-ints]} n tenv]
+  [{:keys [binds loops loop-inits sources nat int finite deep-finites bound const-nats const-ints]} n tenv]
   (doseq [[b init] (:bindings n)
-          :let [cur {:binds @binds :loops @loops :bound #{}
+          :let [cur {:binds @binds :loops @loops :bound bound
+                     :int @int :nat @nat :deep-finites @deep-finites
                      :const-nats const-nats :const-ints const-ints}]]
     (swap! loops conj b)
     (swap! loop-inits assoc b init)
     (when (gensym? b)
-      (when-let [src (loop-source init)] (swap! sources assoc b src)))
+      (when-let [src (loop-source init bound)] (swap! sources assoc b src)))
     (when (or (= 'Nat (ty/binder-type b tenv))
               (nat-expr? init #{} cur @nat))
       (swap! nat conj b)
@@ -986,7 +1161,10 @@
               (int-expr? init #{} cur @int))
       (swap! int conj b))
     (when (or (finite-type? tenv (ty/binder-type b tenv))
-              (finite-copy? init @finite))
+              (deep-finite-expr? init #{} cur @deep-finites))
+      (swap! deep-finites conj b))
+    (when (or (finite-type? tenv (ty/binder-type b tenv))
+              (finite-expr? init #{} cur @finite))
       (swap! finite conj b))))
 
 (defn- walk-term-info!
@@ -1014,14 +1192,17 @@
   [params ast shadow {:keys [tenv const-nats const-ints const-defs]}]
   (let [tenv (or tenv {})
         param-set (into #{} (comp (remove nil?) (map qname-of)) params)
+        bound (into (set shadow) param-set)
         nats (into #{} (comp (filter #(= 'Nat (ty/binder-type % tenv))) (map qname-of)) params)
         ints (into nats (comp (filter #(= 'Int (ty/binder-type % tenv))) (map qname-of)) params)
+        typed-finites (into #{} (comp (filter #(finite-type? tenv (ty/binder-type % tenv)))
+                                      (map qname-of)) params)
         st {:binds (atom {}) :loops (atom #{}) :loop-inits (atom {}) :fn-binders (atom #{})
-            :sources (atom {}) :nat (atom nats) :int (atom ints)
+            :sources (atom {}) :nat (atom nats) :int (atom ints) :bound bound
+            :deep-finites (atom typed-finites)
             :const-nats (reduce disj (or const-nats #{}) param-set)
             :const-ints (reduce disj (or const-ints #{}) param-set)
-            :finite (atom (into #{} (comp (filter #(finite-type? tenv (ty/binder-type % tenv)))
-                                          (map qname-of)) params))}]
+            :finite (atom typed-finites)}]
     (walk-term-info! st ast tenv)
     (let [local-binders (into param-set (concat (keys @(:binds st)) @(:loops st) @(:fn-binders st)))
           unshadowed #(reduce disj (or % #{}) local-binders)]
@@ -1029,7 +1210,8 @@
        :sources @(:sources st)
        :param-types (into {} (map (fn [p] [(qname-of p) (ty/binder-type p tenv)]) (remove #{'&} params)))
        :nat @(:nat st) :int @(:int st) :finite @(:finite st)
+       :deep-finites @(:deep-finites st)
        :const-nats (unshadowed const-nats)
        :const-ints (unshadowed const-ints)
        :const-defs (unshadowed (into (or const-defs #{}) (concat const-nats const-ints)))
-       :bound (into (set shadow) param-set)})))
+       :bound bound})))

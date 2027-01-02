@@ -56,11 +56,11 @@
   {:path "src/writ/canonical.clj"
    :sha256 "f096623316d4f034694a68960209370997420799588a13ade021930e1bd41aa3"}
   {:path "src/writ/check.clj"
-   :sha256 "bd2ccaac1d290f861d89e3acb7cb4a76fa9765f1c935374015239ce1295590d1"}
+   :sha256 "e122287fdf7fffc7eddeb1b45996801e0077d4ee5633bb6989165fdcff49411c"}
   {:path "src/writ/check/ast.clj"
    :sha256 "e73ede7eebe634ce85fc51e3d1370174ed911c18f57e6189037fa41f262a6efd"}
   {:path "src/writ/check/descent.clj"
-   :sha256 "98b1df441223be17c7226b20ba1f09551194f1021d69c6e78f1899181b65f3b3"}
+   :sha256 "29af1002e6674181cdb20bf129018b24e07e964290eb29650283cb16bea2d37a"}
   {:path "src/writ/core.clj"
    :sha256 "24098709cebbb2860f65a60e82246ccf1943f6cbab2ca271e83b569574374ea2"}
   {:path "src/writ/data.clj"

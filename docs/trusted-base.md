@@ -1540,7 +1540,24 @@ The manifest covers these parts of an end-to-end code claim:
   (`next`, `nnext`, `nthnext`, `butlast`, `first`, `second`, `last`, `peek`,
   `ffirst`, `nth`, `get`, `pop`, `subvec`), never allowing `rest`, `drop`, or
   `nthrest` (which return `()` on `nil` or `[]`) to prove a parent non-empty
-  or non-nil.
+  or non-nil. Round 5 hardening further ensures: (o) `place-of` in
+  `writ.check.descent` requires `(exact-origin? o)` so inexact branch merges
+  such as `(if (nil? x) (rest x) x)` never derive `:nonnil` or `:nonempty`
+  place facts on `x`; (p) `writ.check` (`check-termination*`) passes
+  `(into (set shadow) flocals)` to `term-info` for nested named `fn`s so
+  captured core names (`dec`, `rest`, `pos?`, etc.) are shadowed in `:bound`
+  and never treated as `clojure.core` ops; and (q) `writ.check.descent` tracks
+  `:finite-used` whenever `proven?` relies on `(:finite info)` (and propagates
+  `:strict-finite` in mutual-recursion matrices), stops pre-seeding `let`
+  aliases into `:finite`, and verifies finiteness preservation by greatest
+  fixpoint (`preserved-deep-finites` / `deep-finite-expr?` for hereditarily
+  finite values read by element/field projections, and `preserved-finites` /
+  `finite-expr?` for shallow finite collections in both `check-nat-preservation!`
+  and `check-group-nats!` via `group-good-domain`),
+  rejecting any loop, recursive fn, or mutual group that rebinds a finite
+  collection column to a potentially infinite expression such as `(range)`,
+  `(repeat x)`, `(iterate ...)`, `(cycle ...)`, `(repeatedly ...)`, or an
+  unknown call.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

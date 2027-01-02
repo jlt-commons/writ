@@ -523,3 +523,112 @@
           (let [q (symbol "ends.round4.some-rest" (name nm))]
             (is (= '[Any] (:ends (defs q))) (str nm " should end"))
             (is (ret? '{xs (Vec Nat)} (list q 'xs)) (str nm " should return"))))))))
+
+(deftest round5-inexact-place-captured-core-and-finiteness-preservation
+  (let [check-ok? (fn [form]
+                    (try (binding [ck/*affine* false ck/*descend-all* true]
+                           (ck/check-defn form)
+                           true)
+                         (catch clojure.lang.ExceptionInfo _ false)))]
+    (testing "inexact branch merge never derives :nonnil/:nonempty place facts"
+      (is (not (check-ok? '(defn f [x]
+                             (if (some? (if (nil? x) (rest x) x))
+                               (f (first x))
+                               0)))))
+      (let [forms '[(ns ends.round5.inexact-place)
+                    (defn f [x]
+                      (if (some? (if (nil? x) (rest x) x))
+                        (f (first x))
+                        0))]
+            [defs own] (prover/definitions [['ends.round5.inexact-place forms]])
+            ctx {:defs defs :own own :tenv {} :target 'ends.round5.inexact-place :allow-vacuous true}
+            g (first (:goals (sc/goal (tr/context own) '[x] '(= 0 (ends.round5.inexact-place/f x)))))]
+        (is (nil? (:ends (defs 'ends.round5.inexact-place/f))))
+        (is (not (returns/goal-returns? (rw/context (assoc ctx :types '{x Any} :fuel 100000)) #{} g)))))
+    (testing "nested named fns shadow captured core names from enclosing locals"
+      (is (not (check-ok? '(defn f [dec]
+                             ((fn g [^Nat n] (if (pos? n) (g (dec n)) 0)) 1)))))
+      (is (not (check-ok? '(defn f [rest]
+                             ((fn g [^{:tag (List Any)} xs] (if (seq xs) (g (rest xs)) 0)) [1])))))
+      (is (not (check-ok? '(defn f [pos?]
+                             ((fn g [^Nat n] (if (pos? n) (g (dec n)) 0)) 1)))))
+      (is (check-ok? '(defn f [x]
+                        ((fn g [^Nat n] (if (pos? n) (g (dec n)) x)) 1)))))
+    (testing "finiteness preservation across loop, defn, let-alias, and mutual rebindings"
+      (is (not (check-ok? '(defn f []
+                             (loop [n 1 xs []]
+                               (if (pos? n)
+                                 (recur (dec n) (repeat 1))
+                                 (if (seq xs) (recur n (rest xs)) 0)))))))
+      (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                             (if (pos? n)
+                               (f (dec n) (range))
+                               (if (seq xs) (f n (rest xs)) 0))))))
+      (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                             (if (pos? n)
+                               (f (dec n) (repeat 1))
+                               (if (seq xs) (f n (rest xs)) 0))))))
+      (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                             (let [ys xs]
+                               (if (pos? n)
+                                 (f (dec n) (repeat 1))
+                                 (loop [cur ys]
+                                   (if (seq cur) (recur (rest cur)) 0))))))))
+      (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                             (if (pos? n)
+                               (f (dec n) (conj xs (repeat 1)))
+                               (loop [cur (first xs)]
+                                 (if (seq cur) (recur (rest cur)) 0)))))))
+      (is (not (check-ok? '(defn f []
+                             (let [m {:xs (repeat 1)}]
+                               (loop [cur (:xs m)]
+                                 (if (seq cur) (recur (rest cur)) 0)))))))
+      (is (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                        (if (pos? n)
+                          (f (dec n) (conj (vec xs) n))
+                          (if (seq xs) (f n (rest xs)) 0)))))
+      (is (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                        (if (pos? n)
+                          (f (dec n) (repeat 3 1))
+                          (if (seq xs) (f n (rest xs)) 0)))))
+      (is (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                        (if (pos? n)
+                          (f (dec n) (range n))
+                          (if (seq xs) (f n (rest xs)) 0)))))
+      (let [forms '[(ns ends.round5.finite)
+                    (declare mg)
+                    (defn loop-repeat []
+                      (loop [n 1 xs []]
+                        (if (pos? n)
+                          (recur (dec n) (repeat 1))
+                          (if (seq xs) (recur n (rest xs)) 0))))
+                    (defn defn-range [n xs]
+                      (if (pos? n)
+                        (defn-range (dec n) (range))
+                        (if (seq xs) (defn-range n (rest xs)) 0)))
+                    (defn defn-repeat [n xs]
+                      (if (pos? n)
+                        (defn-repeat (dec n) (repeat 1))
+                        (if (seq xs) (defn-repeat n (rest xs)) 0)))
+                    (defn mf [n xs]
+                      (if (pos? n)
+                        (mg (dec n) (repeat 1))
+                        (if (seq xs) (mf n (rest xs)) 0)))
+                    (defn mg [n xs]
+                      (if (seq xs) (mf n (rest xs)) 0))
+                    (defn finite-ok [n xs]
+                      (if (pos? n)
+                        (finite-ok (dec n) (repeat 3 1))
+                        (if (seq xs) (finite-ok n (rest xs)) 0)))]
+            [defs own] (prover/definitions [['ends.round5.finite forms]])
+            ctx {:defs defs :own own :tenv {} :target 'ends.round5.finite :allow-vacuous true}
+            ret? (fn [types form]
+                   (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                     (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+        (is (not (ret? '{} '(ends.round5.finite/loop-repeat))))
+        (doseq [nm '[defn-range defn-repeat mf mg]]
+          (let [q (symbol "ends.round5.finite" (name nm))]
+            (is (nil? (:ends (defs q))) (str nm " must not get :ends"))
+            (is (not (ret? '{n Nat xs (Vec Nat)} (list q 'n 'xs))) (str nm " must not return"))))
+        (is (= '[Int Any] (:ends (defs 'ends.round5.finite/finite-ok))))
+        (is (ret? '{n Nat xs (Vec Nat)} '(ends.round5.finite/finite-ok n xs)))))))

@@ -150,9 +150,20 @@
    '(Vec (Vec Nat)) [[] [[]] [[1] [2 3]]]
    'Any [nil 0 -1 -10 1 10 1.5 1.0e30 -1.0e30 [] [1] [1 2 3] '() '(1 2) :a "ab" true false {} #{1}]})
 
+(defn- cartesian-corners
+  "Full-width Cartesian product of the first k elements from each pool in pools,
+  capped at max-corners tuples."
+  [pools k max-corners]
+  (take max-corners
+        (reduce (fn [acc pool]
+                  (for [prefix acc, x (take k pool)]
+                    (conj prefix x)))
+                [[]]
+                pools)))
+
 (defn- sample-tuples
   "Concrete input tuples drawn from param-types (a seq of types), always
-  covering key corner values plus deterministic random combinations."
+  covering full-width key corner values plus deterministic random combinations."
   [random param-types extra-pool]
   (let [pools (mapv (fn [ty] (vec (or (get extra-pool ty)
                                       (get type-samples ty)
@@ -163,11 +174,7 @@
       (zero? n) [[]]
       (= 1 n) (mapv vector (first pools))
       :else
-      (let [small (mapv #(vec (take 3 %)) pools)
-            corners (case n
-                      2 (for [a (first small) b (second small)] [a b])
-                      (for [a (take 2 (first small)) b (take 2 (second small)) c (take 2 (nth small 2))]
-                        [a b c]))
+      (let [corners (cartesian-corners pools (if (= 2 n) 3 2) 32)
             draws (repeatedly 10 (fn [] (mapv #(pick random %) pools)))]
         (vec (distinct (concat corners draws)))))))
 
@@ -846,12 +853,17 @@
       {:executed? false
        :failure {:where :with-ends-resolve :fn q :ends ends :forms forms}}
       (let [f @v
+            arity (count ends)
             tuples (sample-tuples random ends extra-samples)
             _ (reset! executed-loops #{})
             failure (some (fn [vs]
-                            (let [res (run-call f vs)]
-                              (when (:loop res)
-                                {:where :with-ends :fn q :ends ends :args vs :result res :forms forms})))
+                            (is (= (count vs) arity)
+                                (str "sample tuple arity mismatch for " q ": " (pr-str vs) " vs " ends))
+                            (if (not= (count vs) arity)
+                              {:where :with-ends-arity :fn q :ends ends :args vs :forms forms}
+                              (let [res (run-call f vs)]
+                                (when (:loop res)
+                                  {:where :with-ends :fn q :ends ends :args vs :result res :forms forms}))))
                           tuples)
             ok? (and (nil? failure) (boolean (seq tuples)))]
         {:executed? ok?
@@ -960,12 +972,17 @@
        :executed-loops #{}
        :failure {:where :with-ends-loop-resolve :fn q :ends ends :forms forms}}
       (let [f @v
+            arity (count ends)
             tuples (sample-tuples random ends extra-samples)
             _ (reset! executed-loops #{})
             failure (some (fn [vs]
-                            (let [res (run-call f vs)]
-                              (when (:loop res)
-                                {:where :with-ends-loop :fn q :ends ends :args vs :result res :forms forms})))
+                            (is (= (count vs) arity)
+                                (str "sample tuple arity mismatch for " q ": " (pr-str vs) " vs " ends))
+                            (if (not= (count vs) arity)
+                              {:where :with-ends-loop-arity :fn q :ends ends :args vs :forms forms}
+                              (let [res (run-call f vs)]
+                                (when (:loop res)
+                                  {:where :with-ends-loop :fn q :ends ends :args vs :result res :forms forms}))))
                           tuples)
             ran @executed-loops
             entered? (contains? ran [owner idx])
@@ -1190,7 +1207,48 @@
          {:name "higher-order-self-app"
           :forms [(list 'ns sandbox-ns) '(defn self-app [cb n] (if (pos? n) (cb cb n) 0))]
           :call {:types {'n 'Nat} :form '(self-app self-app n)}
-          :eval-form '(fn [n] (self-app self-app n)) :witness [1] :expect-nil-ends? true}]]
+          :eval-form '(fn [n] (self-app self-app n)) :witness [1] :expect-nil-ends? true}
+         {:name "inexact-branch-merge-nonnil-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(defn f [x] (if (some? (if (nil? x) (rest x) x)) (f (first x)) 0))]
+          :call {:types {'x 'Any} :form '(f x)}
+          :fn 'f :witness [nil] :expect-nil-ends? true}
+         {:name "loop-rebind-finite-to-repeat-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(defn f []
+                     (loop [n 1 xs []]
+                       (if (pos? n)
+                         (recur (dec n) (repeat 1))
+                         (if (seq xs) (recur n (rest xs)) 0))))]
+          :call {:types {} :form '(f)}
+          :fn 'f :witness [] :expect-nil-ends? false}
+         {:name "defn-rebind-finite-to-range-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(defn f [n xs]
+                     (if (pos? n)
+                       (f (dec n) (range))
+                       (if (seq xs) (f n (rest xs)) 0)))]
+          :call {:types {'n 'Nat 'xs '(Vec Nat)} :form '(f n xs)}
+          :fn 'f :witness [1 []] :expect-nil-ends? true}
+         {:name "defn-rebind-finite-to-repeat-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(defn f [n xs]
+                     (if (pos? n)
+                       (f (dec n) (repeat 1))
+                       (if (seq xs) (f n (rest xs)) 0)))]
+          :call {:types {'n 'Nat 'xs '(Vec Nat)} :form '(f n xs)}
+          :fn 'f :witness [1 []] :expect-nil-ends? true}
+         {:name "mutual-rebind-finite-to-repeat-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(declare g)
+                  '(defn f [n xs]
+                     (if (pos? n)
+                       (g (dec n) (repeat 1))
+                       (if (seq xs) (f n (rest xs)) 0)))
+                  '(defn g [n xs]
+                     (if (seq xs) (f n (rest xs)) 0))]
+          :call {:types {'n 'Nat 'xs '(Vec Nat)} :form '(f n xs)}
+          :fn 'f :witness [1 []] :expect-nil-ends? true}]]
     (doseq [{:keys [name forms call fn eval-form witness expect-nil-ends? expect-ends]} traps]
       (testing name
         (let [[defs own] (prover/definitions [[sandbox-ns forms]] {})
@@ -1216,3 +1274,12 @@
                 res (run-call callable witness)]
             (is (= :step-limit (:loop res))
                 (str name " witness " witness " did not hit step budget: " (pr-str res)))))))))
+
+(deftest sample-tuples-preserves-full-arity-above-three
+  (let [r (java.util.Random. 31399)]
+    (doseq [param-types '[[Nat Int Bool (Vec Nat)]
+                          [Nat Int Bool (Vec Nat) Any]]]
+      (let [tuples (sample-tuples r param-types {})]
+        (is (seq tuples))
+        (is (every? #(= (count param-types) (count %)) tuples)
+            (str "expected width " (count param-types) " for " (pr-str tuples)))))))
