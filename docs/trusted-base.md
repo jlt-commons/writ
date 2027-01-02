@@ -2593,9 +2593,12 @@ Float/Double conformance aligned to floats only (#305):
   NaN-bearing member is present) or `data` rather than narrowing to `Double!`,
   preserve `Any!` when `widen-literal` widens a heterogeneous `Or` containing
   a NaN-bearing member, keep `Any!` from passing as an arbitrary expected type
-  in `passes?`, preserve `Any!`, `Float!`, and `Double!` through static
-  checking (removing `unbang` and keeping `Any!` when `erase` widens a mixed
-  `Or` containing a NaN-bearing type), and allow widening from finite
+  in `passes?`, exclude `Any!` from `unknown-type?` so generic instantiation
+  binds type variables to `Any!` rather than leaving them open, preserve `Any!`,
+  `Float!`, and `Double!` through static checking (removing `unbang`,
+  preserving numeric `(Or ...)` unions with nested `Or` flattening in `erase`,
+  and keeping `Any!` when `erase` widens a mixed non-numeric `Or` containing a
+  NaN-bearing type), and allow widening from finite
   `Float`/`Double` to unrestricted `Float!`/`Double!` but never vice versa. Non-constant float arithmetic over
   finite `Float`/`Double` operands continues to infer `Double` (upgrading to
   `Double!` whenever any operand carries `Float!`/`Double!`/`Any!`), because

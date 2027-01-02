@@ -346,7 +346,7 @@
   {:path "src/writ/spec/state_search.clj"
    :sha256 "761f036f795214c424f72a42d50e140c1189acdb7d0823ea1744a81666483894"}
   {:path "src/writ/spec/static.clj"
-   :sha256 "ca88821a0884a0530e0ee83d4bc25f08c6a2a1904476d66e7adcadf4e61fa4f4"}
+   :sha256 "23f6cff121cf10258dd15682d206ba5eaba65fd98f2820cbc5704db8e0d24104"}
   {:path "src/writ/spec/step_callers.clj"
    :sha256 "6dffa917229321c0a5fcf037b59f1739ad1d25b29cf23e2eb114866784ada6cd"}
   {:path "src/writ/spec/surface.clj"
@@ -368,6 +368,6 @@
   {:path "src/writ/type_rep.clj"
    :sha256 "55ec8e994bace71edd9bfa47b13368338bbb8de3b6706523095296cde2419ed1"}
   {:path "src/writ/types.clj"
-   :sha256 "9b7740864d09fb1a5939d80c3a9edfe3d687eafb16f9fe16b3b747696fd37ff0"}
+   :sha256 "ecc6e82299f748803b23227482df9d4673822f693765f9496bd25119fd3a05be"}
   {:path "src/writ/uses.clj"
    :sha256 "1936cff91bf064cfebb6c36a86161282810e70f71a540ed9ecfc2bd41e2ab6ff"}]}

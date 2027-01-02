@@ -427,6 +427,15 @@
                    r)))]
     (into {} (for [[k r] m] [k (said r #{k})]))))
 
+(def ^:private numeric-base-types
+  '#{Nat Int Float Double Float! Double!})
+
+(defn- flatten-or [xs]
+  (mapcat #(if (and (seq? %) (= 'Or (first %))) (flatten-or (rest %)) [%]) xs))
+
+(defn- numeric-base? [t]
+  (and (symbol? t) (contains? numeric-base-types (symbol (name t)))))
+
 (defn erase
   "A type (or a signature, or a data form) with each refinement replaced
   by its base type."
@@ -436,12 +445,13 @@
     (erase (:base (get refines (symbol (name t)))) refines)
     ;; one of several types: their base when they share one, else unknown
     (and (seq? t) (= 'Or (first t)))
-    (let [bs (distinct (map #(erase % refines) (rest t)))
+    (let [bs (distinct (flatten-or (map #(erase % refines) (rest t))))
           bases (distinct (map #(if (kind/literal-type? %) (kind/literal-base %) %) bs))]
       (cond (= 1 (count bs)) (first bs)
             ;; a choice of literals stays one, so a value outside it is caught
-            (every? kind/literal-type? bs) (apply list 'Or bs)
+            (and (seq bs) (every? kind/literal-type? bs)) (apply list 'Or bs)
             (= 1 (count bases)) (first bases)
+            (and (seq bases) (every? numeric-base? bases)) (apply list 'Or bs)
             (some kind/nan-type? bs) 'Any!
             :else 'Any))
     (seq? t) (apply list (map #(erase % refines) t))

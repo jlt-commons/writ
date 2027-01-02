@@ -1123,3 +1123,47 @@
                ["(ns writ.test.bang-floats) (defn f [x] (min x 1.0))" {'f {:params '[Double!] :ret 'Double!}}]]]
         (let [r (check src anns)]
           (is (:ok r) (pr-str [src anns r])))))))
+
+(deftest static-check-preserves-generic-any-bang-and-numeric-or-unions
+  (let [check (fn [src anns]
+                (#'writ.spec.static/static-check
+                  {:target 'writ.test.numeric-unions
+                   :writ.spec/source src
+                   :data []
+                   :anns anns}))]
+    (testing "erase preserves numeric (Or ...) unions and flattens nested Or members"
+      (is (= '(Or Double Float!) (writ.spec.static/erase '(Or Double Float!) {})))
+      (is (= '(Or Double Float! Nat) (writ.spec.static/erase '(Or (Or Double Float!) Nat) {})))
+      (is (= '(Or 1 Double! Float) (writ.spec.static/erase '(Or (Or 1 Double!) Float) {})))
+      (is (= 'Any! (writ.spec.static/erase '(Or Float! String) {})))
+      (is (= 'Any (writ.spec.static/erase '(Or Double String) {}))))
+    (testing "generic identity [T -> T] on Any! rejects float types and accepts Any!"
+      (let [id-src "(ns writ.test.numeric-unions) (defn id {:writ/forall [T]} [x] x) (defn f [x] (id x))"]
+        (doseq [ret '[Double Float Double! Float!]]
+          (let [r (check id-src {'id {:params '[T] :ret 'T} 'f {:params '[Any!] :ret ret}})]
+            (is (not (:ok r)) (pr-str [ret r]))))
+        (doseq [ret '[Any! Any]]
+          (let [r (check id-src {'id {:params '[T] :ret 'T} 'f {:params '[Any!] :ret ret}})]
+            (is (:ok r) (pr-str [ret r]))))))
+    (testing "(Or Double Float!) in actual and expected positions"
+      (doseq [[src anns]
+              [["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[(Or Double Float!)] :ret 'Double}}]
+               ["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[(Or Double Float!)] :ret 'Float}}]
+               ["(ns writ.test.numeric-unions) (defn f [] 1)" {'f {:params [] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[Nat] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[Any!] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn g [x] x) (defn f [] (g 1))"
+                {'g {:params '[(Or Double Float!)] :ret 'Double!} 'f {:params [] :ret 'Double!}}]]]
+        (let [r (check src anns)]
+          (is (not (:ok r)) (pr-str [src anns r]))))
+      (doseq [[src anns]
+              [["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[(Or Double Float!)] :ret 'Double!}}]
+               ["(ns writ.test.numeric-unions) (defn f [x] x)" {'f {:params '[(Or Double Float!)] :ret 'Float!}}]
+               ["(ns writ.test.numeric-unions) (defn f [] 1.0)" {'f {:params [] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn f [] ##Inf)" {'f {:params [] :ret '(Or Double Float!)}}]
+               ["(ns writ.test.numeric-unions) (defn g [x] x) (defn f [] (g 1.0))"
+                {'g {:params '[(Or Double Float!)] :ret 'Double!} 'f {:params [] :ret 'Double!}}]
+               ["(ns writ.test.numeric-unions) (defn g [x] x) (defn f [] (g ##Inf))"
+                {'g {:params '[(Or Double Float!)] :ret 'Double!} 'f {:params [] :ret 'Double!}}]]]
+        (let [r (check src anns)]
+          (is (:ok r) (pr-str [src anns r])))))))

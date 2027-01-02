@@ -227,7 +227,7 @@
     :else t))
 
 (defn- unknown-type? [t]
-  (or (nil? t) (= data t) (= infinite t) (contains? '#{Any Any!} t)))
+  (or (nil? t) (= data t) (= infinite t) (= 'Any t)))
 
 (defn- subst-type
   "Type t with each type variable bound in m, {var [type arg-index]},
