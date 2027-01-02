@@ -2369,11 +2369,11 @@
   [lhs rhs]
   (let [lt-prop (e/app* (e/const' (:lt-name omega-names) [lvl/zero])
                         int-type (e/const' (:int-inst-lt omega-names) []) lhs rhs)
-        dec (e/app* (e/const' (name/from-string "Int.decLt") []) lhs rhs)
+        dec-lt (e/app* (e/const' (name/from-string "Int.decLt") []) lhs rhs)
         refl (e/app* (e/const' (:eq-refl omega-names) [(lvl/succ lvl/zero)])
                      (e/const' (:bool-name omega-names) [])
                      (e/const' (:bool-true omega-names) []))]
-    (e/app* (e/const' (:of-decide-eq-true omega-names) []) lt-prop dec refl)))
+    (e/app* (e/const' (:of-decide-eq-true omega-names) []) lt-prop dec-lt refl)))
 
 (defn- nonneg-ofnat-arg
   "If `x` is `Int.ofNat m` or `@Nat.cast Int instNatCastInt m`, return `m`; else nil."

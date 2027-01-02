@@ -520,13 +520,13 @@
   (let [ctx (:ctx grp)
         k (count (:args (first init-templates)))]
     (if-let [target (and (>= k 2) (extract-vlong-eq-target (:q-body grp) (:r-id grp)))]
-      (if-let [[num denom] (const-app? target "Int.tdiv" 2)]
+      (if-let [[numer denom] (const-app? target "Int.tdiv" 2)]
         (if-let [d (let [v (int-lit-val denom)] (when (and v (> v 1)) v))]
           (vec
            (for [p-cnt (range k)
                  :let [e-cnt (first-vlong-expr init-templates ctx p-cnt)]
                  :when (and e-cnt (nonneg-fn e-cnt))
-                 :let [c0 (linear-offset num e-cnt)]
+                 :let [c0 (linear-offset numer e-cnt)]
                  :when (some? c0)
                  p-acc (range k)
                  :when (not= p-acc p-cnt)
@@ -597,13 +597,13 @@
                        (generalize-list-ctx fresh-id tm list-ctx)
                        [(:args tm) (vec (:vars tm))])
          [args vars guards]
-         (reduce (fn [[args vars guards] [pos {:keys [ctor type guard-fn]}]]
+         (reduce (fn [[args vars guards] [pos {val-type :type :keys [ctor guard-fn]}]]
                    (let [arg (nth args pos)]
                      (if (const-app? arg ctor 1)
                        (let [vid (fresh-id)
                              vexpr (e/fvar vid)]
                          [(assoc args pos (e/app (c ctor) vexpr))
-                          (conj vars [vid (str "acc" pos) type])
+                          (conj vars [vid (str "acc" pos) val-type])
                           (if guard-fn (into guards (guard-fn vexpr)) guards)])
                        [args vars guards])))
                  [args vars (vec (:guards tm))]

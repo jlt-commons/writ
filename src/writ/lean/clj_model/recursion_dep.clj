@@ -175,7 +175,8 @@
           (when (empty? (:goals ps2)) ps2)))))
 
 (defn- close-dep-goal [ps gid]
-  (loop [ps (assoc ps :goals [gid]) steps 4]
+  (loop [ps (assoc ps :goals [gid])
+         steps 4]
     (cond
       (empty? (:goals ps)) ps
       (neg? steps) nil
@@ -191,7 +192,9 @@
           (close-dep-eq ps g))))))
 
 (defn- split-and-simp [ps simp-tac]
-  (loop [ps ps todo (vec (:goals ps)) done []]
+  (loop [ps ps
+         todo (vec (:goals ps))
+         done []]
     (if-let [gid (first todo)]
       (if-let [ps2 (attempt (assoc ps :goals [gid]) '(split_ifs))]
         (let [ps3 (a/run-tactic ps2 (list 'all_goals (list 'try simp-tac)))]
@@ -261,7 +264,8 @@
   "Drop `nid` and transitively any context entry whose type (or value) references `nid` or
    a previously dropped fvar id, so `other-ctx` stays self-contained."
   [ctx nid]
-  (loop [kept ctx dropped #{nid}]
+  (loop [kept ctx
+         dropped #{nid}]
     (let [newly-dropped (into #{}
                               (keep (fn [entry]
                                       (let [id (first entry)]

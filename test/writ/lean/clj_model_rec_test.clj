@@ -396,8 +396,14 @@
        "guarded non-tail law false without its guard must fail cleanly without an unbound-fvar exception"))
     (testing "dep-spec-info transitively drops context entries depending on nid and rejects dangling targets"
       (let [dep-spec-info #'rdep/dep-spec-info
-            nid 101 cid 102 h1 103 h2 104 h3 105 rid 106
-            nfv (e/fvar nid) cfv (e/fvar cid)
+            nid 101
+            cid 102
+            h1 103
+            h2 104
+            h3 105
+            rid 106
+            nfv (e/fvar nid)
+            cfv (e/fvar cid)
             ctx [[nid "n" rgen/NatT]
                  [cid "c" rgen/IntT]
                  [h1 "h1" (e/app (rgen/c "P1") nfv)]

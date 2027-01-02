@@ -980,12 +980,12 @@
          key->proved (zipmap (map :key groups) proved)
          goal-proved (mapv #(get key->proved (group-key (:grp %))) found)
          s (symbol "clj_model")
-         close-one (fn [{:keys [name dep?]}]
+         close-one (fn [{theorem-name :name :keys [dep?]}]
                      (if dep?
-                       [(list 'rw [(symbol name)])
+                       [(list 'rw [(symbol theorem-name)])
                         (list 'all_goals (list 'try (list 'simp [s])))
                         '(all_goals (try (omega)))]
-                       [(list 'apply (symbol name))
+                       [(list 'apply (symbol theorem-name))
                         '(clj_model_inv)
                         (list 'try (list 'simp [s]))
                         '(try (omega))]))]
