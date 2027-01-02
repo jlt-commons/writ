@@ -86,7 +86,12 @@
                '(Set Nat) [(sorted-set) (sorted-set 0 1)]
                '(Set Keyword) [(sorted-set :a :b)]
                '(Map Keyword Nat) [(sorted-map :a 1) (sorted-map :a 0 :b 2)]
-               '(Map Any Any) [(sorted-map 1 2) (sorted-map :a 1)]
+               '(Map Any Any) [(sorted-map 1 2) (sorted-map :a 1)
+                               (sorted-map-by (fn [a b]
+                                                (if (= (vector? a) (vector? b))
+                                                  (compare (pr-str a) (pr-str b))
+                                                  (if (vector? a) -1 1)))
+                                              [1] 10 (list 1) 20)]
                '(Map Keyword (Maybe Int)) [(sorted-map :a nil :b -1)]
                '(Map Keyword (Map Keyword Nat)) [(sorted-map :a (sorted-map :b 1)) {:a (sorted-map :b 1)}]
                '{:a Nat :b (Vec Nat)} [(sorted-map :a 0 :b [])]
@@ -158,7 +163,7 @@
          (assoc-in (hash-map :a 1) [:a] Any) (assoc-in {} [:a :b] Int) (assoc-in nil [:a :b] Any)
          (update (hash-map :a Int) :a (fn [v] (if v v 0))) (update {:a 1} :a + Int)
          (update-in (hash-map :a {:b Int}) [:a :b] (fn [v] (if v v 0))) (update-in {:a {:b 1}} [:a :b] inc)
-         (merge-with (fn [a b] b) (hash-map :a 1) Map) (merge-with + {:a 1} {:a Int :b 2})
+         (merge-with (fn [a b] b) (hash-map :a 1) {:b 2}) (merge-with + {:a 1} {:a Int :b 2})
          (zipmap Seq Seq) (into {} Map) (into {} (filter (comp some? val)) Map)]})
 
 (def ^:private kinds-of-variable
@@ -275,14 +280,13 @@
 (defn- wrong-claim
   "What is wrong with the check's answer for form, or nil: that it returns,
   when returns, and that its value is of type ty."
-  ([random form term types returns ty] (wrong-claim random form term types returns ty samples))
-  ([random form term types returns ty pool]
-   (let [f (as-fn form term)]
-     (some (fn [vs]
-             (let [r (run f vs)]
-               (cond (and returns (string? r)) [form types vs :throws r]
-                     (and (vector? r) (not (of-type? ty (first r)))) [form types vs :type ty :value r])))
-           (repeatedly 12 #(draw random types pool))))))
+  [random {:keys [form term types returns ty pool] :or {pool samples}}]
+  (let [f (as-fn form term)]
+    (some (fn [vs]
+            (let [r (run f vs)]
+              (cond (and returns (string? r)) [form types vs :throws r]
+                    (and (vector? r) (not (of-type? ty (first r)))) [form types vs :type ty :value r])))
+          (repeatedly 12 #(draw random types pool)))))
 
 (defn- core-calls
   "The core fns form calls, or passes to one."
@@ -312,7 +316,8 @@
                     ;; down never ends below 0, and there has a type all the same
                     ends (or returns (not-any? #(and (symbol? %) (= "down" (name %)))
                                                (flatten (walk/postwalk #(if (map? %) (vec %) %) form))))
-                    wrong (when (and ends (or returns (not= 'Any ty))) (wrong-claim random form term types returns ty))]
+                    wrong (when (and ends (or returns (not= 'Any ty)))
+                            (wrong-claim random {:form form :term term :types types :returns returns :ty ty}))]
                 (cond-> acc
                   wrong (update :wrong conj wrong)
                   returns (update :accepted #(merge-with + % (zipmap (core-calls form) (repeat 1)))))))
@@ -392,15 +397,24 @@
   '#{assoc-in bit-shift-left bit-shift-right butlast comp complement disj get-in
      into key keyword map-indexed merge-with name sort-by subvec update update-in val zipmap})
 
+(def ^:private sorted-checked-core-fns
+  (into pr317-core-fns '[get contains? conj]))
+
 (def ^:private legacy-comparator-fns
   "Pre-existing main rules not restricted to unsorted collections."
-  '#{get contains? assoc dissoc conj merge = not= writ.prove.term/same})
+  '#{assoc dissoc merge = not= writ.prove.term/same})
 
 (def ^:private sorted-fuzz-arities
   (apply dissoc core-arities legacy-comparator-fns))
 
 (def ^:private sorted-shaped-forms
-  '[(disj x :a) (disj y 1) (disj z :a) (disj (set y) :a) (disj (hash-set 1 2) 1) (disj #{:a} :b)
+  '[(get x :a) (get y 1) (get z :a) (get z :a 0) (get {:a 1} :a) (get (hash-map :a 1) :a 0)
+    (get #{1 2} 1) (get (hash-set 1 2) 1) (map-indexed (fn [i m] (:a m)) [z])
+    (map-indexed (fn [i m] (:a m)) [{:a 1}])
+    (contains? x :a) (contains? y 1) (contains? z :a) (contains? {:a 1} :a)
+    (contains? (hash-map :a 1) :a) (contains? #{1 2} 1) (contains? (hash-set 1 2) 1)
+    (conj x 1) (conj y 1) (conj z [:a 1]) (conj #{1} 2) (conj (hash-set 1) 2) (conj [1] 2)
+    (disj x :a) (disj y 1) (disj z :a) (disj (set y) :a) (disj (hash-set 1 2) 1) (disj #{:a} :b)
     (into x [1]) (into y [1]) (into z [[:a 1]]) (into {} z) (into #{} y) (into (hash-set) y)
     (into (set y) y) (into (zipmap y y) z) (into {} (filter (comp some? val)) z)
     (into (vec y) (map inc) y) (into (vec y) (comp (filter pos?) (map inc)) y)
@@ -413,14 +427,16 @@
     (get-in z [:a]) (get-in z [:a :b] 0) (get-in z []) (get-in z nil) (get-in {:a z} [:a :b])
     (get-in {:a z} [:a]) (get-in {:a {:b 1}} [:a :b]) (get-in (hash-map :a 1) [:a] 0) (get-in x [:a] 0)
     (merge-with + z z) (merge-with + nil z {:a 1}) (merge-with + z) (merge-with + {:a 1} {:a 2})
+    (merge-with 0 {} z) (merge-with 0 {} {:a 1}) (merge-with (fn [a b] "s") {} z)
     (merge-with (fn [a b] b) {} z) (merge-with (fn [a b] b) (hash-map :a 1) z)
+    (merge-with + (hash-map :a 1) (hash-map :b 2))
     (map :a [z]) (map :a [{:a 1}]) (map key z) (map val z) (butlast z) (zipmap y z)
     (map-indexed vector z) (sort-by (comp str key) z) (subvec (vec y) 0)
     (keyword "a" "b") (name :a) (let [f (comp inc dec)] (f 1)) (let [f (complement pos?)] (f 1))
     (bit-shift-left 1 2) (bit-shift-right 8 1)])
 
 (def ^:private sorted-element-fns
-  (vec (remove #{'(fn [e] (get e :a)) 'down} element-fns)))
+  (vec (remove #{'down} element-fns)))
 
 (defn- sorted-any-form [random depth]
   (let [arg #(sorted-any-form random (dec depth))
@@ -456,7 +472,8 @@
                                 (if (::rw/fuel (ex-data e)) 'Any (throw e))))
                          'Any)
                     wrong (when (and term (or returns (not= 'Any ty)))
-                            (wrong-claim random form term types returns ty sorted-samples))]
+                            (wrong-claim random {:form form :term term :types types
+                                                 :returns returns :ty ty :pool sorted-samples}))]
                 (cond-> acc
                   wrong (update :wrong conj wrong)
                   returns (update :accepted #(merge-with + % (zipmap (core-calls form) (repeat 1)))))))
@@ -471,8 +488,8 @@
 (deftest new-core-fns-never-falsely-accept-sorted-collections
   (let [{:keys [wrong accepted]} (fuzz-sorted 63 6000)]
     (is (= [] (take 5 wrong)))
-    (testing "all 20 PR #317 core fns remain non-vacuously accepted alongside sorted samples"
-      (is (= [] (sort (remove #(<= 5 (get accepted % 0)) pr317-core-fns)))))))
+    (testing "all 20 PR #317 core fns plus get, contains?, and conj remain non-vacuously accepted alongside sorted samples"
+      (is (= [] (sort (remove #(<= 5 (get accepted % 0)) sorted-checked-core-fns)))))))
 
 (deftest a-term-said-to-return-where-another-ran-does
   (let [{:keys [wrong accepted]} (fuzz-given 62 6000)]

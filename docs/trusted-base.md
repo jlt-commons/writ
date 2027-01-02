@@ -1292,18 +1292,23 @@ The manifest covers these parts of an end-to-end code claim:
   `(set sorted-set)` returns the sorted set unchanged) and preserved across
   unsorted map/set updates from bare `(Map K V)` / `(Set T)` / record `{:k T}` parameters,
   which admit `sorted-map`/`sorted-set`/`sorted-*-by` values whose
-  comparators throw on incompatible keys or elements). Accordingly,
-  `disj` (arity >= 2) requires an unsorted set or `nil`; `into` (arity 2/3)
-  requires a sequence, unsorted set, or unsorted map target; `update`,
-  `assoc-in`, and `update-in` require every traversed container along the
-  path (including empty path `[]`, which invokes `(assoc m nil ...)`) to be
-  an unsorted mapping; `get-in` requires an empty path or comparator-free
-  containers at every lookup step; `merge-with` (arity >= 3) requires either
-  all unsorted mappings or a non-nil unsorted first mapping followed by
-  mappings (since iterating subsequent sorted maps in Jolt does not invoke
-  their comparators); and higher-order keyword application in
-  `writ.prove.returns.check` requires a comparator-free target alongside
-  `comp`/`complement` application. `bit-shift-left`, `bit-shift-right`, and `repeat` require
+  comparators throw on incompatible keys or elements). Accordingly, `get`
+  (arity 2/3, including direct keyword invocation `(:k m)` lowered to `get`
+  in `writ.prove.translate`) requires a comparator-free target; `contains?`
+  (arity 2) requires an unsorted mapping or unsorted set; `conj` requires a
+  sequence or unsorted set target; `disj` (arity >= 2) requires an unsorted
+  set or `nil`; `into` (arity 2/3) requires a sequence, unsorted set, or
+  unsorted map target; `update`, `assoc-in`, and `update-in` require every
+  traversed container along the path (including empty path `[]`, which
+  invokes `(assoc m nil ...)`) to be an unsorted mapping; `get-in` requires
+  an empty path or comparator-free containers at every lookup step;
+  `merge-with` (arity >= 3) requires all arguments after the combining
+  function to be unsorted mappings (so a custom-comparator sorted map holding
+  distinct keys that are hash-equal in the destination map cannot trigger an
+  unchecked callback collision, and `merge-with-type` widens the value type
+  to `Any` whenever any map may be sorted); and higher-order keyword
+  application in `writ.prove.returns.check` requires a comparator-free target
+  alongside `comp`/`complement` application. `bit-shift-left`, `bit-shift-right`, and `repeat` require
   operands (and `repeat`'s count) to be proven within signed 64-bit `Long`
   range (literals, shift results, or terms with proven lower and
   `<= Long/MAX_VALUE` upper bounds — `count` is not exempt because Jolt
@@ -1323,15 +1328,20 @@ The manifest covers these parts of an end-to-end code claim:
   `[:sq ... :vector]`, it strips source metadata from parameter and local
   symbols, uses private namespaced markers (`::vector` / `::vector-deps`) so
   user metadata such as `^:vector` cannot trigger specialization, and records
-  the relied-upon parameters in `:vector-params`. Every reader of a def's
+  the relied-upon parameters in `:vector-params`. The guarded operations that
+  type, return-check, unfold, prune, split, or symbolically evaluate a def's
   specialized `:body` — `returns/infer.clj`, `returns/check.clj`,
   `returns.clj`, `rewrite.clj` (`unfold` and `prune`), `rewrite/known.clj`
   (`int-valued?`), `symbolic.clj` (`unfold-split`), and
-  `symbolic/evaluate.clj` (`app-body`, via `sym-vector?`) — refuses to read,
-  unfold, or evaluate that specialized body unless every `:vector-params`
-  argument is vector-valued, preventing a call on a non-vector sequence (such
-  as `(list 1 2)`) from inheriting vector-specialized typing, rewriting,
-  splitting, or symbolic evaluation. `returns/types.clj`, `returns/infer.clj`,
+  `symbolic/evaluate.clj` (`app-body`, via `sym-vector?`) — refuse to use
+  that specialized body unless every `:vector-params` argument is
+  vector-valued, preventing a call on a non-vector sequence (such as
+  `(list 1 2)`) from inheriting vector-specialized typing, rewriting,
+  splitting, or symbolic evaluation. The remaining body-inspection predicates
+  (`reduced-free?`, `seq-only-param?`, `float-free?`, and `boolean-app?`)
+  inspect bodies only for structural properties invariant to list-vs-vector
+  `conj` ordering (never introducing `reduced`, floats/NaNs, or booleans, and
+  preserving sequence element membership). `returns/types.clj`, `returns/infer.clj`,
   `returns/check.clj`, `returns/core.clj`, `returns.clj`, `rewrite.clj`,
   `rewrite/known.clj`, `symbolic.clj`, `symbolic/evaluate.clj`, and
   `translate.clj` are repinned for this (#313).

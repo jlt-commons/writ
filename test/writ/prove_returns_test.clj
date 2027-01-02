@@ -9,6 +9,7 @@
             [writ.prove.check :as check]
             [writ.prove.returns :as returns]
             [writ.prove.returns.check :as returns-check]
+            [writ.prove.returns.infer :as infer]
             [writ.prove.returns.types :as ty]
             [writ.prove.rewrite :as rw]
             [writ.prove.rewrite.known :as rw-known]
@@ -247,6 +248,7 @@
                   v (Vec Int) xs (List Int) ks (Vec Keyword)
                   st (Set Nat)
                   m (Map Keyword Nat)
+                  ma (Map Any Int)
                   mm (Map Keyword (Maybe Int))
                   nested (Map Keyword (Map Keyword Nat))
                   rec {:a Nat}
@@ -358,6 +360,51 @@
       (is (not (ok? '(let [f :a] (f st)))))
       (is (not (ok? '(let [f :a] (f rec)))))
       (is (not (ok? '(let [f :a] (f x))))))
+    (testing "get and direct keyword invocation require comparator-free targets"
+      (is (ok? '(get {:a 1} :a)))
+      (is (ok? '(get {:a 1} :b 0)))
+      (is (ok? '(get (hash-map :a 1) :a)))
+      (is (ok? '(get #{1 2} 1)))
+      (is (ok? '(get (hash-set 1 2) 1)))
+      (is (ok? '(get v 0)))
+      (is (ok? '(get s 0)))
+      (is (ok? '(get nil :a)))
+      (is (ok? '(get n :a)))
+      (is (ok? '(map-indexed (fn [i x] (:a x)) [{:a 1}])))
+      (is (ok? '(map-indexed (fn [i x] (:a x)) [(hash-map :a 1)])))
+      (is (not (ok? '(get m :a))) "bare Map may be a sorted-map")
+      (is (not (ok? '(get m :a 0))) "bare Map may be a sorted-map")
+      (is (not (ok? '(get st 1))) "bare Set may be a sorted-set")
+      (is (not (ok? '(get rec :a))) "record param may be a sorted-map")
+      (is (not (ok? '(get x :a))) "Any may be a sorted-map or sorted-set")
+      (is (not (ok? '(map-indexed (fn [i m] (:a m)) [m]))) "direct keyword call lowers to get")
+      (is (not (ok? '(map-indexed (fn [i s] (:a s)) [st]))) "direct keyword call on bare Set")
+      (is (not (ok? '(map-indexed (fn [i r] (:a r)) [rec]))) "direct keyword call on record param")
+      (is (not (ok? '(map-indexed (fn [i y] (:a y)) [x]))) "direct keyword call on Any"))
+    (testing "contains? requires an unsorted mapping or unsorted set"
+      (is (ok? '(contains? {:a 1} :a)))
+      (is (ok? '(contains? (hash-map :a 1) :a)))
+      (is (ok? '(contains? #{1 2} 1)))
+      (is (ok? '(contains? (hash-set 1 2) 1)))
+      (is (ok? '(contains? (zipmap ks v) :a)))
+      (is (ok? '(contains? nil :a)))
+      (is (not (ok? '(contains? m :a))) "bare Map may be a sorted-map")
+      (is (not (ok? '(contains? st 1))) "bare Set may be a sorted-set")
+      (is (not (ok? '(contains? rec :a))) "record param may be a sorted-map")
+      (is (not (ok? '(contains? x :a))))
+      (is (not (ok? '(contains? v 0)))))
+    (testing "conj requires a sequence or unsorted set"
+      (is (ok? '(conj v 1)))
+      (is (ok? '(conj xs 1)))
+      (is (ok? '(conj sq 1)))
+      (is (ok? '(conj nil 1)))
+      (is (ok? '(conj #{1 2} 3)))
+      (is (ok? '(conj (hash-set 1 2) 3)))
+      (is (ok? '(conj (set v) 1)))
+      (is (not (ok? '(conj st 1))) "bare Set may be a sorted-set")
+      (is (not (ok? '(conj (set st) 1))) "(set sorted-set) returns the sorted-set unchanged")
+      (is (not (ok? '(conj m [:a 1]))))
+      (is (not (ok? '(conj x 1)))))
     (testing "disj requires an unsorted set or nil for arity >= 2"
       (is (ok? '(disj #{1 2} 1)))
       (is (ok? '(disj (hash-set 1 2) 1 2)))
@@ -517,15 +564,22 @@
       (is (not (ok? '(map-indexed + ks))))
       (is (not (ok? '(map-indexed vector n))))
       (is (not (ok? '(map-indexed (fn [idx] idx) v)))))
-    (testing "merge-with requires non-nil unsorted first map or all unsorted mappings for arity >= 3"
+    (testing "merge-with requires all unsorted mappings for arity >= 3"
       (is (ok? '(merge-with +)))
       (is (ok? '(merge-with + m)))
       (is (ok? '(merge-with + {:a 1} {:a 2})))
-      (is (ok? '(merge-with + (hash-map :a 1) m)))
-      (is (ok? '(merge-with + {} m)))
+      (is (ok? '(merge-with + (hash-map :a 1) (hash-map :b 2))))
+      (is (ok? '(merge-with + {} {:a 1})))
+      (is (ok? '(merge-with 0 {} {:a 1})))
+      (is (ok? '(merge-with 0 nil {:a 1})))
       (is (ok? '(merge-with + nil {:a 1})))
-      (is (ok? '(merge-with (fn [a b] b) {:a 1} rec)))
       (is (not (ok? '(merge-with))))
+      (is (not (ok? '(merge-with 0 {} ma))) "sorted Map Any Int may collide hash-equal distinct keys")
+      (is (not (ok? '(merge-with 0 {} m))) "bare Map Keyword Nat may be a custom-comparator sorted-map")
+      (is (not (ok? '(merge-with 0 {:a 1} {:b 2}))) "two non-empty unsorted maps check callback")
+      (is (not (ok? '(merge-with + (hash-map :a 1) m))) "bare Map may be a custom-comparator sorted-map")
+      (is (not (ok? '(merge-with + {} m))) "bare Map may be a custom-comparator sorted-map")
+      (is (not (ok? '(merge-with (fn [a b] b) {:a 1} rec))) "record param may be a sorted-map")
       (is (not (ok? '(merge-with + m m))) "bare Map may be a sorted-map")
       (is (not (ok? '(merge-with (fn [a b] b) rec rec))) "record param may be a sorted-map")
       (is (not (ok? '(merge-with + nil m {:a 1}))) "leading nil before bare Map is rejected")
@@ -533,7 +587,12 @@
       (is (not (ok? '(merge-with + {:a 1} m mm))))
       (is (not (ok? '(merge-with + {:a 1} v))))
       (is (not (ok? '(merge-with + {:a 1} rec))) "open record may carry non-integer extra keys")
-      (is (not (ok? '(merge-with (fn [a b] (if (pos? a) "s" b)) {:a 1} m m))) "third map sees widened String"))
+      (is (not (ok? '(merge-with (fn [a b] (if (pos? a) "s" b)) {:a 1} {:b 2} {:c 3}))) "third map sees widened String")
+      (let [ty-of #(infer/type-of ctx (tr/lower-term (tr/context {}) locals %))]
+        (is (= (list ::ty/HashMap 'Any 'Any) (ty-of '(merge-with (fn [a b] "s") {} ma)))
+            "merge-with-type widens value type to Any when a map may be sorted")
+        (is (= (list ::ty/HashMap 'Keyword 'Any) (ty-of '(merge-with (fn [a b] "s") {} m))))
+        (is (= (list ::ty/HashMap 'Keyword 'Nat) (ty-of '(merge-with + {} {:a 1}))))))
     (testing "sort-by"
       (is (ok? '(sort-by identity v)))
       (is (ok? '(sort-by inc < v)))
