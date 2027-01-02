@@ -145,7 +145,7 @@
          :exact? (and (:exact? a) (:exact? b) (= pa pb))
          :rebuilt? (or (:rebuilt? a) (:rebuilt? b))})
       (and coercion? (or a b) (not (and a b)))
-      (assoc (or a b) :strict? false :needs #{} :net 0)
+      (assoc (or a b) :strict? false :needs #{} :net 0 :exact? false :coerced? true)
       :else nil)))
 
 (defn- read-origin
@@ -162,16 +162,16 @@
   "The origin of one shrink-step applied to a value of origin `o`."
   [o step read]
   (case (if (vector? step) (first step) step)
-    :dec (when (numeric-only? o)
+    :dec (when (and (numeric-only? o) (not (false? (:exact? o))))
            (let [k (:net o 0)]
              (assoc o :net (inc' k) :strict? true
                     :needs (conj (:needs o) [:num k]))))
-    :sub (when (numeric-only? o)
+    :sub (when (and (numeric-only? o) (not (false? (:exact? o))))
            (let [k (:net o 0) d (second step)]
              (assoc o :net (+' k d) :strict? true
                     :needs (conj (:needs o) [:num-range k (+' k d)]))))
     ;; inc undoes a dec; back at (or past) the column is not smaller
-    :inc (when (and (numeric-only? o) (pos? (:net o 0)))
+    :inc (when (and (numeric-only? o) (not (false? (:exact? o))) (pos? (:net o 0)))
            (let [k (dec' (:net o 0))]
              (assoc o :net k :strict? (pos? k))))
     (read-origin o step read)))
@@ -203,41 +203,65 @@
     (= :vec (:op t)) (rebuild-origin t info stop)
     :else nil))
 
+(defn- exact-origin?
+  "Whether origin `o` denotes the exact value at its place (not rebuilt,
+  not a one-sided coercion, and not an inexact branch merge)."
+  [o]
+  (boolean (and o (not (:rebuilt? o)) (not (:coerced? o)) (not (false? (:exact? o))))))
+
 (defn- place-of
   "The place a fact about `o`'s value is about: its column, or [c path]."
   [o]
-  (when (and o (not (:rebuilt? o)))
+  (when (and o (not (:rebuilt? o)) (not (:coerced? o)))
     (if (empty? (:path o)) (:col o) [(:col o) (:path o)])))
 
 (declare test-facts*)
 
+(defn- resolve-alias-ref
+  "Resolve `e` through non-loop `:binds` aliases (with cycle guard, stopping at
+  frame columns in `stop`, loop binders, or names not in `:binds`), returning
+  the resolved symbol or nil if the resolved operand is not a plain `:ref`."
+  [e info stop]
+  (loop [cur e, seen #{}]
+    (when (ref? cur)
+      (let [n (:name cur)]
+        (cond
+          (contains? seen n) nil
+          (or (contains? stop n) (contains? (:loops info) n)) n
+          (contains? (:binds info) n) (recur (get (:binds info) n) (conj seen n))
+          :else n)))))
+
 (defn- bound-refs
   "[refs int-refs] for a Nat bound e, or nil when e is not one: a nonnegative
   integer literal, a name known to hold a Nat (or a non-loop let alias of one),
-  or (count x) of a name.  A counter that climbs to it stops once the names
-  hold still."
-  [e info]
-  (let [v (lit-val e)]
-    (cond
-      (and (integer? v) (>= v 0)) [#{} #{}]
-      (ref? e) (let [n (:name e)]
-                 (cond
-                   (contains? (:nat info) n) [#{n} #{n}]
-                   (and (not (contains? (:loops info) n))
-                        (contains? (:binds info) n))
-                   (bound-refs (get (:binds info) n) info)
-                   :else nil))
-      (and (= 'count (core-head e info)) (= 1 (count (:args e))) (ref? (first (:args e))))
-      [#{(:name (first (:args e)))} #{}]
-      :else nil)))
+  or (count x) of a name resolved through let aliases.  A counter that climbs
+  to it stops once the names hold still."
+  ([e info stop] (bound-refs e info stop #{}))
+  ([e info stop seen]
+   (let [v (lit-val e)]
+     (cond
+       (and (integer? v) (>= v 0)) [#{} #{}]
+       (ref? e) (let [n (:name e)]
+                  (cond
+                    (contains? seen n) nil
+                    (contains? (:nat info) n) [#{n} #{n}]
+                    (and (not (contains? (:loops info) n))
+                         (contains? (:binds info) n))
+                    (bound-refs (get (:binds info) n) info stop (conj seen n))
+                    :else nil))
+       (and (= 'count (core-head e info)) (= 1 (count (:args e))))
+       (when-let [r (resolve-alias-ref (first (:args e)) info stop)]
+         [#{r} #{}])
+       :else nil))))
 
 (defn- below-facts
   "#{[:below c refs int-refs]} when x is column c itself and y an integer
   bound made of refs: x < y or x <= y, so c climbing by one runs out."
   [x y info stop]
   (let [o (origin x info stop)
-        [refs int-refs] (bound-refs y info)]
-    (if (and o refs (numeric-only? o) (zero? (:net o 0)) (not (:strict? o)) (empty? (:path o)))
+        [refs int-refs] (bound-refs y info stop)]
+    (if (and (exact-origin? o) refs (numeric-only? o) (zero? (:net o 0))
+             (not (:strict? o)) (empty? (:path o)))
       #{[:below (:col o) refs int-refs]}
       #{})))
 
@@ -276,10 +300,10 @@
       :else (test-facts* test info stop))))
 
 (defn- num-place
-  "[c k] when e is column c minus k, a numeric value; else nil."
+  "[c k] when e is column c minus k, an exact numeric value; else nil."
   [e info stop]
   (let [o (origin e info stop)]
-    (when (and o (numeric-only? o)) [(:col o) (:net o 0)])))
+    (when (and (exact-origin? o) (numeric-only? o)) [(:col o) (:net o 0)])))
 
 (defn- num-fact [f e info stop]
   (if-let [[c k] (num-place e info stop)] #{[f c k]} #{}))
@@ -287,6 +311,10 @@
 (defn- one-fact [f c] (if c #{[f c]} #{}))
 
 (defn- col-of [e info stop] (place-of (origin e info stop)))
+
+(defn- exact-col-of [e info stop]
+  (let [o (origin e info stop)]
+    (when (exact-origin? o) (place-of o))))
 
 (defn- at-least
   "e >= m: column c is at least (+' k m), so c minus j is positive for
@@ -343,21 +371,24 @@
   "test-facts for a test that is not an and, an or or a comparison's bound."
   [test info stop]
   (let [col (fn [e] (col-of e info stop))
+        exact-col (fn [e] (exact-col-of e info stop))
         h (core-head test info)
         [a b] (:args test)]
     (case h
       zero? [#{} (num-fact :nonzero a info stop)]
       pos? [(num-fact :pos a info stop) #{}]
       (integer? int? neg-int?)
-      [(into (one-fact :int (col a)) (one-fact :nonnil (col a))) #{}]
+      [(into (one-fact :int (exact-col a)) (one-fact :nonnil (exact-col a))) #{}]
       nat-int?
-      [(into (one-fact :int (col a)) (into (one-fact :nat (col a)) (one-fact :nonnil (col a)))) #{}]
+      [(into (one-fact :int (exact-col a))
+             (into (one-fact :nat (exact-col a)) (one-fact :nonnil (exact-col a)))) #{}]
       pos-int?
-      [(into (one-fact :int (col a)) (into (num-fact :pos a info stop) (one-fact :nonnil (col a)))) #{}]
+      [(into (one-fact :int (exact-col a))
+             (into (num-fact :pos a info stop) (one-fact :nonnil (exact-col a)))) #{}]
       (= ==) (eq-facts a b info stop)
       (< > <= >=) (literal-bound-facts h test info stop)
-      (seq not-empty) [(one-fact :nonempty (col a)) #{}]
-      empty? [#{} (one-fact :nonempty (col a))]
+      (seq not-empty) [(one-fact :nonempty (exact-col a)) #{}]
+      empty? [#{} (one-fact :nonempty (exact-col a))]
       nil? [#{} (one-fact :nonnil (col a))]
       (some? coll? map? vector? seq? sequential? list? set? string? contains?)
       [(one-fact :nonnil (col a)) #{}]
@@ -457,7 +488,8 @@
       inc (and (= 1 (count args)) (nat-expr? (first args) facts info nats))
       (+ * min max) (and (seq args) (every? #(nat-expr? % facts info nats) args))
       (dec -) (when-let [o (origin t info nats)]
-                (and (numeric-only? o)
+                (and (exact-origin? o)
+                     (numeric-only? o)
                      (contains? nats (:col o))
                      (let [pinfo (assoc (dissoc info :nat-used :int-used) :nat nats :int nats)]
                        (every? #(proven? % (:col o) facts pinfo) (:needs o)))))
@@ -559,17 +591,20 @@
 
 (defn- check-climb-consistency!
   "Reject calls that mix climbing and decreasing on the same column, or fail
-  to keep a climbing bound unchanged across all climbing calls on that column."
+  to keep a climbing bound unchanged across every same-frame call at or after
+  the climbing column."
   [info]
   (let [calls (some-> (:nat-calls info) deref)]
-    (doseq [[c cs] (group-by :col calls)
+    (doseq [[[names c] cs] (group-by (juxt :names :col) calls)
             :let [climbs (filter :climb-refs cs)
                   drops (remove :climb-refs cs)]]
       (when (and (seq climbs) (seq drops))
         (fail! "recursive calls both climb and decrease on `" (display c) "`"))
       (when (seq climbs)
-        (let [all-refs (into #{} (mapcat :climb-refs) climbs)]
-          (doseq [{:keys [names os]} climbs
+        (let [ci (apply min (map :idx climbs))
+              all-refs (into #{} (mapcat :climb-refs) climbs)
+              same-frame (filter #(and (= names (:names %)) (>= (:idx %) ci)) calls)]
+          (doseq [{:keys [os]} same-frame
                   r all-refs]
             (when-not (passed-unchanged? names os r)
               (fail! "recursive call modifies climbing bound `" (display r) "`"))))))))
@@ -675,6 +710,19 @@
                   (some #(cyclic-from? % (conj path n)) (get succ n))))]
       (not-any? #(cyclic-from? % #{}) (keys succ)))))
 
+(defn- self-edge-ok?
+  "A self-edge `from == to` that keeps `d(from)` `:equal` must still strictly
+  decrease on some other diagonal parameter column of `from` whose domain is
+  preserved across the group."
+  [{:keys [from matrix strict-nat strict-int]} di good-nats good-ints]
+  (or (= :strict (get matrix [di di]))
+      (boolean
+       (some (fn [[[i j] kind]]
+               (and (= i j) (not= i di) (= :strict kind)
+                    (or (not (contains? strict-nat [i j])) (contains? good-nats [from i]))
+                    (or (not (contains? strict-int [i j])) (contains? good-ints [from i]))))
+             matrix))))
+
 (defn group-terminates?
   "Whether a mutually recursive group `members` with calls `es` and parameter
   counts `nparams` admits a valid choice of one parameter per member."
@@ -684,13 +732,15 @@
         choices (reduce (fn [acc m] (for [c acc, i (range (nparams m 0))] (assoc c m i)))
                         [{}] members)
         ok? (fn [d]
-              (and (every? (fn [{:keys [from to matrix strict-nat strict-int]}]
+              (and (every? (fn [{:keys [from to matrix strict-nat strict-int] :as edge}]
                              (let [ij [(d from) (d to)]]
                                (and (contains? matrix ij)
                                     (or (not (contains? strict-nat ij))
                                         (contains? good-nats [from (d from)]))
                                     (or (not (contains? strict-int ij))
-                                        (contains? good-ints [from (d from)])))))
+                                        (contains? good-ints [from (d from)]))
+                                    (or (not= from to)
+                                        (self-edge-ok? edge (d from) good-nats good-ints)))))
                            es)
                    (acyclic? (for [{:keys [from to matrix]} es
                                    :when (and (not= from to) (= :equal (get matrix [(d from) (d to)])))]

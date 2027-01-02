@@ -35,6 +35,24 @@
                                   (defn f [^Nat i ^Nat b] (if (< i b) (g (inc i) b) 0))
                                   (defn g [^Nat i ^Nat b] (if (zero? i) 0 (f (dec i) b)))])))))
 
+(deftest mutual-defn-level-recur-participates-in-group-checks
+  (testing "climbing defn-level recur cycling with mutual callee is refused"
+    (is (re-find #"call each other"
+                 (str (book-error '[(declare g)
+                                    (defn f [^Nat i] (if (< i 1) (recur (inc i)) (g i)))
+                                    (defn g [^Nat i] (if (pos? i) (f (dec i)) 0))])))))
+  (testing "Nat-breaking defn-level recur in mutual group is refused"
+    (is (re-find #"preserve Nat|call each other"
+                 (str (book-error '[(declare g)
+                                    (defn f [^Nat a ^Nat b] (if (pos? a) (recur (dec a) -1) (g a b)))
+                                    (defn g [^Nat x ^Nat y]
+                                      (if (zero? y) 0 (if (pos? x) (f (dec x) y) (g x (dec y)))))])))))
+  (testing "lexicographic defn-level recur preserving group parameter stays accepted"
+    (is (nil? (book-error '[(declare g)
+                            (defn f [^Int x ^Int y]
+                              (if (pos? y) (recur x (dec y)) (if (pos? x) (g (dec x)) 0)))
+                            (defn g [^Int x] (if (pos? x) (f x 5) 0))])))))
+
 (deftest a-cycle-that-never-shrinks-is-refused
   (is (re-find #"`f` and `g` call each other"
                (str (book-error '[(declare g) (defn f [n] (g n)) (defn g [n] (f n))])))))

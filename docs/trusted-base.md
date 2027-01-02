@@ -1443,7 +1443,17 @@ The manifest covers these parts of an end-to-end code claim:
   `pos-int?`/`neg-int?` guard), rejecting large-double fixed points like `1.0e30`
   under `[Any]`; and (d) literal subtraction records a compact `[:num-range lo hi]`
   need and uses promoting arithmetic (`inc'`, `dec'`, `+'`) so huge subtractions
-  and `Long/MAX_VALUE` bounds neither allocate `(range d)` nor overflow.
+  and `Long/MAX_VALUE` bounds neither allocate `(range d)` nor overflow. Round 2
+  hardening further ensures: (e) climbing bounds stay unchanged across every
+  same-frame call at or after the climbing column (`check-climb-consistency!`);
+  (f) `(count xs)` climbing bounds resolve `xs` recursively through `:binds`
+  aliases (`resolve-alias-ref`) and reject non-ref expressions; (g) one-sided
+  coercions in `if-origin` are marked `:exact? false :coerced? true` and branch
+  predicate/bound/numeric facts require exact origins (`exact-origin?`) before
+  propagating integer or bound facts; and (h) defn-level `recur` inside a mutual
+  group is recorded as a self-edge in `*group-calls*` (`writ.check`) and
+  `group-terminates?` verifies via `self-edge-ok?` that an `:equal` self-edge
+  strictly decreases on another preserved diagonal parameter column.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

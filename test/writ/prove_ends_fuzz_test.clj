@@ -27,6 +27,13 @@
 
 (def ^:private steps (atom 0))
 
+(def ^:private executed-loops (atom #{}))
+
+(defn record-loop!
+  "Record that loop `idx` inside defn `owner` executed at runtime."
+  [owner idx]
+  (swap! executed-loops conj [owner idx]))
+
 (defn tick!
   "Count one recursive call or loop iteration; throw when step-limit is passed."
   []
@@ -35,41 +42,56 @@
 
 (def ^:private sandbox-ns 'writ.prove-ends-fuzz-test.sandbox)
 
-(defn- instrument-bindings [bindings instrument]
-  (vec (mapcat (fn [[b e]] [b (instrument e)]) (partition 2 bindings))))
+(defn- instrument-bindings [bindings inst]
+  (vec (mapcat (fn [[b e]] [b (inst e)]) (partition 2 bindings))))
 
 (defn- instrument
   "Insert (writ.prove-ends-fuzz-test/tick!) at the entry of every defn, loop,
-  and fn body in form, preserving tail position for recur."
-  [form]
-  (cond
-    (seq? form)
-    (let [[h & more] form]
-      (case h
-        (ns declare quote) form
-        defn (let [[nm params & body] more]
-               (apply list 'defn nm params '(writ.prove-ends-fuzz-test/tick!) (map instrument body)))
-        loop (let [[bindings & body] more]
-               (apply list 'loop (instrument-bindings bindings instrument)
-                      '(writ.prove-ends-fuzz-test/tick!) (map instrument body)))
-        let (let [[bindings & body] more]
-              (apply list 'let (instrument-bindings bindings instrument) (map instrument body)))
-        fn (if (symbol? (first more))
-             (let [[nm params & body] more]
-               (apply list 'fn nm params '(writ.prove-ends-fuzz-test/tick!) (map instrument body)))
-             (let [[params & body] more]
-               (apply list 'fn params '(writ.prove-ends-fuzz-test/tick!) (map instrument body))))
-        case (let [[scrut & rest-forms] more
-                   has-default? (odd? (count rest-forms))
-                   pairs (partition 2 (if has-default? (butlast rest-forms) rest-forms))
-                   clauses (mapcat (fn [[k v]] [k (instrument v)]) pairs)]
-               (apply list 'case (instrument scrut)
-                      (concat clauses (when has-default? [(instrument (last rest-forms))]))))
-        (apply list (map instrument form))))
-    (vector? form) (mapv instrument form)
-    (map? form) (into (empty form) (map (fn [[k v]] [(instrument k) (instrument v)])) form)
-    (set? form) (into (empty form) (map instrument) form)
-    :else form))
+  and fn body in form, preserving tail position for recur. Inside a defn,
+  also record each individual loop entry by its post-inits/pre-body index."
+  ([form] (instrument form nil))
+  ([form ctx]
+   (let [inst #(instrument % ctx)]
+     (cond
+       (seq? form)
+       (let [[h & more] form]
+         (case h
+           (ns declare quote) form
+           defn (let [[nm params & body] more
+                      owner (symbol (str sandbox-ns) (str nm))
+                      ctx' {:owner owner :loop-idx (atom -1)}
+                      body' (mapv #(instrument % ctx') body)]
+                  (apply list 'defn nm params '(writ.prove-ends-fuzz-test/tick!) body'))
+           loop (let [[bindings & body] more
+                      bindings' (instrument-bindings bindings inst)
+                      mark (when-let [{:keys [owner loop-idx]} ctx]
+                             (list 'writ.prove-ends-fuzz-test/record-loop!
+                                   (list 'quote owner)
+                                   (swap! loop-idx inc)))
+                      body' (mapv inst body)]
+                  (apply list 'loop bindings'
+                         (concat (when mark [mark]) ['(writ.prove-ends-fuzz-test/tick!)] body')))
+           let (let [[bindings & body] more
+                     bindings' (instrument-bindings bindings inst)
+                     body' (mapv inst body)]
+                 (apply list 'let bindings' body'))
+           fn (if (symbol? (first more))
+                (let [[nm params & body] more]
+                  (apply list 'fn nm params '(writ.prove-ends-fuzz-test/tick!) (mapv inst body)))
+                (let [[params & body] more]
+                  (apply list 'fn params '(writ.prove-ends-fuzz-test/tick!) (mapv inst body))))
+           case (let [[scrut & rest-forms] more
+                      has-default? (odd? (count rest-forms))
+                      pairs (partition 2 (if has-default? (butlast rest-forms) rest-forms))
+                      scrut' (inst scrut)
+                      clauses (doall (mapcat (fn [[k v]] [k (inst v)]) pairs))]
+                  (apply list 'case scrut'
+                         (concat clauses (when has-default? [(inst (last rest-forms))]))))
+           (apply list (mapv inst form))))
+       (vector? form) (mapv inst form)
+       (map? form) (into (empty form) (map (fn [[k v]] [(inst k) (inst v)])) form)
+       (set? form) (into (empty form) (map inst) form)
+       :else form))))
 
 (defn- eval-sandbox!
   "Evaluate instrumented forms inside sandbox-ns, returning {:ok ns-obj} or
@@ -824,12 +846,15 @@
        :failure {:where :with-ends-resolve :fn q :ends ends :forms forms}}
       (let [f @v
             tuples (sample-tuples random ends extra-samples)
+            _ (reset! executed-loops #{})
             failure (some (fn [vs]
                             (let [res (run-call f vs)]
                               (when (:loop res)
                                 {:where :with-ends :fn q :ends ends :args vs :result res :forms forms})))
-                          tuples)]
-        {:executed? (and (nil? failure) (boolean (seq tuples)))
+                          tuples)
+            ok? (and (nil? failure) (boolean (seq tuples)))]
+        {:executed? ok?
+         :executed-loops (if ok? @executed-loops #{})
          :failure failure}))))
 
 (defn- check-returns-call
@@ -854,13 +879,16 @@
             {:executed? false
              :failure {:where :compile-call :form form :types types :error err :forms forms}}
             (let [tuples (sample-tuples random (mapv types vars) extra-samples)
+                  _ (reset! executed-loops #{})
                   failure (some (fn [vs]
                                   (let [res (run-call (:ok compiled) vs)]
                                     (when (or (:loop res) (:throws res))
                                       {:where :goal-returns? :form form :types types :args vs
                                        :result res :forms forms})))
-                                tuples)]
-              {:executed? (and (nil? failure) (boolean (seq tuples)))
+                                tuples)
+                  ok? (and (nil? failure) (boolean (seq tuples)))]
+              {:executed? ok?
+               :executed-loops (if ok? @executed-loops #{})
                :key [forms form types]
                :failure failure})))))))
 
@@ -873,20 +901,39 @@
     (when (pos? idx)
       (symbol (namespace q) (subs s 0 idx)))))
 
+(defn- loop-suffix
+  "Numeric suffix N of a lifted loop helper symbol ns/f$loopN."
+  [q]
+  (let [s (name q)
+        idx (.indexOf ^String s "$loop")]
+    (when (pos? idx)
+      (Long/parseLong (subs s (+ idx 5))))))
+
+(defn- loop-index-map
+  "Map each lifted ns/f$loopN helper symbol in `defs` to [owner idx] in
+  translation order (sorted by numeric suffix within each owner)."
+  [defs]
+  (into {}
+        (for [[owner qs] (group-by loop-owner (filter loop-owner (keys defs)))
+              [idx q] (map-indexed vector (sort-by loop-suffix qs))]
+          [q [owner idx]])))
+
 (defn- run-ends-checks [random ns-res ends-defs fixture-names extra-samples forms]
   (if (empty? ends-defs)
-    {:executed-keys #{} :failures []}
+    {:executed-keys #{} :executed-loops #{} :failures []}
     (if-let [err (:error @ns-res)]
-      {:executed-keys #{}
+      {:executed-keys #{} :executed-loops #{}
        :failures [{:where :sandbox-eval :error err :forms forms}]}
       (let [ns-obj (:ok @ns-res)]
         (reduce (fn [acc [q d]]
-                  (let [{:keys [executed? failure]} (check-ends-def random ns-obj q d extra-samples forms)]
+                  (let [{:keys [executed? executed-loops failure]}
+                        (check-ends-def random ns-obj q d extra-samples forms)]
                     (cond-> acc
                       (and executed? (not (contains? fixture-names q)))
                       (update :executed-keys conj [forms q])
+                      executed? (update :executed-loops into executed-loops)
                       failure (update :failures conj failure))))
-                {:executed-keys #{} :failures []}
+                {:executed-keys #{} :executed-loops #{} :failures []}
                 ends-defs)))))
 
 (defn- run-case
@@ -902,24 +949,23 @@
                              forms))
         ends-defs (filter (fn [[q d]] (and (contains? top-names q) (:ends d))) defs)
         loop-ends (filter (fn [[q d]] (and (loop-owner q) (:ends d))) defs)
+        loop-idx-of (loop-index-map defs)
         ns-res (delay (eval-sandbox! forms))
-        {:keys [executed-keys failures]}
+        {ends-keys :executed-keys ends-loops :executed-loops failures :failures}
         (run-ends-checks random ns-res ends-defs fixture-names extra-samples forms)
         call-results (vec (keep #(check-returns-call random known ns-res % extra-samples forms) calls))
         ret-keys (into #{} (keep #(when (:executed? %) (:key %))) call-results)
         ret-failures (vec (keep :failure call-results))
-        executed-owners (into #{} (keep (fn [[_ form _]]
-                                          (when (and (seq? form) (symbol? (first form)))
-                                            (symbol (str sandbox-ns) (str (first form))))))
-                              ret-keys)
+        ran-loops (into ends-loops (mapcat :executed-loops) call-results)
         loop-keys (into #{} (keep (fn [[q _]]
-                                    (let [owner (loop-owner q)]
-                                      (when (and owner
+                                    (let [owner (loop-owner q)
+                                          entry (get loop-idx-of q)]
+                                      (when (and owner entry
                                                  (not (contains? fixture-names owner))
-                                                 (contains? executed-owners owner))
+                                                 (contains? ran-loops entry))
                                         [forms q]))))
                         loop-ends)]
-    {:ends-keys executed-keys
+    {:ends-keys ends-keys
      :loop-ends-keys loop-keys
      :returns-keys ret-keys
      :failures (into failures ret-failures)}))
@@ -1040,8 +1086,10 @@
           (when expect-ends
             (is (= expect-ends (:ends (defs (symbol (str sandbox-ns) (clojure.core/name fn)))))
                 (str name " got unexpected :ends")))
-          (is (not (and term (returns/goal-returns? (rw/context (assoc known :types (:types call) :fuel 20000)) #{} term)))
-              (str name " was unexpectedly accepted by goal-returns?"))
+          (is (some? term) (str name " failed to translate via term-of"))
+          (when term
+            (is (not (returns/goal-returns? (rw/context (assoc known :types (:types call) :fuel 20000)) #{} term))
+                (str name " was unexpectedly accepted by goal-returns?")))
           (let [callable (if eval-form
                            (binding [*ns* (:ok ns-res)] (eval (instrument eval-form)))
                            @(ns-resolve (:ok ns-res) fn))

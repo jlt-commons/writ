@@ -5,6 +5,7 @@
   that reading the lemma there would prove."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
+            [writ.check :as ck]
             [writ.prove :as prover]
             [writ.prove.returns.check :as returns]
             [writ.prove.rewrite :as rw]
@@ -259,3 +260,91 @@
     (is (nil? (:ends (defs 'ends.mutual-nat/mg-alias))))
     (is (nil? (:ends (defs 'ends.mutual-nat/f-ping))))
     (is (nil? (:ends (defs 'ends.mutual-nat/g-ping))))))
+
+(deftest round2-descent-soundness-regressions
+  (testing "climbing bound mutated by a later-column call in the same frame is rejected"
+    (let [forms '[(ns ends.round2.climb)
+                  (defn f [i k b]
+                    (if (< i b)
+                      (f (inc i) 1 b)
+                      (if (pos? k) (f i (dec k) (inc b)) 0)))
+                  (defn ok-earlier-col [k i b]
+                    (if (pos? k)
+                      (ok-earlier-col (dec k) 0 (inc b))
+                      (if (< i b) (ok-earlier-col k (inc i) b) 0)))]
+          [defs] (prover/definitions [['ends.round2.climb forms]])]
+      (is (nil? (:ends (defs 'ends.round2.climb/f))))
+      (is (= '[Nat Nat Nat] (:ends (defs 'ends.round2.climb/ok-earlier-col))))))
+  (testing "(count xs) bound resolves through let aliases and rejects non-ref expressions"
+    (let [forms '[(ns ends.round2.count-alias)
+                  (defn grows-via-alias [i v]
+                    (let [xs v]
+                      (if (< i (count xs)) (grows-via-alias (inc i) (conj v 0)) 0)))
+                  (defn grows-via-expr [i v]
+                    (let [xs (conj v 0)]
+                      (if (< i (count xs)) (grows-via-expr (inc i) (conj v 0)) 0)))
+                  (defn stable-via-alias [i v]
+                    (let [xs v]
+                      (if (< i (count xs)) (stable-via-alias (inc i) v) 0)))]
+          [defs] (prover/definitions [['ends.round2.count-alias forms]])]
+      (is (nil? (:ends (defs 'ends.round2.count-alias/grows-via-alias))))
+      (is (nil? (:ends (defs 'ends.round2.count-alias/grows-via-expr))))
+      (is (= '[Int Any] (:ends (defs 'ends.round2.count-alias/stable-via-alias))))))
+  (testing "inexact if-origin cannot establish numeric or integer predicate facts"
+    (let [check-ok? (fn [form]
+                      (try (binding [ck/*affine* false ck/*descend-all* true]
+                             (ck/check-defn form)
+                             true)
+                           (catch clojure.lang.ExceptionInfo _ false)))]
+      (is (not (check-ok? '(defn f [n] (if (pos-int? (if (vector? n) n 1)) (f (dec n)) 0)))))
+      (is (check-ok? '(defn f [n] (if (pos-int? n) (f (dec n)) 0))))
+      (is (not (check-ok? '(defn f [n] (if (integer? (if (vector? n) n 1)) (if (pos? n) (f (dec n)) 0) 0)))))
+      (is (check-ok? '(defn f [n] (if (integer? n) (if (pos? n) (f (dec n)) 0) 0))))
+      (is (not (check-ok? '(defn f [n] (if (nat-int? (if (vector? n) n 1)) (if (zero? n) 0 (f (dec n))) 0)))))
+      (is (check-ok? '(defn f [n] (if (nat-int? n) (if (zero? n) 0 (f (dec n))) 0))))
+      (is (not (check-ok? '(defn f [^Int n] (if (> (if (vector? n) n 1) 0) (f (dec n)) 0)))))
+      (is (check-ok? '(defn f [^Int n] (if (> n 0) (f (dec n)) 0)))))
+    (let [forms '[(ns ends.round2.inexact)
+                  (defn bad-integer [n]
+                    (if (integer? (if (vector? n) n 1))
+                      (if (pos? n) (bad-integer (dec n)) 0)
+                      0))
+                  (defn bad-gt [n]
+                    (if (> (if (vector? n) n 1) 0) (bad-gt (dec n)) 0))]
+          [defs own] (prover/definitions [['ends.round2.inexact forms]])
+          ctx {:defs defs :own own :tenv {} :target 'ends.round2.inexact :allow-vacuous true}
+          ret? (fn [types form]
+                 (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                   (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+      (is (nil? (:ends (defs 'ends.round2.inexact/bad-gt))))
+      (is (= '[Int] (:ends (defs 'ends.round2.inexact/bad-integer))))
+      (doseq [nm '[bad-integer bad-gt]]
+        (let [q (symbol "ends.round2.inexact" (name nm))]
+          (is (not= '[Any] (:ends (defs q))) (str nm " must not accept Any (e.g. 1.0e30)"))
+          (is (not (ret? '{n Any} (list q 'n))) (str nm " must not return on Any"))))))
+  (testing "defn-level recur in mutual recursion participates in group checks and Nat preservation"
+    (let [forms '[(ns ends.round2.mutual-recur)
+                  (declare g-cyc g-nat g-lex)
+                  (defn f-cyc [i]
+                    (if (< i 1) (recur (inc i)) (g-cyc i)))
+                  (defn g-cyc [i]
+                    (if (pos? i) (f-cyc (dec i)) 0))
+                  (defn f-nat [a b]
+                    (if (pos? a) (recur (dec a) -1) (g-nat a b)))
+                  (defn g-nat [x y]
+                    (if (zero? y)
+                      0
+                      (if (pos? x) (f-nat (dec x) y) (g-nat x (dec y)))))
+                  (defn f-lex [x y]
+                    (if (pos? y)
+                      (recur x (dec y))
+                      (if (pos? x) (g-lex (dec x)) 0)))
+                  (defn g-lex [x]
+                    (if (pos? x) (f-lex x 5) 0))]
+          [defs] (prover/definitions [['ends.round2.mutual-recur forms]])]
+      (is (nil? (:ends (defs 'ends.round2.mutual-recur/f-cyc))))
+      (is (nil? (:ends (defs 'ends.round2.mutual-recur/g-cyc))))
+      (is (nil? (:ends (defs 'ends.round2.mutual-recur/f-nat))))
+      (is (nil? (:ends (defs 'ends.round2.mutual-recur/g-nat))))
+      (is (= '[Int Int] (:ends (defs 'ends.round2.mutual-recur/f-lex))))
+      (is (= '[Int] (:ends (defs 'ends.round2.mutual-recur/g-lex)))))))

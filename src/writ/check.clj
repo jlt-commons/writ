@@ -466,16 +466,15 @@
        (contains? (get *groups* (qname-of self)) (qname-of (:name t)))))
 
 (defn- note-group-call!
-  "Note a call, at ast, from self to a fn of its group (itself too): how
-  each argument stands to each of self's parameters."
-  [ast ctx facts]
-  (let [{:keys [self self-params info marked?]} ctx
-        callee (qname-of (:name (:fn ast)))]
+  "Note a call or defn-level recur from self to callee (self or another member
+  of its group): how each argument stands to each of self's parameters."
+  [callee args ctx facts]
+  (let [{:keys [self self-params info marked?]} ctx]
     (when-not marked?
       (fail! "`" self "` and `" callee "` call each other: mark them ^{:writ/descend true} so "
              "every call between them is checked to descend"))
     (swap! *group-calls* conj
-           (group-call-entry self callee (vec (filter some? self-params)) (vec (:args ast)) facts info))))
+           (group-call-entry self callee (vec (filter some? self-params)) (vec args) facts info))))
 
 (defn check-groups!
   "Each mutually recursive group of a book terminates: some choice of one
@@ -585,12 +584,14 @@
       (fail! "`" (qname-of (:name ast)) "` is used as a value in `" self "`, which it calls "
              "back: writ checks fns that call each other only where they are called"))
     (when (= :recur (:op ast))
-      (check-recur! ast loops ctx tail? tries facts))
+      (check-recur! ast loops ctx tail? tries facts)
+      (when (and *group-calls* (:defn? (peek loops)) (contains? *groups* (qname-of self)))
+        (note-group-call! (qname-of self) (:args ast) ctx facts)))
     (when (and (= :invoke (:op ast)) (self? (:fn ast)))
       (check-self-call! ast ctx facts))
     (when (and *group-calls* (= :invoke (:op ast)) (or (self? (:fn ast)) (member? (:fn ast)))
                (contains? *groups* (qname-of self)))
-      (note-group-call! ast ctx facts))
+      (note-group-call! (qname-of (:name (:fn ast))) (:args ast) ctx facts))
     (walk-term-children ast loops ctx tail? tries facts (some-fn self? member?))))
 
 (defn- linear-measures?
