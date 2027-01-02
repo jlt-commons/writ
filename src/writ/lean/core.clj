@@ -112,27 +112,30 @@
   declarations to the env it returns only when it succeeds: when f throws, the session is left
   as it was, none of f's declarations in it. The env is persistent, so the copy costs nothing.
 
-  The commit is a compare-and-set of the session's env against the one f started from. When
-  another thread changed the session meanwhile, f runs again on the changed env, so a commit
-  never drops a declaration made alongside it; restoring a saved env on failure would. A build
-  inside a build stages on the outer one's copy and commits with it. Returns f's value."
+  The commit is a compare-and-set of the session's env against the one f started from,
+  synchronized on the session atom with the initial snapshot and structure-registry merge so a
+  concurrent session reset cannot publish between env and registry updates. When another thread
+  changed the session meanwhile, f runs again on the changed env, so a commit never drops a
+  declaration made alongside it; restoring a saved env on failure would. A build inside a build
+  stages on the outer one's copy and commits with it. Returns f's value."
   [f]
   (let [session state/lean-env
         structs ingest/structure-registry]
     (loop [tries 1]
-      (let [base @session
-            structs-base @structs
+      (let [[base structs-base] (locking session [@session @structs])
             staged (atom base)
             staged-structs (atom structs-base)
             v (binding [state/lean-env staged
                         ansatz-env staged
                         ingest/structure-registry staged-structs
                         structure-registry staged-structs]
-                (f))]
+                (f))
+            committed? (locking session
+                         (when (compare-and-set! session base @staged)
+                           (swap! structs merge (changed-entries structs-base @staged-structs))
+                           true))]
         (cond
-          (compare-and-set! session base @staged)
-          (do (swap! structs merge (changed-entries structs-base @staged-structs))
-              v)
+          committed? v
 
           (< tries max-commit-tries) (recur (inc tries))
 
@@ -240,20 +243,27 @@
   ;; law's time (writ-c7d.147)
   (java.util.IdentityHashMap.))
 
-(def ^:private ^java.util.ArrayList answers-in
-  ;; [environment ok] for the last few environments asked about, ok an IdentityHashMap from
-  ;; a declaration to the axioms-cache entry found to answer in that environment: a law asks
-  ;; about each of its theorems in the same environment
+(def ^:private ^java.util.ArrayList global-answers-in
+  ;; Process-wide default backing *answers-in*.
   (java.util.ArrayList.))
 
+(def ^:dynamic *answers-in*
+  "[environment ok] for the last few environments asked about, ok an IdentityHashMap from
+  a declaration to the axioms-cache entry found to answer in that environment: a law asks
+  about each of its theorems in the same environment. Dynamic so a scoped session
+  (writ.lean.clj-model.laws/in-own-session) binds a fresh ArrayList of its own and drops it
+  afterwards instead of retaining private environments process-wide."
+  global-answers-in)
+
 (clojure.core/defn- answers-in-env
-  "The ok map of `environment` (by identity) in answers-in, made when it has none."
+  "The ok map of `environment` (by identity) in *answers-in*, made when it has none."
   ^java.util.IdentityHashMap [environment]
-  (or (some (fn [[e ok]] (when (identical? e environment) ok)) answers-in)
-      (let [ok (java.util.IdentityHashMap.)]
-        (when (>= (.size answers-in) 8) (.remove answers-in 0))
-        (.add answers-in [environment ok])
-        ok)))
+  (let [^java.util.ArrayList ans *answers-in*]
+    (or (some (fn [[e ok]] (when (identical? e environment) ok)) ans)
+        (let [ok (java.util.IdentityHashMap.)]
+          (when (>= (.size ans) 8) (.remove ans 0))
+          (.add ans [environment ok])
+          ok))))
 
 (clojure.core/defn- closure-axioms
   "The axioms `ci` rests on, through every declaration it names in `environment`, kept in
@@ -312,7 +322,11 @@
   ([n] (collect-axioms (env) n))
   ([environment n]
    (locking axioms-cache
-     (when (> (.size axioms-cache) 200000) (.clear axioms-cache) (.clear answers-in))
+     (when (> (.size axioms-cache) 200000)
+       (.clear axioms-cache)
+       (.clear global-answers-in)
+       (when-not (identical? *answers-in* global-answers-in)
+         (.clear ^java.util.ArrayList *answers-in*)))
      (vec (sort (closure-axioms environment (env/lookup! environment (name/from-string (str n)))))))))
 
 (clojure.core/defn cached-declarations
