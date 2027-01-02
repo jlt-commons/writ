@@ -680,7 +680,7 @@
   (cond
     (not= :vector (:kind (:seqv x))) (if (= :seq (:kind (:seqv x)))
                                        dflt
-                                       (unknown-value st 'get [x i]))
+                                       (unknown-value st 'get [x i dflt]))
     (contains? i :int) (let [[in v] (seq-nth st x (:int i))]
                          (merge-values st in v dflt))
     :else dflt))
@@ -696,7 +696,7 @@
     ;; a vector at an index: its element there; a seq has none
     (:seqv x) (seqv-get st x i dflt)
     ;; get on a string is a char of it
-    (and (contains? x :const) (contains? #{nil :string} (:ctype x))) (unknown-value st 'get [x i])
+    (and (contains? x :const) (contains? #{nil :string} (:ctype x))) (unknown-value st 'get [x i dflt])
     ;; get on nil, a number, a keyword or a list is nil
     (or (:nil x) (contains? x :int) (contains? x :const) (contains? x :bool)
         (and (:vec x) (= :seq (:kind x))))
@@ -706,7 +706,7 @@
     (let [k (fold (:int i)) xs (:vec x)]
       (if (< -1 k (count xs)) (nth xs k) dflt))
     ;; a map, a set, a vector at an unknown index: some value
-    :else (unknown-value st 'get [x i])))
+    :else (unknown-value st 'get [x i dflt])))
 
 (defn core-get [st _ [a b c :as args]]
   (if (<= 2 (count args) 3)

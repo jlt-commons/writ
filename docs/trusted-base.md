@@ -1258,18 +1258,25 @@ The manifest covers these parts of an end-to-end code claim:
   accepts `{:nil true}` and compatible `:elem-ty` values for `List` slots so
   `nil?` branches stay reachable and `[:Box nil]` writes remain sound.
   `symbolic/evaluate.clj` (`seq-scalar-fold`) handles scalar `:int`/`:bool`
-  `reduce` over typed opaque `(List T)` by running one abstract step on a fresh
-  accumulator and element of `T` on the current path (recording any reachable
-  throw under `:total` and requiring every reachable step result to preserve the
-  scalar kind), returning a fresh scalar of that kind and setting `:acc-fold` so
-  `symbolic.clj` and `prove.clj` emit the `"generalising the accumulator"`
-  summary hint without weakening `check-proof` replay or marking over-approximated
-  goals refuted.
+  `reduce` over typed opaque `(List T)` (checking `(contains? xs :elem-ty)` so
+  literal `false` element types are included, validating exact 2-arg callback
+  arity for `:fn`, `:dfn`, and allowlisted 2-arg `:cfn` callbacks, and enforcing
+  arity in `ev-fn`, `app-body`, and `core*` rather than silently dropping extra
+  arguments) by running one abstract step on a fresh accumulator and element of
+  `T` on the current path (recording any reachable throw under `:total` and
+  requiring every reachable step result to preserve the scalar kind), returning
+  a fresh scalar of that kind and setting `:acc-fold` so `symbolic.clj` and
+  `prove.clj` emit the `"generalising the accumulator"` summary hint without
+  weakening `check-proof` replay or marking over-approximated goals refuted.
+  `symbolic/value.clj` (`merge-shaped` `:opaque`) preserves `:elem-ty` when both
+  merged branches agree on it, and `symbolic/coll.clj` (`seqv-get`, `get-value`)
+  includes the default argument `dflt` in every `unknown-value` cache key for
+  `get`.
   `prove.clj`, `prove/check.clj`, `prove/scheme.clj`, `prove/symbolic.clj`,
   `symbolic/coll.clj`, `symbolic/evaluate.clj`, `symbolic/fns.clj`,
-  `symbolic/signature.clj`, `symbolic/unbounded.clj`, `symbolic/value.clj`,
-  `symbolic/vars.clj`, `symbolic/views.clj`, `spec/prop.clj`, and `spec/gen.clj`
-  are repinned for this.
+  `symbolic/signature.clj`, `symbolic/state.clj`, `symbolic/unbounded.clj`,
+  `symbolic/value.clj`, `symbolic/vars.clj`, `symbolic/views.clj`,
+  `spec/prop.clj`, and `spec/gen.clj` are repinned for this.
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.

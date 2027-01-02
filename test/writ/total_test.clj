@@ -177,3 +177,71 @@
       (doseq [fname '[throw-before-sum throw-on-elem bad-acc-type throw-on-neg-acc]]
         (let [[res] (check-total fname)]
           (is (not (:proved res)) (str fname ": " (pr-str res))))))))
+
+(deftest scalar-fold-wrong-arity-and-get-default-regressions
+  (let [[defs own]
+        (prover/definitions
+         [['writ.total-test.round5
+           '[(ns writ.total-test.round5)
+             (defn unary-step [a] a)
+             (defn binary-step [a x] (+ a x))
+             (defn fold-unary-fn [xs] (reduce (fn [a] a) 0 xs))
+             (defn fold-inc [xs] (reduce inc 0 xs))
+             (defn fold-unary-dfn [xs] (reduce unary-step 0 xs))
+             (defn fold-binary-dfn [xs] (reduce binary-step 0 xs))
+             (defn fold-get-default [xs]
+               (reduce (fn [a s] (if (= (get s 0 0) (get s 0 1)) a (nth [] 0))) 0 xs))
+             (defn direct-get-default [s]
+               (if (= (get s 0 0) (get s 0 1)) true (nth [] 0)))
+             (defn fold-merged-lists [c xs ys]
+               (reduce + 0 (if c xs ys)))
+             (defn fold-false-list-ok [xs]
+               (reduce (fn [a x] (if x (nth [] 0) a)) 0 xs))
+             (defn fold-false-list-throws [xs]
+               (reduce (fn [a x] (if (false? x) (nth [] 0) a)) 0 xs))]]])
+        prove-fn (fn [fname types]
+                   (let [q (symbol "writ.total-test.round5" (name fname))
+                         args (vec (keys types))
+                         body (list 'or (apply list q args) true)
+                         prop (reduce (fn [acc [v ty]] (list 'forall [v ty] acc))
+                                      body
+                                      (reverse (seq types)))
+                         res (prover/prove-law {:prop prop :defs defs :own own :tenv {}
+                                                :target 'writ.total-test.round5 :total true})
+                         g (sc/goal (tr/context own) args body)]
+                     [res g]))]
+    (testing "wrong-arity fold callbacks are rejected for totality and forged symbolic replay"
+      (doseq [fname '[fold-unary-fn fold-inc fold-unary-dfn]]
+        (let [[res g] (prove-fn fname {'xs '(List Nat)})
+              forged {:by :cases :proofs [{:by :symbolic :cert {:valid true}}]}]
+          (is (not (:proved res)) (str fname ": " (pr-str res)))
+          (is (not (:ok (check/check-proof {:defs defs :tenv {} :types {'xs '(List Nat)} :total true}
+                                           g forged)))
+              (str fname " forged replay must fail")))))
+    (testing "valid 2-arg defn fold callback still proves total and replays"
+      (let [[res g] (prove-fn 'fold-binary-dfn {'xs '(List Nat)})
+            replay (check/check-proof {:defs defs :tenv {} :types {'xs '(List Nat)} :total true}
+                                      g (:trace res))]
+        (is (:proved res) (pr-str res))
+        (is (:ok replay) (pr-str replay))))
+    (testing "unknown get cache key includes default argument (fold and direct)"
+      (let [[res-fold] (prove-fn 'fold-get-default {'xs '(List String)})
+            [res-direct] (prove-fn 'direct-get-default {'s 'String})]
+        (is (not (:proved res-fold)) (pr-str res-fold))
+        (is (not (:proved res-direct)) (pr-str res-direct))))
+    (testing "merged (if c xs ys) of two (List Nat)s preserves :elem-ty and folds totally"
+      (let [types {'c 'Bool 'xs '(List Nat) 'ys '(List Nat)}
+            [res g] (prove-fn 'fold-merged-lists types)
+            replay (check/check-proof {:defs defs :tenv {} :types types :total true}
+                                      g (:trace res))]
+        (is (:proved res) (pr-str res))
+        (is (:ok replay) (pr-str replay))))
+    (testing "(List false) folds with contains? check on :elem-ty"
+      (let [types {'xs '(List false)}
+            [res-ok g-ok] (prove-fn 'fold-false-list-ok types)
+            replay-ok (check/check-proof {:defs defs :tenv {} :types types :total true}
+                                         g-ok (:trace res-ok))
+            [res-bad] (prove-fn 'fold-false-list-throws types)]
+        (is (:proved res-ok) (pr-str res-ok))
+        (is (:ok replay-ok) (pr-str replay-ok))
+        (is (not (:proved res-bad)) (pr-str res-bad))))))
