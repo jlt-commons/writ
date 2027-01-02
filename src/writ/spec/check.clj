@@ -1133,9 +1133,9 @@
   "[reference text] of the kernel evidence of the laws and shell laws
   writ's kernel checked, the tested ones with the proved: the text of the
   evidence file, and the bundle's reference to it, with the laws of results
-  whose required proof is the kernel's (:required). nil when the kernel
-  checked none."
-  [kernel-evidence results level spec-ns opts]
+  whose required proof is the kernel's (:required). Context map supplies
+  :level, :spec-ns, and :opts. nil when the kernel checked none."
+  [kernel-evidence results {:keys [level spec-ns opts]}]
   (let [ks (vec (:laws kernel-evidence))
         shell (:shell kernel-evidence)
         sks (vec (:laws shell))
@@ -1181,7 +1181,9 @@
                                               :when (and a (= :held st))]
                                           [a s]))})
                    (cond-> (:depth opts) (assoc :depth (:depth opts))))
-        [kref ktext] (when ev (kernel-evidence-of kernel-evidence (:laws r) level spec-ns opts))]
+        [kref ktext] (when ev
+                       (kernel-evidence-of kernel-evidence (:laws r)
+                                           {:level level :spec-ns spec-ns :opts opts}))]
     (cond-> (assoc r :writ.spec/proof-evidence
                    (some-> ev (cond-> kref (assoc :kernel kref)) bundle/artifact))
       ktext (assoc :writ.spec/kernel-evidence ktext))))

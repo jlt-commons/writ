@@ -166,26 +166,42 @@
                   (assoc-in m [:shell :export]
                             (str/join "\n" (update lines i #(json/write-str (g (json/read-str %))))))))))
 
-(deftest shell-kernel-evidence-round-trips-and-rejects-tampering
-  (let [p (str bundle-dir "/orderbook.bundle")
-        _ (io/make-parents p)
-        r (spec/check 'writ.spec-demo.orderbook-spec {:seed 42 :cache false :kernel budget :bundle p})
-        b (edn/read-string (slurp p))
-        kf (bundle/kernel-evidence-file p (:kernel b))
-        ev (slurp kf)
-        evm (edn/read-string ev)
-        v (bundle/verify p)]
-    (is (:ok r) (:message r))
+(def ^:private orderbook-regular-laws
+  #{'an-order-holds-its-sku-and-qty 'order:total})
+
+(def ^:private orderbook-shell-laws
+  #{'saves-the-order-under-its-number})
+
+(def ^:private orderbook-evidence
+  "Shared orderbook check and bundle fixture so Lean kernel checking runs once across tests."
+  (delay
+    (let [p (str bundle-dir "/orderbook.bundle")
+          _ (io/make-parents p)
+          r (spec/check 'writ.spec-demo.orderbook-spec {:seed 42 :cache false :kernel budget :bundle p})
+          b (edn/read-string (slurp p))
+          kf (bundle/kernel-evidence-file p (:kernel b))
+          ev (slurp kf)
+          evm (edn/read-string ev)]
+      {:path p :report r :bundle b :kernel-file kf :ev ev :evm evm})))
+
+(defn- forged-error [b nm ev']
+  (:error (verify-copy nm (rebind b ev') ev')))
+
+(deftest shell-kernel-evidence-round-trips
+  (let [{:keys [path report bundle kernel-file ev evm]} @orderbook-evidence
+        v (bundle/verify path)]
+    (is (:ok report) (:message report))
     (testing "kernel summary counts regular, totality, and shell laws accurately"
       (is (= {:checked 1 :tested-checked 0 :laws 1 :not-checked {}
               :total {:checked 1 :tested-checked 0 :fns 1 :not-checked {}}
               :shell {:checked 1 :laws 1 :not-checked {}}}
-             (:kernel r)))
-      (is (str/includes? (:message r) "1 of 1 shell laws checked by writ's kernel") (:message r)))
+             (:kernel report)))
+      (is (str/includes? (:message report) "1 of 1 shell laws checked by writ's kernel")
+          (:message report)))
     (testing "bundle reference and evidence file carry shell laws covered by the bundle id"
-      (is (= ['an-order-holds-its-sku-and-qty 'order:total] (get-in b [:kernel :laws])))
-      (is (= ['saves-the-order-under-its-number] (get-in b [:kernel :shell-laws])))
-      (is (= (hash/sha256 ev) (get-in b [:kernel :sha256])))
+      (is (= ['an-order-holds-its-sku-and-qty 'order:total] (get-in bundle [:kernel :laws])))
+      (is (= ['saves-the-order-under-its-number] (get-in bundle [:kernel :shell-laws])))
+      (is (= (hash/sha256 ev) (get-in bundle [:kernel :sha256])))
       (is (= ['saves-the-order-under-its-number] (mapv :law (get-in evm [:shell :laws]))))
       (is (string? (get-in evm [:shell :export]))))
     (testing "bundle/verify re-admits both regular and shell theorems"
@@ -193,170 +209,156 @@
       (is (= ['an-order-holds-its-sku-and-qty 'order:total] (:kernel-checked v)))
       (is (= [] (:kernel-tested v)))
       (is (= ['saves-the-order-under-its-number] (:kernel-shell-checked v)))
-      (let [vb (bundle/verify b {:kernel-file kf})]
+      (let [vb (bundle/verify bundle {:kernel-file kernel-file})]
         (is (:ok vb) (pr-str vb))
-        (is (= ['saves-the-order-under-its-number] (:kernel-shell-checked vb)))))
+        (is (= ['saves-the-order-under-its-number] (:kernel-shell-checked vb)))))))
+
+(deftest shell-kernel-evidence-missing-and-bundle-id-tampering
+  (let [{:keys [bundle ev]} @orderbook-evidence]
     (testing "missing evidence file reports shell laws unverified"
-      (let [m (verify-copy "orderbook-missing.bundle" b nil)]
+      (let [m (verify-copy "orderbook-missing.bundle" bundle nil)]
         (is (:ok m))
         (is (= [] (:kernel-checked m)))
         (is (= [] (:kernel-shell-checked m)))
         (is (= :evidence-missing (get-in m [:kernel-unverified :reason])))
         (is (= ['saves-the-order-under-its-number] (get-in m [:kernel-unverified :shell-laws]))))
-      (let [m (bundle/verify b)]
+      (let [m (bundle/verify bundle)]
         (is (:ok m))
         (is (= :no-evidence-file (get-in m [:kernel-unverified :reason])))
         (is (= ['saves-the-order-under-its-number] (get-in m [:kernel-unverified :shell-laws])))))
     (testing "editing :shell-laws without updating the bundle id is refused"
-      (is (= :invalid-bundle (:error (verify-copy "bad-id.bundle" (assoc-in b [:kernel :shell-laws] ['other]) ev)))))
-    (testing "tampered shell evidence is refused by bundle/verify and writ.bundle.kernel"
-      (let [forged (fn [nm ev'] (:error (verify-copy nm (rebind b ev') ev')))
-            shell-thms (keep (fn [l] (when (str/starts-with? l "{\"thm\"") (json/read-str l)))
-                             (str/split-lines (get-in evm [:shell :export])))
-            first-thm (first shell-thms)]
-        (is (= :kernel-evidence-mismatch
-               (:error (verify-copy "shell-unrehashed.bundle" b (str ev " ")))))
-        (is (= :kernel-rejected
-               (forged "shell-proof.bundle"
-                       (tamper-shell-theorem ev #(assoc-in % ["thm" "value"] (get-in first-thm ["thm" "value"]))))))
-        (is (= :kernel-rejected
-               (forged "shell-stmt.bundle"
-                       (tamper-shell-theorem ev #(assoc-in % ["thm" "type"] (get-in first-thm ["thm" "type"]))))))
-        (is (= :kernel-statement-rejected
-               (forged "shell-codecs.bundle"
-                       (edit-ev ev #(update-in % [:shell :laws 0 :theorems 0 :codecs]
-                                               (fn [cs] (mapv (constantly "CljM.encBool") cs)))))))
-        (is (= :kernel-unsafe-declaration
-               (forged "shell-axiom.bundle"
-                       (edit-ev ev #(update-in % [:shell :export] str
-                                               "\n{\"axiom\":{\"name\":0,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}")))))
+      (is (= :invalid-bundle
+             (:error (verify-copy "bad-id.bundle"
+                                  (assoc-in bundle [:kernel :shell-laws] ['other])
+                                  ev)))))))
+
+(deftest shell-kernel-evidence-rejects-tampered-theorems-and-digests
+  (let [{:keys [bundle ev evm]} @orderbook-evidence
+        first-thm (first (keep (fn [l] (when (str/starts-with? l "{\"thm\"") (json/read-str l)))
+                               (str/split-lines (get-in evm [:shell :export]))))]
+    (is (= :kernel-evidence-mismatch
+           (:error (verify-copy "shell-unrehashed.bundle" bundle (str ev " ")))))
+    (is (= :kernel-rejected
+           (forged-error bundle "shell-proof.bundle"
+                         (tamper-shell-theorem ev #(assoc-in % ["thm" "value"] (get-in first-thm ["thm" "value"]))))))
+    (is (= :kernel-rejected
+           (forged-error bundle "shell-stmt.bundle"
+                         (tamper-shell-theorem ev #(assoc-in % ["thm" "type"] (get-in first-thm ["thm" "type"]))))))
+    (is (= :kernel-statement-rejected
+           (forged-error bundle "shell-codecs.bundle"
+                         (edit-ev ev #(update-in % [:shell :laws 0 :theorems 0 :codecs]
+                                                 (fn [cs] (mapv (constantly "CljM.encBool") cs)))))))
+    (is (= :kernel-unsafe-declaration
+           (forged-error bundle "shell-axiom.bundle"
+                         (edit-ev ev #(update-in % [:shell :export] str
+                                                 "\n{\"axiom\":{\"name\":0,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}")))))
+    (is (= :kernel-evidence-mismatch
+           (forged-error bundle "shell-dropped.bundle" (edit-ev ev #(dissoc % :shell)))))
+    (is (= :kernel-evidence-mismatch
+           (:error (let [b' (rebind (update bundle :kernel dissoc :shell-laws) ev)]
+                     (verify-copy "shell-unref.bundle" b' ev)))))))
+
+(deftest shell-kernel-evidence-rejects-forged-and-duplicate-law-names
+  (let [{:keys [bundle ev evm]} @orderbook-evidence]
+    (testing "forged and cross-section law names are refused"
+      (is (= :kernel-unknown-law
+             (:error (let [ev' (edit-ev ev #(assoc-in % [:shell :laws 0 :law] 'forged-shell-law))
+                           b' (rebind (assoc-in bundle [:kernel :shell-laws] ['forged-shell-law]) ev')]
+                       (verify-copy "shell-forged-name.bundle" b' ev'))))
+          "a forged shell law name in both bundle and evidence is refused")
+      (is (= :kernel-unknown-law
+             (:error (let [ev' (edit-ev ev #(assoc-in % [:shell :laws 0 :law] 'an-order-holds-its-sku-and-qty))
+                           b' (rebind (assoc-in bundle [:kernel :shell-laws] ['an-order-holds-its-sku-and-qty]) ev')]
+                       (verify-copy "shell-reg-name.bundle" b' ev'))))
+          "a regular law name cannot masquerade as a shell law")
+      (is (= :kernel-unknown-law
+             (:error (let [ev' (edit-ev ev #(assoc-in % [:laws 0 :law] 'saves-the-order-under-its-number))
+                           b' (rebind (assoc-in bundle [:kernel :laws 0] 'saves-the-order-under-its-number) ev')]
+                       (verify-copy "reg-shell-name.bundle" b' ev'))))
+          "a shell law name cannot masquerade as a regular law")
+      (is (= :kernel-unknown-law
+             (:error (bk/verify evm orderbook-regular-laws #{})))
+          "writ.bundle.kernel refuses shell laws not in the allowed shell-laws set")
+      (is (= :kernel-unknown-law
+             (:error (bk/verify evm orderbook-regular-laws)))
+          "writ.bundle.kernel 2-arity defaults shell-laws to empty set"))
+    (testing "duplicate shell law entries in evidence or bundle reference are refused"
+      (is (= :kernel-evidence-mismatch
+             (forged-error bundle "shell-dup-ev.bundle"
+                           (edit-ev ev #(update-in % [:shell :laws] (fn [ls] (conj ls (first ls)))))))
+          "duplicate shell law evidence entries are refused by bundle/verify")
+      (is (= :invalid-kernel-section
+             (:error (bk/verify (update-in evm [:shell :laws] #(conj % (first %)))
+                                orderbook-regular-laws orderbook-shell-laws)))
+          "duplicate shell law evidence entries are refused directly by writ.bundle.kernel")
+      (is (= :invalid-bundle
+             (:error (let [ev' (edit-ev ev #(update-in % [:shell :laws] (fn [ls] (conj ls (first ls)))))
+                           b' (rebind (assoc-in bundle [:kernel :shell-laws]
+                                                ['saves-the-order-under-its-number
+                                                 'saves-the-order-under-its-number])
+                                      ev')]
+                       (verify-copy "shell-dup-ref.bundle" b' ev'))))
+          "duplicate :shell-laws in bundle reference are refused"))))
+
+(deftest shell-kernel-evidence-rejects-malformed-sections-and-shapes
+  (let [{:keys [bundle ev evm]} @orderbook-evidence]
+    (testing "malformed evidence sections are refused end-to-end by bundle/verify"
+      (doseq [[nm edit expected msg]
+              [["shell-empty-thms.bundle" #(assoc-in % [:shell :laws 0 :theorems] []) :invalid-kernel-section
+                "empty theorems list inside :shell is refused"]
+               ["shell-certs.bundle" #(assoc-in % [:shell :certificates] []) :invalid-kernel-section
+                "empty :certificates inside :shell is refused"]
+               ["shell-certs-nil.bundle" #(assoc-in % [:shell :certificates] nil) :invalid-kernel-section
+                "explicit :certificates nil inside :shell evidence is refused"]
+               ["top-certs-scalar.bundle" #(assoc % :certificates :bad) :invalid-kernel-section
+                "scalar top-level :certificates on non-empty :laws is refused cleanly"]
+               ["top-certs-nonmap.bundle" #(assoc % :certificates [:bad]) :invalid-kernel-section
+                "non-map top-level :certificates on non-empty :laws is refused cleanly"]
+               ["top-certs-nil.bundle" #(assoc % :certificates nil) :invalid-kernel-section
+                "explicit top-level :certificates nil on non-empty :laws is refused cleanly"]
+               ["top-export-nil-with-certs.bundle" #(assoc % :export nil :certificates [{}]) :invalid-kernel-section
+                "non-empty :laws with :export nil and :certificates [{}] returns :invalid-kernel-section before certificate scan"]
+               ["top-laws-scalar.bundle" #(assoc % :laws :bad) :kernel-evidence-mismatch
+                "bundle/verify refuses non-vector :laws with :kernel-evidence-mismatch before reaching kernel-checked"]]]
+        (is (= expected (forged-error bundle nm (edit-ev ev edit))) msg))
+      (is (= :invalid-kernel-section
+             (:error (let [ev' (edit-ev ev #(assoc % :shell nil))
+                           b' (rebind (update bundle :kernel dissoc :shell-laws) ev')]
+                       (verify-copy "shell-nil.bundle" b' ev'))))
+          "bundle/verify refuses explicit :shell nil even when :shell-laws is omitted")
+      (is (= :invalid-bundle
+             (:error (verify-copy "shell-laws-scalar.bundle"
+                                  (rebind (assoc-in bundle [:kernel :shell-laws] 1) ev)
+                                  ev)))
+          "scalar :shell-laws returns :invalid-bundle rather than throwing")
+      (is (= :invalid-bundle
+             (:error (verify-copy "required-scalar.bundle"
+                                  (rebind (assoc-in bundle [:kernel :required] :bad) ev)
+                                  ev)))
+          "scalar :required returns :invalid-bundle rather than throwing"))
+    (testing "malformed sections are refused directly by bad-kernel-section? and writ.bundle.kernel"
+      (is (true? (#'writ.bundle/bad-kernel-section? {:laws :bad}))
+          "scalar :laws is flagged as a bad kernel section without throwing")
+      (is (true? (#'writ.bundle/bad-kernel-section? {:laws '()}))
+          "non-vector :laws is flagged as a bad kernel section")
+      (doseq [[ev' msg]
+              [[(assoc evm :laws :bad)
+                "writ.bundle.kernel refuses non-vector :laws directly with :invalid-kernel-section"]
+               [(assoc evm :certificates :bad)
+                "writ.bundle.kernel refuses scalar :certificates on non-empty :laws"]
+               [(assoc evm :certificates [:bad])
+                "writ.bundle.kernel refuses non-map :certificates on non-empty :laws"]
+               [(assoc-in evm [:shell :certificates] nil)
+                "writ.bundle.kernel refuses explicit :certificates nil inside :shell"]
+               [(assoc evm :shell nil)
+                "writ.bundle.kernel refuses explicit :shell nil"]
+               [(assoc-in evm [:shell :laws] [])
+                "writ.bundle.kernel refuses empty :shell :laws"]
+               [(assoc evm :shell :bad)
+                "writ.bundle.kernel refuses malformed :shell section"]]]
         (is (= :invalid-kernel-section
-               (forged "shell-empty-thms.bundle"
-                       (edit-ev ev #(assoc-in % [:shell :laws 0 :theorems] [])))))
-        (is (= :invalid-kernel-section
-               (forged "shell-certs.bundle"
-                       (edit-ev ev #(assoc-in % [:shell :certificates] [])))))
-        (is (= :invalid-kernel-section
-               (forged "shell-certs-nil.bundle"
-                       (edit-ev ev #(assoc-in % [:shell :certificates] nil))))
-            "explicit :certificates nil inside :shell evidence is refused")
-        (is (= :invalid-kernel-section
-               (forged "top-certs-scalar.bundle"
-                       (edit-ev ev #(assoc % :certificates :bad))))
-            "scalar top-level :certificates on non-empty :laws is refused cleanly")
-        (is (= :invalid-kernel-section
-               (forged "top-certs-nonmap.bundle"
-                       (edit-ev ev #(assoc % :certificates [:bad]))))
-            "non-map top-level :certificates on non-empty :laws is refused cleanly")
-        (is (= :invalid-kernel-section
-               (forged "top-certs-nil.bundle"
-                       (edit-ev ev #(assoc % :certificates nil))))
-            "explicit top-level :certificates nil on non-empty :laws is refused cleanly")
-        (is (= :invalid-kernel-section
-               (forged "top-export-nil-with-certs.bundle"
-                       (edit-ev ev #(assoc % :export nil :certificates [{}]))))
-            "non-empty :laws with :export nil and :certificates [{}] returns :invalid-kernel-section before certificate scan")
-        (is (true? (#'writ.bundle/bad-kernel-section? {:laws :bad}))
-            "scalar :laws is flagged as a bad kernel section without throwing")
-        (is (true? (#'writ.bundle/bad-kernel-section? {:laws '()}))
-            "non-vector :laws is flagged as a bad kernel section")
-        (is (= :kernel-evidence-mismatch
-               (forged "top-laws-scalar.bundle"
-                       (edit-ev ev #(assoc % :laws :bad))))
-            "bundle/verify refuses non-vector :laws with :kernel-evidence-mismatch before reaching kernel-checked")
-        (is (= :invalid-kernel-section
-               (:error (bk/verify (assoc evm :laws :bad)
-                                  #{'an-order-holds-its-sku-and-qty 'order:total}
-                                  #{'saves-the-order-under-its-number})))
-            "writ.bundle.kernel refuses non-vector :laws directly with :invalid-kernel-section")
-        (is (= :invalid-kernel-section
-               (:error (bk/verify (assoc evm :certificates :bad)
-                                  #{'an-order-holds-its-sku-and-qty 'order:total}
-                                  #{'saves-the-order-under-its-number})))
-            "writ.bundle.kernel refuses scalar :certificates on non-empty :laws")
-        (is (= :invalid-kernel-section
-               (:error (bk/verify (assoc evm :certificates [:bad])
-                                  #{'an-order-holds-its-sku-and-qty 'order:total}
-                                  #{'saves-the-order-under-its-number})))
-            "writ.bundle.kernel refuses non-map :certificates on non-empty :laws")
-        (is (= :invalid-kernel-section
-               (:error (bk/verify (assoc-in evm [:shell :certificates] nil)
-                                  #{'an-order-holds-its-sku-and-qty 'order:total}
-                                  #{'saves-the-order-under-its-number})))
-            "writ.bundle.kernel refuses explicit :certificates nil inside :shell")
-        (is (= :invalid-kernel-section
-               (:error (bk/verify (assoc evm :shell nil)
-                                  #{'an-order-holds-its-sku-and-qty 'order:total}
-                                  #{'saves-the-order-under-its-number})))
-            "writ.bundle.kernel refuses explicit :shell nil")
-        (is (= :invalid-kernel-section
-               (:error (let [ev' (edit-ev ev #(assoc % :shell nil))
-                             b' (rebind (update b :kernel dissoc :shell-laws) ev')]
-                         (verify-copy "shell-nil.bundle" b' ev'))))
-            "bundle/verify refuses explicit :shell nil even when :shell-laws is omitted")
-        (is (= :invalid-bundle
-               (:error (verify-copy "shell-laws-scalar.bundle"
-                                    (rebind (assoc-in b [:kernel :shell-laws] 1) ev)
-                                    ev)))
-            "scalar :shell-laws returns :invalid-bundle rather than throwing")
-        (is (= :invalid-bundle
-               (:error (verify-copy "required-scalar.bundle"
-                                    (rebind (assoc-in b [:kernel :required] :bad) ev)
-                                    ev)))
-            "scalar :required returns :invalid-bundle rather than throwing")
-        (is (= :kernel-evidence-mismatch
-               (forged "shell-dropped.bundle" (edit-ev ev #(dissoc % :shell)))))
-        (is (= :kernel-evidence-mismatch
-               (:error (let [b' (rebind (update b :kernel dissoc :shell-laws) ev)]
-                         (verify-copy "shell-unref.bundle" b' ev)))))
-        (is (= :kernel-unknown-law
-               (:error (let [ev' (edit-ev ev #(assoc-in % [:shell :laws 0 :law] 'forged-shell-law))
-                             b' (rebind (assoc-in b [:kernel :shell-laws] ['forged-shell-law]) ev')]
-                         (verify-copy "shell-forged-name.bundle" b' ev'))))
-            "a forged shell law name in both bundle and evidence is refused")
-        (is (= :kernel-unknown-law
-               (:error (let [ev' (edit-ev ev #(assoc-in % [:shell :laws 0 :law] 'an-order-holds-its-sku-and-qty))
-                             b' (rebind (assoc-in b [:kernel :shell-laws] ['an-order-holds-its-sku-and-qty]) ev')]
-                         (verify-copy "shell-reg-name.bundle" b' ev'))))
-            "a regular law name cannot masquerade as a shell law")
-        (is (= :kernel-unknown-law
-               (:error (let [ev' (edit-ev ev #(assoc-in % [:laws 0 :law] 'saves-the-order-under-its-number))
-                             b' (rebind (assoc-in b [:kernel :laws 0] 'saves-the-order-under-its-number) ev')]
-                         (verify-copy "reg-shell-name.bundle" b' ev'))))
-            "a shell law name cannot masquerade as a regular law")
-        (is (= :kernel-unknown-law
-               (:error (bk/verify evm #{'an-order-holds-its-sku-and-qty 'order:total} #{})))
-            "writ.bundle.kernel refuses shell laws not in the allowed shell-laws set")
-        (is (= :kernel-unknown-law
-               (:error (bk/verify evm #{'an-order-holds-its-sku-and-qty 'order:total})))
-            "writ.bundle.kernel 2-arity defaults shell-laws to empty set")
-        (is (= :invalid-kernel-section
-               (:error (bk/verify (assoc-in evm [:shell :laws] [])
-                                  #{'an-order-holds-its-sku-and-qty 'order:total}
-                                  #{'saves-the-order-under-its-number})))
-            "writ.bundle.kernel refuses empty :shell :laws")
-        (is (= :invalid-kernel-section
-               (:error (bk/verify (assoc evm :shell :bad)
-                                  #{'an-order-holds-its-sku-and-qty 'order:total}
-                                  #{'saves-the-order-under-its-number})))
-            "writ.bundle.kernel refuses malformed :shell section")
-        (is (= :kernel-evidence-mismatch
-               (forged "shell-dup-ev.bundle"
-                       (edit-ev ev #(update-in % [:shell :laws] (fn [ls] (conj ls (first ls)))))))
-            "duplicate shell law evidence entries are refused by bundle/verify")
-        (is (= :invalid-kernel-section
-               (:error (bk/verify (update-in evm [:shell :laws] #(conj % (first %)))
-                                  #{'an-order-holds-its-sku-and-qty 'order:total}
-                                  #{'saves-the-order-under-its-number})))
-            "duplicate shell law evidence entries are refused directly by writ.bundle.kernel")
-        (is (= :invalid-bundle
-               (:error (let [ev' (edit-ev ev #(update-in % [:shell :laws] (fn [ls] (conj ls (first ls)))))
-                             b' (rebind (assoc-in b [:kernel :shell-laws]
-                                                  ['saves-the-order-under-its-number
-                                                   'saves-the-order-under-its-number])
-                                        ev')]
-                         (verify-copy "shell-dup-ref.bundle" b' ev'))))
-            "duplicate :shell-laws in bundle reference are refused")))))
+               (:error (bk/verify ev' orderbook-regular-laws orderbook-shell-laws)))
+            msg)))))
 
 (deftest shell-only-kernel-evidence-round-trips-and-rejects-tampering
   (let [p (str bundle-dir "/shell-only.bundle")
