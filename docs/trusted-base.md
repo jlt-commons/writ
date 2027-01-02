@@ -2531,8 +2531,10 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   type and recorded explicitly in `:assumes` as `"total pure host
   signature(s): ..."`. For `Double`/`Float` parameters and returns, `boundary.clj`
   encodes values with `CljM.Num` (`nint Int | nflt Float`, covering both
-  `CljM.V.vlong` and `CljM.V.vdouble` to match runtime `number?` conformance,
-  refusing false claims like `(not (integer? (Math/round x)))`). Shared helpers
+  `CljM.V.vlong` and `CljM.V.vdouble` because assumed host members are not
+  wrapped by `writ.spec.instrument/wrap!` at runtime and may still return
+  integers unchecked, refusing false claims like
+  `(not (integer? (Math/round x)))`). Shared helpers
   `hosts/resolve-member` and `hosts/referenced-keys` run normal
   Clojure var and namespace-alias resolution before host resolution and match
   strictly by `[fully-qualified-class-name member-name]`. Unassumed host interop
@@ -2594,7 +2596,11 @@ Float/Double conformance aligned to floats only (#305):
   preserve `Any!` when `widen-literal` widens a heterogeneous `Or` containing
   a NaN-bearing member, keep `Any!` from passing as an arbitrary expected type
   in `passes?`, exclude `Any!` from `unknown-type?` so generic instantiation
-  binds type variables to `Any!` rather than leaving them open, preserve `Any!`,
+  binds type variables to `Any!` rather than leaving them open, mirror
+  `instantiate`'s type-variable widening and `unknown-type?` handling in
+  parametric tagged-constructor inference (`built-type`, so `[:MkPair 1.0 ##Inf]`
+  widens `a` from `Double` to `Double!` just like `[:MkPair ##Inf 1.0]`),
+  preserve `Any!`,
   `Float!`, and `Double!` through static checking (removing `unbang`,
   preserving numeric `(Or ...)` unions with nested `Or` flattening in `erase`,
   and keeping `Any!` when `erase` widens a mixed non-numeric `Or` containing a

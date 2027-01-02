@@ -336,7 +336,17 @@
   (testing "a parameter given two different types is rejected"
     (is (re-find #"`p`: field 2 of MkPair expects a, which field 1 made Nat, but is given String"
                  (tagged-err '[(data Pair [a] (MkPair a a))
-                               (defn p [] [:MkPair 1 "x"])])))))
+                               (defn p [] [:MkPair 1 "x"])]))))
+  (testing "a wider later field widens the parameter binding in either field order"
+    (doseq [expr ['[:MkPair 1.0 ##Inf] '[:MkPair ##Inf 1.0]]]
+      (is (nil? (tagged-err ['(data Pair [a] (MkPair a a))
+                             (list 'defn (with-meta 'p {:tag '(Pair Double!)}) [] expr)]))
+          (pr-str expr))
+      (is (re-find #"has type \(Pair Double!\)"
+                   (or (tagged-err ['(data Pair [a] (MkPair a a))
+                                    (list 'defn (with-meta 'p {:tag '(Pair Double)}) [] expr)])
+                       ""))
+          (pr-str expr)))))
 
 ;; --- the spec must say what the code means --------------------------------
 

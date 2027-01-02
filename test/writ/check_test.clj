@@ -3,7 +3,8 @@
             [writ.book :as book]
             [writ.check :as ck]
             [writ.defn :as w]
-            [writ.spec.returns :as returns]))
+            [writ.spec.returns :as returns]
+            [writ.types]))
 
 (w/defn inc-annotated [x :- Nat] (inc x))
 
@@ -669,3 +670,32 @@
       (is (some? (book-err [take-u '(writ.defn/defn bad [] :- Double! (take-u 1))])))
       (is (nil? (book-err [take-u '(writ.defn/defn ok-d [] :- Double! (take-u 1.0))])))
       (is (nil? (book-err [take-u '(writ.defn/defn ok-inf [] :- Double! (take-u ##Inf))]))))))
+
+(deftest tagged-constructor-type-var-widening
+  (let [pair '(data Pair [a] (MkPair a a))
+        tagged-err (fn [forms]
+                     (binding [writ.types/*tagged* true]
+                       (book-err forms)))]
+    (testing "both [:MkPair 1.0 ##Inf] and [:MkPair ##Inf 1.0] pass (Pair Double!) and fail (Pair Double)"
+      (doseq [expr ['[:MkPair 1.0 ##Inf] '[:MkPair ##Inf 1.0]]]
+        (is (nil? (tagged-err [pair (list 'defn (with-meta 'ok {:tag '(Pair Double!)}) [] expr)]))
+            (pr-str expr))
+        (let [m (tagged-err [pair (list 'defn (with-meta 'bad {:tag '(Pair Double)}) [] expr)])]
+          (is (some? m) (pr-str expr))
+          (is (re-find #"has type \(Pair Double!\)" m) m))))
+    (testing "widening with Any! and unknown types mirrors instantiate"
+      (doseq [expr ['[:MkPair 1.0 x] '[:MkPair x 1.0]]]
+        (is (nil? (tagged-err [pair (list 'defn (with-meta 'ok {:tag '(Pair Any!)})
+                                          [(with-meta 'x {:writ/type 'Any!})] expr)]))
+            (pr-str expr))
+        (doseq [ret ['(Pair Double) '(Pair Double!)]]
+          (let [m (tagged-err [pair (list 'defn (with-meta 'bad {:tag ret})
+                                          [(with-meta 'x {:writ/type 'Any!})] expr)])]
+            (is (some? m) (pr-str [ret expr]))
+            (is (re-find #"has type \(Pair Any!\)" m) m))))
+      (is (nil? (tagged-err [pair '(defn ^{:tag (Pair Double!)} ok [x] [:MkPair x ##Inf])])))
+      (let [m (tagged-err [pair '(defn ^{:tag (Pair Double)} bad [x] [:MkPair x ##Inf])])]
+        (is (some? m))
+        (is (re-find #"has type \(Pair Double!\)" m) m))
+      (is (nil? (tagged-err [pair '(defn ^{:tag (Pair Int)} ok [] [:MkPair 1 -1])])))
+      (is (some? (tagged-err [pair '(defn ^{:tag (Pair Nat)} bad [] [:MkPair 1 -1])]))))))

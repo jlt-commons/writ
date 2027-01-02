@@ -667,7 +667,8 @@
 (defn- built-type
   "The type of a literal [:Ctor field ...].  Its field count must match,
   and each field whose type is known must fit: a type parameter is
-  instantiated by the first field that is exactly that parameter, and
+  instantiated by the first field that is exactly that parameter, widened
+  when a later field's type is wider (Double then Double! is Double!), and
   must agree everywhere after.  Only a provable mismatch fails; unknown
   types pass.  The value is typed (T args) when every parameter was
   instantiated, else as some data."
@@ -683,13 +684,14 @@
                    (if (contains? params f)
                      (let [[prev from] (get m f)]
                        (cond
-                         (nil? t) m
+                         (unknown-type? t) m
                          (nil? prev) (assoc m f [t (inc i)])
-                         (and (not (compat? prev t tenv)) (not (compat? t prev tenv)))
+                         (compat? prev t tenv) m
+                         (compat? t prev tenv) (assoc m f [t (inc i)])
+                         :else
                          (fail! "`" nm "`: field " (inc i) " of " k " expects " f
                                 ", which field " from " made " (show prev)
-                                ", but is given " (show t))
-                         :else m))
+                                ", but is given " (show t))))
                      m))
                  {} (map vector (range) fs ts))
           sub (fn sub [x] (cond (symbol? x) (if-let [[t] (get inst x)] t x)
