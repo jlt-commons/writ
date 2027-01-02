@@ -305,6 +305,13 @@
     :behaviour-vars "a spec has one `vars`; this is its second"
     nil))
 
+(defn- register-shell-law [e v]
+  (when-not (symbol? (:name v))
+    (fail! "shell law name must be a symbol, got " (pr-str (:name v))))
+  (when (some #(= (:name v) (:name %)) (:shell-laws e))
+    (fail! "duplicate `shell-law` declaration for `" (:name v) "`"))
+  (update e :shell-laws (fnil conj []) v))
+
 (defn- register-one
   "Registry entry e with value v of kind k."
   [e k v]
@@ -328,9 +335,7 @@
                     (when (contains? (:recommends e) f)
                       (fail! "duplicate `recommends` declaration for `" f "`"))
                     (assoc-in e [:recommends f] opts))
-      :shell-law (do (when (some #(= (:name v) (:name %)) (:shell-laws e))
-                       (fail! "duplicate `shell-law` declaration for `" (:name v) "`"))
-                     (update e :shell-laws (fnil conj []) v))
+      :shell-law (register-shell-law e v)
       :assume-fn (assoc-in e [:assumes (first v)] (second v))
       :clause (register-clause e v)
       :behaviour-joins (assoc e :behaviour-joins v)

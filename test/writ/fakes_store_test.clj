@@ -17,7 +17,8 @@
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec.fakes]
-            [writ.spec.instrument :as instrument]))
+            [writ.spec.instrument :as instrument]
+            [writ.spec.surface :as surface]))
 
 (use-fixtures :once core-support/isolated-session)
 
@@ -453,4 +454,26 @@
                        '(shell-law dup (forall [sku String qty Nat] true)))
           e (update (instrument/entry s nil) :shell-laws #(conj % (first %)))]
       (is (thrown-with-msg? Exception #"shell law `dup` is defined more than once"
+            (writ.spec.fakes/check-shell-with-evidence {:e e :opts {}}))))))
+
+(deftest non-symbol-shell-law-names-are-rejected
+  (testing "shell-law rejects a keyword name at macroexpansion and registration"
+    (is (thrown-with-msg? Exception #"shell law name must be a symbol, got :saved"
+          (macroexpand '(writ.spec/shell-law :saved (forall [sku String qty Nat] true)))))
+    (is (thrown-with-msg? Exception #"shell law name must be a symbol, got :saved"
+          (load-spec '(store orders (Map Int {:sku String :qty Nat}))
+                     '(fake shell/save! (fn [id o] (swap! orders assoc id o)))
+                     '(shell-law :saved (forall [sku String qty Nat] true)))))
+    (let [s (load-spec '(store orders (Map Int {:sku String :qty Nat}))
+                       '(fake shell/save! (fn [id o] (swap! orders assoc id o))))]
+      (is (thrown-with-msg? Exception #"shell law name must be a symbol, got :saved"
+            (surface/-register! s :shell-law {:name :saved :binders '[sku String] :body true :f (fn [_] true)})))))
+  (testing "validate-shell-law-names! and check-shell-with-evidence reject non-symbol names before checking"
+    (is (thrown-with-msg? Exception #"shell law name must be a symbol, got :saved"
+          (writ.spec.fakes/validate-shell-law-names! [{:name :saved}])))
+    (let [s (load-spec '(store orders (Map Int {:sku String :qty Nat}))
+                       '(fake shell/save! (fn [id o] (swap! orders assoc id o)))
+                       '(shell-law saved (forall [sku String qty Nat] true)))
+          e (assoc-in (instrument/entry s nil) [:shell-laws 0 :name] :saved)]
+      (is (thrown-with-msg? Exception #"shell law name must be a symbol, got :saved"
             (writ.spec.fakes/check-shell-with-evidence {:e e :opts {}}))))))

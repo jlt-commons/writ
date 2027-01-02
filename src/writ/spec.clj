@@ -1735,6 +1735,8 @@
   A shell law that would reach an effect no fake replaces, other than
   :state, fails without running."
   [nm prop]
+  (when-not (symbol? nm)
+    (fail! "shell law name must be a symbol, got " (pr-str nm)))
   (let [[binders body] (forall-parts! "shell-law" nm prop)]
     `(-register! '~(ns-name *ns*) :shell-law
                  {:name '~nm :binders '~binders :body '~body

@@ -219,8 +219,11 @@
     {:by-law {}}))
 
 (defn validate-shell-law-names!
-  "Fail when `shell-laws` declares any shell law name more than once."
+  "Fail when any shell law name is not a symbol or is declared more than once."
   [shell-laws]
+  (doseq [{:keys [name]} shell-laws]
+    (when-not (symbol? name)
+      (fail! "shell law name must be a symbol, got " (pr-str name))))
   (doseq [[nm entries] (group-by :name shell-laws)
           :when (< 1 (count entries))]
     (fail! "shell law `" nm "` is defined more than once; shell law names must be unique"))
