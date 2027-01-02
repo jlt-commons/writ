@@ -1146,22 +1146,42 @@
   ;; on what ran before it (writ-c7d.133)
   (atom nil))
 
+(defn- in-own-session
+  "f's value, f run in a session of its own that starts from env `e` (and structure registry
+   `structs`, default the current one): its env, structure registry, and collect-axioms
+   environment cache (*answers-in*) are private, so none of f's declarations or environments
+   reaches the process's session or caches, and no build another thread commits there
+   meanwhile is lost or seen."
+  ([e f] (in-own-session e @ingest/structure-registry f))
+  ([e structs f]
+   (let [env (atom e)
+         structs (atom structs)]
+     (binding [state/lean-env env
+               a/ansatz-env env
+               ingest/structure-registry structs
+               a/structure-registry structs
+               a/*answers-in* (java.util.ArrayList.)]
+       (f)))))
+
 (defn- build-session!
-  "Admit Init and install the model, codecs and lemma library in the current session: the
+  "Admit Init and install the model, codecs and lemma library in a private fresh session: the
    session's base. Off the clock (it is no law's work, and Init is admitted once), and as one
-   build (writ.lean.core/atomically): when it throws, none of it is in the session, so no later
+   build (writ.lean.core/atomically): when it throws, none of it is published, so no later
    call takes a half-built session for a ready one (ensure-session! knows one by the model's
-   CljM.decSym)."
+   CljM.decSym), and no pre-existing entries in the process's structure registry reach
+   base-structs."
   []
   (let [[e structs] (config/off-the-clock
-                     #(a/atomically
-                       (fn []
-                         (a/init!)
-                         (binding [a/*verbose* false]
-                           (m/install-model!)
-                           (b/install-codecs!)
-                           (proof/install-library!))
-                         [@state/lean-env @ingest/structure-registry])))]
+                     #(in-own-session nil {}
+                        (fn []
+                          (a/atomically
+                           (fn []
+                             (a/init!)
+                             (binding [a/*verbose* false]
+                               (m/install-model!)
+                               (b/install-codecs!)
+                               (proof/install-library!))
+                             [@state/lean-env @ingest/structure-registry])))))]
     (reset! model-env e)
     (reset! lemma-env e)
     (reset! base-structs structs)
@@ -1176,25 +1196,12 @@
   []
   (locking base-env
     (when-not (model-session? @state/lean-env)
-      (if-let [e @base-env]
-        (swap! state/lean-env #(if (model-session? %) % e))
-        (build-session!)))
+      (when-not @base-env (build-session!))
+      (let [e @base-env
+            structs @base-structs]
+        (when (identical? e (swap! state/lean-env #(if (model-session? %) % e)))
+          (reset! ingest/structure-registry structs))))
     :ready))
-
-(defn- in-own-session
-  "f's value, f run in a session of its own that starts from env `e` (and structure registry
-   `structs`, default the current one): its env and structure registry are private, so none
-   of f's declarations reaches the process's session, and no build another thread commits
-   there meanwhile is lost or seen."
-  ([e f] (in-own-session e @ingest/structure-registry f))
-  ([e structs f]
-   (let [env (atom e)
-         structs (atom structs)]
-     (binding [state/lean-env env
-               a/ansatz-env env
-               ingest/structure-registry structs
-               a/structure-registry structs]
-       (f)))))
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────
 
@@ -1423,21 +1430,22 @@
   "The composition libraries (reachable, temporal, action, action-live) installed once off
    the clock on top of base-env: {:base base-env :env e :structs s}."
   []
-  (when-not @base-env (in-own-session nil {} build-session!))
-  (let [b @base-env
-        c @composition-env]
-    (if (and c (identical? b (:base c)))
-      c
-      (let [built (config/off-the-clock
-                   #(in-own-session b @base-structs
-                      (fn []
-                        (reach/install-library!)
-                        ((requiring-resolve 'writ.lean.temporal/install-library!))
-                        ((requiring-resolve 'writ.lean.action/install-library!))
-                        ((requiring-resolve 'writ.lean.action-live/install-library!))
-                        {:base b :env @state/lean-env :structs @ingest/structure-registry})))]
-        (reset! composition-env built)
-        built))))
+  (locking base-env
+    (when-not @base-env (build-session!))
+    (let [b @base-env
+          c @composition-env]
+      (if (and c (identical? b (:base c)))
+        c
+        (let [built (config/off-the-clock
+                     #(in-own-session b @base-structs
+                        (fn []
+                          (reach/install-library!)
+                          ((requiring-resolve 'writ.lean.temporal/install-library!))
+                          ((requiring-resolve 'writ.lean.action/install-library!))
+                          ((requiring-resolve 'writ.lean.action-live/install-library!))
+                          {:base b :env @state/lean-env :structs @ingest/structure-registry})))]
+          (reset! composition-env built)
+          built)))))
 
 (defn in-composition-session
   "f's value, f run in a session of its own starting from the session's base with the
@@ -1477,7 +1485,7 @@
   ;; check needs them, kept in lemma-env (proof/*shared*), and copied from there into a check's
   ;; env for the ops it uses, the same whichever check made them.  The base stays as built.
   (locking base-env
-    (when-not @base-env (in-own-session nil {} build-session!))
+    (when-not @base-env (build-session!))
     (in-own-session @base-env @base-structs
                     #(binding [*names* (atom 0)
                                proof/*shared* lemma-env

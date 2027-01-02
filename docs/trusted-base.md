@@ -2041,13 +2041,18 @@ entry, and `:require` is judged on writ's status alone. What a
   (`writ.spec.behaviour-induction/system-check` over
   `writ.lean.reachable/budgeted!`): in a session of its own from `base-env` with
   the shared composition libraries installed once off the clock
-  (`writ.lean.clj-model.laws/in-composition-session`, locking `base-env` and
-  binding `*declaration-scope*`, as `check-laws` does), under the `:kernel`
-  options' limits, as one build, and dropped afterwards so earlier systems never
-  inflate a later composition's heartbeats or leak declarations into the
-  process's session; past the limits it is `:not-checked` with reason `:budget`
-  or `:timeout`, none of its declarations kept. Neither limit makes a check
-  pass: they only ever stop one.
+  (`writ.lean.clj-model.laws/in-composition-session`, locking `base-env` in
+  `ensure-composition-base!` as well as `ensure-session!` and `check-laws`,
+  initializing `build-session!` in a fresh private session so unrelated
+  `ingest/structure-registry` entries never enter `base-structs` while
+  `ensure-session!` publishes both `base-env` and `base-structs`, and binding
+  both `*declaration-scope*` and a fresh `writ.lean.core/*answers-in*` per
+  scoped session so private environments are not retained process-wide), under
+  the `:kernel` options' limits, as one build, and dropped afterwards so earlier
+  systems never inflate a later composition's heartbeats or leak declarations
+  into the process's session; past the limits it is `:not-checked` with reason
+  `:budget` or `:timeout`, none of its declarations kept. Neither limit makes a
+  check pass: they only ever stop one.
 - The pinned changes that came with counting a traversal's size (writ-3b9): the
   heartbeat budget and the safety stop moved from `writ.kernel.reduce` to
   `writ.kernel.budget` (pinned), which `writ.kernel.expr` needs and

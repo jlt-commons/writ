@@ -14,6 +14,7 @@
             [writ.lean.env :as env]
             [writ.lean.name :as name]
             [writ.lean.reachable :as rch]
+            [writ.lean.surface.ingest :as ingest]
             [writ.lean.temporal :as tl]
             [writ.spec.behaviour-induction :as induction]))
 
@@ -80,12 +81,25 @@
     (is (pos? (:heartbeats r)) (pr-str r))
     (is (= (:heartbeats plain) (:heartbeats r)) (pr-str [plain r]))))
 
+(defn- answers-retains?
+  "Does the global *answers-in* cache hold any environment or declaration naming `thm`?"
+  [thm]
+  (let [n (name/from-string (str thm))]
+    (some (fn [[e ^java.util.IdentityHashMap ok]]
+            (or (some? (env/lookup e n))
+                (some #(= (str thm) (name/->string (:name %))) (.keySet ok))))
+          a/*answers-in*)))
+
 (deftest a-composition's-heartbeats-are-history-independent
   ;; writ-49w (#272): each composition runs in a session of its own from base-env (as
   ;; check-laws does), so its heartbeats are identical across runs and independent of
-  ;; earlier compositions, and none of its declarations leaks into the process's session.
+  ;; earlier compositions, and none of its declarations or environments leaks into the
+  ;; process's session, structure registries, or collect-axioms environment cache.
   (laws/ensure-session!)
   (let [before-env (a/env)
+        before-ingest-structs @ingest/structure-registry
+        before-core-structs @a/structure-registry
+        before-answers (mapv first a/*answers-in*)
         base @@#'laws/base-env]
     (doseq [[label build-a build-b]
             [["reachable" #(rch/spec-system! 'iso-a ps ts)
@@ -97,22 +111,34 @@
              ["action-live" #(al/recurrent-system! 'iso-a ps ts #{0} false false)
               #(al/recurrent-system! 'iso-b ps2 ts2 #{1} true true)]]]
       (testing label
-        ;; A then B vs B then A
+        ;; A-then-B vs B-then-A from independently initialized composition baselines
+        (reset! @#'laws/composition-env nil)
         (let [a1 (induction/system-check {} build-a)
               b1 (induction/system-check {} build-b)
+              _ (reset! @#'laws/composition-env nil)
               b2 (induction/system-check {} build-b)
               a2 (induction/system-check {} build-a)
               n (:heartbeats a1)]
           (is (every? #(= :kernel-checked (:status %)) [a1 b1 b2 a2]) (pr-str [a1 b1 b2 a2]))
           (is (pos? n))
-          (is (= (:heartbeats a1) (:heartbeats a2)) "A spends the same heartbeats before and after B")
-          (is (= (:heartbeats b1) (:heartbeats b2)) "B spends the same heartbeats after A and before A")
+          (is (pos? (:heartbeats b1)))
+          (is (= (:heartbeats a1) (:heartbeats a2)) "A spends the same heartbeats first and after B")
+          (is (= (:heartbeats b1) (:heartbeats b2)) "B spends the same heartbeats after A and first")
+          (testing "structure registries are unchanged after successful builds"
+            (is (identical? before-ingest-structs @ingest/structure-registry))
+            (is (identical? before-core-structs @a/structure-registry)))
           (testing "a budget of exactly those checks it, one fewer stops with :budget"
-            (is (= :kernel-checked (:status (induction/system-check {:max-heartbeats n} build-a))))
-            (is (= [:not-checked :budget]
-                   ((juxt :status :reason) (induction/system-check {:max-heartbeats (dec n)} build-a)))))
-          (testing "nothing leaks into the process's session or mutates base-env"
-            (is (not (declared? (:theorem a1))))
-            (is (not (declared? (:theorem b1))))
+            (let [exact (induction/system-check {:max-heartbeats n} build-a)
+                  stopped (induction/system-check {:max-heartbeats (dec n)} build-a)]
+              (is (= :kernel-checked (:status exact)))
+              (is (= [:not-checked :budget] ((juxt :status :reason) stopped)))
+              (is (identical? before-ingest-structs @ingest/structure-registry))
+              (is (identical? before-core-structs @a/structure-registry))))
+          (testing "nothing leaks into the process's session, base-env, or global *answers-in*"
+            (doseq [thm (keep :theorem [a1 b1 b2 a2])]
+              (is (not (declared? thm)))
+              (is (not (answers-retains? thm))))
             (is (identical? before-env (a/env)))
-            (is (identical? base @@#'laws/base-env))))))))
+            (is (identical? base @@#'laws/base-env))
+            (is (= (count before-answers) (.size ^java.util.ArrayList a/*answers-in*)))
+            (is (every? true? (map identical? before-answers (map first a/*answers-in*))))))))))

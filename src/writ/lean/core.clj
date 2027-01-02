@@ -240,20 +240,27 @@
   ;; law's time (writ-c7d.147)
   (java.util.IdentityHashMap.))
 
-(def ^:private ^java.util.ArrayList answers-in
-  ;; [environment ok] for the last few environments asked about, ok an IdentityHashMap from
-  ;; a declaration to the axioms-cache entry found to answer in that environment: a law asks
-  ;; about each of its theorems in the same environment
+(def ^:private ^java.util.ArrayList global-answers-in
+  ;; Process-wide default backing *answers-in*.
   (java.util.ArrayList.))
 
+(def ^:dynamic *answers-in*
+  "[environment ok] for the last few environments asked about, ok an IdentityHashMap from
+  a declaration to the axioms-cache entry found to answer in that environment: a law asks
+  about each of its theorems in the same environment. Dynamic so a scoped session
+  (writ.lean.clj-model.laws/in-own-session) binds a fresh ArrayList of its own and drops it
+  afterwards instead of retaining private environments process-wide."
+  global-answers-in)
+
 (clojure.core/defn- answers-in-env
-  "The ok map of `environment` (by identity) in answers-in, made when it has none."
+  "The ok map of `environment` (by identity) in *answers-in*, made when it has none."
   ^java.util.IdentityHashMap [environment]
-  (or (some (fn [[e ok]] (when (identical? e environment) ok)) answers-in)
-      (let [ok (java.util.IdentityHashMap.)]
-        (when (>= (.size answers-in) 8) (.remove answers-in 0))
-        (.add answers-in [environment ok])
-        ok)))
+  (let [^java.util.ArrayList ans *answers-in*]
+    (or (some (fn [[e ok]] (when (identical? e environment) ok)) ans)
+        (let [ok (java.util.IdentityHashMap.)]
+          (when (>= (.size ans) 8) (.remove ans 0))
+          (.add ans [environment ok])
+          ok))))
 
 (clojure.core/defn- closure-axioms
   "The axioms `ci` rests on, through every declaration it names in `environment`, kept in
@@ -312,7 +319,11 @@
   ([n] (collect-axioms (env) n))
   ([environment n]
    (locking axioms-cache
-     (when (> (.size axioms-cache) 200000) (.clear axioms-cache) (.clear answers-in))
+     (when (> (.size axioms-cache) 200000)
+       (.clear axioms-cache)
+       (.clear global-answers-in)
+       (when-not (identical? *answers-in* global-answers-in)
+         (.clear ^java.util.ArrayList *answers-in*)))
      (vec (sort (closure-axioms environment (env/lookup! environment (name/from-string (str n)))))))))
 
 (clojure.core/defn cached-declarations
