@@ -260,6 +260,15 @@
             "scalar :laws is flagged as a bad kernel section without throwing")
         (is (true? (#'writ.bundle/bad-kernel-section? {:laws '()}))
             "non-vector :laws is flagged as a bad kernel section")
+        (is (= :kernel-evidence-mismatch
+               (forged "top-laws-scalar.bundle"
+                       (edit-ev ev #(assoc % :laws :bad))))
+            "bundle/verify refuses non-vector :laws with :kernel-evidence-mismatch before reaching kernel-checked")
+        (is (= :invalid-kernel-section
+               (:error (bk/verify (assoc evm :laws :bad)
+                                  #{'an-order-holds-its-sku-and-qty 'order:total}
+                                  #{'saves-the-order-under-its-number})))
+            "writ.bundle.kernel refuses non-vector :laws directly with :invalid-kernel-section")
         (is (= :invalid-kernel-section
                (:error (bk/verify (assoc evm :certificates :bad)
                                   #{'an-order-holds-its-sku-and-qty 'order:total}
