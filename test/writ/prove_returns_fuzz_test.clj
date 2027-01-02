@@ -108,7 +108,7 @@
     second [1] rest [1] next [1] empty? [1] count [1] last [1] butlast [1] reverse [1] distinct [1] vec [1]
     keys [1] vals [1] key [1] val [1] keyword [1 2] name [1] hash-map [0 2] array-map [2 4] take [2] drop [2]
     nth [2 3] subvec [2 3] get [2 3] get-in [2 3] contains? [2] assoc [3] assoc-in [3]
-    dissoc [2] disj [1 2 3] merge [1 2] set [1] cons [2] concat [0 1 2] conj [2 3] into [0 1 2]
+    dissoc [1 2] disj [1 2 3] merge [0 1 2] set [1] cons [2] concat [0 1 2] conj [2 3] into [0 1 2]
     zipmap [2] range [1 2] repeat [2] sort [1]})
 
 (def ^:private over-each '[map mapv filter filterv remove keep every? some mapcat not-any?])
@@ -159,7 +159,10 @@
          (mapv vector Seq) (take Int Seq) (drop Int Seq) (seq Map) (hash-set-of Seq)
          (map key Map) (map val Map) (map-indexed vector Seq) (sort-by (comp str key) Map)
          (let [v (vec Seq)] (subvec v 0 (count v))) (into nil Seq) (into #{} Seq)]
-    Map [(assoc Map Any Any) (dissoc Map Any) (merge Map Map) (hash-map Any Any) (array-map Any Any)
+    Map [(assoc (hash-map :a 1) Any Any) (assoc {} Any Any) (assoc Map Any Any)
+         (dissoc (hash-map :a 1) Any) (dissoc {} :a) (dissoc Map Any)
+         (merge (hash-map :a 1) {:b 2}) (merge {} {:a 1}) (merge Map Map)
+         (hash-map Any Any) (array-map Any Any)
          (assoc-in (hash-map :a 1) [:a] Any) (assoc-in {} [:a :b] Int) (assoc-in nil [:a :b] Any)
          (update (hash-map :a Int) :a (fn [v] (if v v 0))) (update {:a 1} :a + Int)
          (update-in (hash-map :a {:b Int}) [:a :b] (fn [v] (if v v 0))) (update-in {:a {:b 1}} [:a :b] inc)
@@ -398,11 +401,11 @@
      into key keyword map-indexed merge-with name sort-by subvec update update-in val zipmap})
 
 (def ^:private sorted-checked-core-fns
-  (into pr317-core-fns '[get contains? conj]))
+  (into pr317-core-fns '[get contains? conj assoc dissoc merge]))
 
 (def ^:private legacy-comparator-fns
-  "Pre-existing main rules not restricted to unsorted collections."
-  '#{assoc dissoc merge = not= writ.prove.term/same})
+  "Pre-existing main equality rules not restricted to unsorted collections."
+  '#{= not= writ.prove.term/same})
 
 (def ^:private sorted-fuzz-arities
   (apply dissoc core-arities legacy-comparator-fns))
@@ -413,6 +416,13 @@
     (map-indexed (fn [i m] (:a m)) [{:a 1}])
     (contains? x :a) (contains? y 1) (contains? z :a) (contains? {:a 1} :a)
     (contains? (hash-map :a 1) :a) (contains? #{1 2} 1) (contains? (hash-set 1 2) 1)
+    (assoc z :a 1) (assoc x :a 1) (assoc {} :a 1) (assoc (hash-map :a 1) :b 2) (assoc nil :a 1)
+    (map-indexed (fn [i m] (assoc m :a 1)) [z]) (map-indexed (fn [i m] (assoc m :a 1)) [{}])
+    (dissoc z :a) (dissoc x :a) (dissoc z) (dissoc {:a 1} :a) (dissoc (hash-map :a 1) :a) (dissoc nil :a)
+    (map-indexed (fn [i m] (dissoc m :a)) [z]) (map-indexed (fn [i m] (dissoc m :a)) [{}])
+    (merge z {:a 1}) (merge nil z {:a 1}) (merge {:a 1} z) (merge z) (merge)
+    (merge {} {:a 1}) (merge (hash-map :a 1) {:b 2}) (merge nil {:a 1})
+    (map-indexed (fn [i m] (merge m {:a 1})) [z]) (map-indexed (fn [i m] (merge m {:a 1})) [{}])
     (conj x 1) (conj y 1) (conj z [:a 1]) (conj #{1} 2) (conj (hash-set 1) 2) (conj [1] 2)
     (disj x :a) (disj y 1) (disj z :a) (disj (set y) :a) (disj (hash-set 1 2) 1) (disj #{:a} :b)
     (into x [1]) (into y [1]) (into z [[:a 1]]) (into {} z) (into #{} y) (into (hash-set) y)
@@ -488,7 +498,7 @@
 (deftest new-core-fns-never-falsely-accept-sorted-collections
   (let [{:keys [wrong accepted]} (fuzz-sorted 63 6000)]
     (is (= [] (take 5 wrong)))
-    (testing "all 20 PR #317 core fns plus get, contains?, and conj remain non-vacuously accepted alongside sorted samples"
+    (testing "all 20 PR #317 core fns plus get, contains?, conj, assoc, dissoc, and merge remain non-vacuously accepted alongside sorted samples"
       (is (= [] (sort (remove #(<= 5 (get accepted % 0)) sorted-checked-core-fns)))))))
 
 (deftest a-term-said-to-return-where-another-ran-does
