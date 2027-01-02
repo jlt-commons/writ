@@ -585,6 +585,30 @@
             '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
            ['[x :- (Or Any Double)] '((/ x 1.0)) #"has type Double!"
             '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((+ (+ x 1) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((+ (/ x 2) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- Any] '((+ (min x 1) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[c :- Bool, x :- Any] '((+ (if c x "s") 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Opt Any)] '((+ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Opt Any)] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Opt Any)] '((+ (+ x 1) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[c :- Bool, x :- (Opt Any)] '((+ (if c x "s") 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Nat (Opt Any))] '((+ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Nat (Opt Any))] '((/ x 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[x :- (Or Nat (Opt Any))] '((+ (+ x 1) 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
+           ['[c :- Bool, x :- (Or Nat (Opt Any))] '((+ (if c x "s") 1.0)) #"has type Double!"
+            '[Double Float Int Nat Bool] '[Double! Float! Any Any!]]
            ['[x :- (Or Int Double!)] '((/ x 2)) #"has type Any!"
             '[Double Float Double! Int Nat Bool (Or Int Double!)] '[Any! Any]]
            ['[x :- (Or Int Double!)] '((+ (/ x 2) 1.0)) #"has type Double!"

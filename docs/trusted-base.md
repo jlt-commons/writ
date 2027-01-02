@@ -2590,11 +2590,11 @@ Float/Double conformance aligned to floats only (#305):
   operand participates, catching exact division-by-zero cleanly), add
   float-aware `/` inference (`div-ret`, inferring `Double`/`Double!` only
   when a definite float operand participates, and otherwise keeping exact
-  integer/ratio `/` as `Any!` when a NaN-bearing member is present or `data`),
-  keep `min`/`max` over non-numeric/unknown operands as `Any!` (when a
-  NaN-bearing member is present) or `data` rather than narrowing to `Double!`,
-  preserve `Any!` when `widen-literal` widens a heterogeneous `Or` containing
-  a NaN-bearing member, keep `Any!` from passing as an arbitrary expected type
+  integer/ratio `/` as `Any!` when any non-finite-capable operand is present or `data`),
+  keep `min`/`max` and non-definite-float arithmetic over non-numeric/unknown operands as `Any!` (when a
+  non-finite-capable operand is present) or `data` rather than narrowing to `Double!`,
+  preserve `Any!` (or `Any` when a non-NaN non-finite-capable operand such as `Any` or `(Opt Any)` is present) when `widen-literal` widens a heterogeneous `Or` or `join` joins branches,
+  keep `Any!` from passing as an arbitrary expected type
   in `passes?`, exclude `Any!` from `unknown-type?` so generic instantiation
   binds type variables to `Any!` rather than leaving them open, mirror
   `instantiate`'s type-variable widening and `unknown-type?` handling in
@@ -2608,7 +2608,7 @@ Float/Double conformance aligned to floats only (#305):
   `Float`/`Double` to unrestricted `Float!`/`Double!` but never vice versa. Non-constant float arithmetic and division over
   finite `Float`/`Double` operands continue to infer `Double` (upgrading to
   `Double!` whenever any operand carries `Float!`/`Double!`/`Any!`, or `Any`
-  which admits `##Inf`/`##-Inf`), because
+  — including through `Opt` and `Or` — which admits `##Inf`/`##-Inf`), because
   existing finite-`Double` specs such as `writ.spec-demo.hypot-spec`
   (`(Math/sqrt (+ (* x x) (* y y)))` with `(assume Math/sqrt [Double -> Double])`
   and `[Coord Double -> Length]`) require arithmetic on finite `Double` values

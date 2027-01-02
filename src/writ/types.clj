@@ -213,9 +213,21 @@
     (seq? exp) (applied-compat? exp act tenv)
     :else false))
 
+(defn- nonfinite-operand?
+  "Whether an operand type may carry a non-finite float: Any admits ##Inf/##-Inf
+  and nan-types also admit ##NaN; recurses through Opt and Or."
+  [t]
+  (cond
+    (kind/nan-type? t) true
+    (symbol? t) (= 'Any (symbol (name t)))
+    (and (seq? t) (symbol? (first t)) (contains? '#{Opt Or} (symbol (name (first t)))))
+    (boolean (some nonfinite-operand? (rest t)))
+    :else false))
+
 (defn- widen-literal
   "A literal as its base type; an (Or ...) of literals as theirs, when
-  they share one, else Any! if any member may be NaN, else data."
+  they share one, else Any! if any member may be NaN, Any if any member
+  may carry a non-finite float, else data."
   [t]
   (cond
     (kind/literal-type? t) (kind/literal-base t)
@@ -223,6 +235,7 @@
                    (cond
                      (not (next bs)) (first bs)
                      (some kind/nan-type? bs) 'Any!
+                     (some nonfinite-operand? bs) 'Any
                      :else data))
     :else t))
 
@@ -287,6 +300,7 @@
       (join (widen-literal a) (widen-literal b) tenv)
       (and (data? a tenv) (data? b tenv))
       (if (or (kind/nan-type? a) (kind/nan-type? b)) 'Any! data)
+      (or (nonfinite-operand? a) (nonfinite-operand? b)) 'Any
       :else nil)))
 
 ;; --- core fns ------------------------------------------------------------
@@ -340,23 +354,17 @@
                  (some #(contains? finite-float-types %) ms) 'Double)]
     (numeric-union int-ty flt-ty)))
 
-(defn- nonfinite-operand?
-  "Whether an operand type may carry a non-finite float: Any admits ##Inf/##-Inf
-  and nan-types also admit ##NaN."
-  [t]
-  (or (kind/nan-type? t) (= 'Any t)))
-
 (defn- numeric-ret [f args]
   (if (contains? '#{max min} f)
     (or (join-numeric args)
-        (if (some kind/nan-type? (numeric-members args)) 'Any! data))
+        (if (some nonfinite-operand? (numeric-members args)) 'Any! data))
     (let [ms (numeric-members args)]
       (cond
         (some definite-float? args)
         (if (some nonfinite-operand? ms) 'Double! 'Double)
         (empty? args) 'Int
         (and (seq ms) (every? #(contains? numeric-types %) ms)) (mixed-arith-ret f args ms)
-        (some kind/nan-type? ms) 'Any!
+        (some nonfinite-operand? ms) 'Any!
         ;; a number either way (or a throw): Data, width unknown
         :else data))))
 
@@ -365,7 +373,7 @@
     (cond
       (some definite-float? args)
       (if (some nonfinite-operand? ms) 'Double! 'Double)
-      (some kind/nan-type? ms) 'Any!
+      (some nonfinite-operand? ms) 'Any!
       :else data)))
 
 (defn- const-div-step [a b]
