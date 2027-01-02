@@ -487,15 +487,15 @@
     [(if (vector? params) (mapv strip-meta params) params) body]))
 
 (defn- translate-defn
-  "Translate one defn form in ns-sym to its prover def map or {:outside reason}."
-  [ctx ns-sym q name params body]
+  "Translate one defn form in ns to its prover def map or {:outside reason}."
+  [ctx {:keys [ns q name params body]}]
   (try
     (when-not (and (vector? params) (every? symbol? params) (not (some #{'&} params)))
       (outside! (str "the parameters of `" name "`")))
     (let [params (mapv strip-meta params)
           ast (lowered ctx params (if (= 1 (count body)) (first body) (cons 'do body)))
           used (atom #{})
-          b (ast-term (assoc ctx :current q :recur-target [q []] :ns ns-sym
+          b (ast-term (assoc ctx :current q :recur-target [q []] :ns ns
                              :vector-locals (vector-params ctx q params)
                              :vector-used used)
                       params ast)
@@ -527,7 +527,7 @@
                   :let [{:keys [name params body]} (defn-parts f)
                         [params body] (plain-params params body)
                         q (symbol (str ns-sym) (str name))]]
-              [q (translate-defn ctx ns-sym q name params body)]))
+              [q (translate-defn ctx {:ns ns-sym :q q :name name :params params :body body})]))
       ;; the loops the defns contain, each its own recursive definition
       @(:extra ctx))))
 
