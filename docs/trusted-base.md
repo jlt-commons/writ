@@ -1290,8 +1290,11 @@ The manifest covers these parts of an end-to-end code claim:
   `:entry true` (and cleared by `conj`/`assoc`), never leaked from a lookup
   argument onto a plain vector stored in a set (`symbolic/coll.clj` `set-lookup`
   used by both `apply-fn` and `core-get` returns the matching stored element
-  when `:elems` are known, merging nondeterministically on ambiguous duplicate
-  matches, and otherwise strips `:entry` recursively via `clear-entry`), and
+  when `:elems` are known, always merging duplicate matching elements
+  nondeterministically via a fresh choice bit so nested `:entry` or `:kind`
+  differences remain reachable, and otherwise returns `unknown-set-hit` which
+  recursively strips `:entry` and generalizes sequential `:kind` between
+  `:vector` and `:seq` while giving up on `:view`/`:repeat`/unordered set-seqs), and
   required by `core-key` and `core-val` so plain 2-element vectors such as data
   constructors are rejected.
   Zero-argument `(comp)` in `symbolic/fns.clj` returns an exact-1-arg
