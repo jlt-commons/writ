@@ -387,21 +387,49 @@
   ([a b & more] (reduce const-div-step (const-div-step a b) more)))
 
 (def ^:private const-float-ops
-  {'+ + '- - '* * '/ const-div 'inc inc 'dec dec 'abs abs 'quot quot 'rem rem 'mod mod})
+  {'+ + '- - '* * '/ const-div 'inc inc 'dec dec 'abs abs
+   'quot quot 'rem rem 'mod mod 'max max 'min min})
+
+(defn- unshadowed-core-sym? [ctx env s]
+  (and (symbol? s)
+       (not (contains? env s))
+       (not (get (:sigs ctx) s))
+       (or (and (nil? (namespace s)) (not (contains? (:shadow ctx) s)))
+           (= "clojure.core" (namespace s)))))
+
+(defn- const-op [ctx env ast]
+  (let [f (:fn ast)]
+    (when (and (map? f) (= :ref (:op f)) (unshadowed-core-sym? ctx env (:name f)))
+      (get const-float-ops (symbol (name (:name f)))))))
+
+(defn- eval-const-op [op vals]
+  (try (let [v (apply op vals)]
+         (when (number? v) v))
+       (catch Exception _ nil)))
+
+(defn- const-num-val
+  "Evaluate a constant core numeric AST expression to its numeric value,
+  or nil when any subexpression is non-constant, shadowed, or throws."
+  [ctx env ast]
+  (case (:op ast)
+    :lit (when (number? (:val ast)) (:val ast))
+    :invoke (when-let [op (const-op ctx env ast)]
+              (when-let [vals (reduce (fn [acc a]
+                                        (if-some [v (const-num-val ctx env a)]
+                                          (conj acc v)
+                                          (reduced nil)))
+                                      [] (:args ast))]
+                (eval-const-op op vals)))
+    nil))
 
 (defn- const-float-ret
-  "When a core arithmetic call applies to numeric literals with at least one
-  float literal, evaluate it so constant overflow or non-finite results
-  (e.g. (* 1.0e308 1.0e308) -> ##Inf, (/ 1.0 0.0) -> ##Inf) infer Double!."
-  [f ast-args]
-  (when-let [op (get const-float-ops f)]
-    (when (and (seq ast-args)
-               (every? #(and (= :lit (:op %)) (number? (:val %))) ast-args)
-               (some #(or (double? (:val %)) (float? (:val %))) ast-args))
-      (let [v (try (apply op (map :val ast-args))
-                   (catch Exception _ nil))]
-        (when (and (or (double? v) (float? v)) (not (Double/isFinite v)))
-          'Double!)))))
+  "When a core arithmetic expression evaluates over constants to a non-finite
+  float (e.g. (* (+ 1.0e308 0.0) 2.0) -> ##Inf, (/ 1.0 (- 1.0 1.0)) -> ##Inf),
+  infer Double!. Finite results return nil so core-ret runs normally."
+  [ctx env ast]
+  (let [v (const-num-val ctx env ast)]
+    (when (and (or (double? v) (float? v)) (not (Double/isFinite v)))
+      'Double!)))
 
 (defn- seq-ret [args tenv]
   (let [c (first args)]
@@ -1071,7 +1099,7 @@
       (or (and (nil? (namespace s)) (not (contains? (:shadow ctx) s)))
           (= "clojure.core" (namespace s)))
       (let [f (symbol (name s))]
-        (or (const-float-ret f (:args ast)) (core-ret f ats tenv)))
+        (or (const-float-ret ctx env ast) (core-ret f ats tenv)))
 
       :else nil)))
 

@@ -528,7 +528,15 @@
                   '((/ 1/2 0.0))
                   (list (list '/ huge 1.0))
                   (list (list '/ huge 1.0 huge))
-                  '((+ (* 1.0e308 1.0e308) 1.0))]]
+                  '((+ (* 1.0e308 1.0e308) 1.0))
+                  '((* (+ 1.0e308 0.0) 2.0))
+                  '((/ 1.0 (- 1.0 1.0)))
+                  '((/ 1.0 (- 1 1)))
+                  '((* (max 1.0e308 0.0) 2.0))
+                  '((* (min -1.0e308 0.0) 2.0))
+                  '((* (abs -1.0e308) 2.0))
+                  '((/ 1.0 (+ 1.0e308 1.0e308)))
+                  '((/ 1 2 (- 1.0 1.0)))]]
       (doseq [ret '[Double Float]]
         (let [m (check-msg 'bad-const-ovf [] (list* ':- ret body))]
           (is (some? m) (str ret " " body))
@@ -539,13 +547,41 @@
       (doseq [body [(list (list '/ huge huge 1.0))
                     '((/ 1/2 1/2 1.0))
                     '((/ 1 2 1.0))
-                    '((/ 1 0 1.0))]]
+                    '((/ 1 0 1.0))
+                    '((/ 1 (- 1 1) 1.0))]]
         (doseq [ret '[Double Float Double! Float!]]
           (is (w/check 'ok-exact-div [] (list* ':- ret body)) (str ret " " body)))
         (doseq [ret '[Int Nat Bool]]
           (let [m (check-msg 'bad-exact-div [] (list* ':- ret body))]
             (is (some? m) (str ret " " body))
-            (is (re-find #"has type Double" m) m)))))))
+            (is (re-find #"has type Double" m) m)))))
+    (testing "shadowed core ops are not constant-folded as clojure.core"
+      (is (w/check 'ok-param-shadow-plus
+                   '[+ :- (-> Double Double Double)]
+                   '(:- Double (* (+ 1.0e308 0.0) 2.0))))
+      (is (w/check 'ok-let-shadow-plus
+                   '[]
+                   '(:- Double
+                        (let [+ (fn [a b] 0.0)]
+                          (* (+ 1.0e308 0.0) 2.0)))))
+      (is (nil? (book-err '[(writ.defn/defn + [a :- Double, b :- Double] :- Double 0.0)
+                            (writ.defn/defn f [] :- Double (* (+ 1.0e308 0.0) 2.0))])))
+      (let [m (check-msg 'bad-qualified-core-plus
+                         '[+ :- (-> Double Double Double)]
+                         '(:- Double (* (clojure.core/+ 1.0e308 0.0) 2.0)))]
+        (is (some? m))
+        (is (re-find #"returns Double but its body has type Double!" m) m))
+      (is (w/check 'ok-qualified-core-plus
+                   '[+ :- (-> Double Double Double)]
+                   '(:- Double! (* (clojure.core/+ 1.0e308 0.0) 2.0))))
+      (testing "const-num-val catches arity errors and exact div-by-zero cleanly"
+        (is (nil? (#'writ.types/const-num-val {} {} {:op :invoke :fn {:op :ref :name '-} :args []})))
+        (is (nil? (#'writ.types/const-num-val {} {} {:op :invoke :fn {:op :ref :name 'max} :args []})))
+        (is (nil? (#'writ.types/const-num-val {} {}
+                    {:op :invoke :fn {:op :ref :name '/}
+                     :args [{:op :lit :val 1}
+                            {:op :invoke :fn {:op :ref :name '-}
+                             :args [{:op :lit :val 1} {:op :lit :val 1}]}]})))))))
 
 (deftest division-tracks-float-and-nonfinite-types
   (doseq [[params body expected-re rejected-rets accepted-rets]

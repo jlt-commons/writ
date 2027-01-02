@@ -2583,11 +2583,13 @@ Float/Double conformance aligned to floats only (#305):
   `(Or Nat Double!)` rather than falling back to `data`, omit the float
   alternative in `mixed-arith-ret` when a numeric union has integer members
   only (so `(Or Nat Int)` and `(Or 1 2)` stay `Int`/`Nat`), classify
-  non-finite float literals (`##NaN`, `##Inf`, `##-Inf`) and constant-literal
-  float arithmetic that overflows or produces a non-finite value (such as
-  `(* 1.0e308 1.0e308)` or `(/ 1.0 0.0)`) as `Double!` (while preserving exact
-  intermediate `/` division over integers, BigInts, and ratios until a float
-  operand participates, catching exact division-by-zero cleanly), add
+  non-finite float literals (`##NaN`, `##Inf`, `##-Inf`) and constant core
+  numeric arithmetic (including nested expressions and `max`/`min`, respecting
+  local and book shadowing) that overflows or produces a non-finite float (such
+  as `(* 1.0e308 1.0e308)`, `(* (+ 1.0e308 0.0) 2.0)`, or
+  `(/ 1.0 (- 1.0 1.0))`) as `Double!` (while preserving exact intermediate `/`
+  division over integers, BigInts, and ratios until a float operand
+  participates, catching exact division-by-zero and arity errors cleanly), add
   float-aware `/` inference (`div-ret`, inferring `Double`/`Double!` only
   when a definite float operand participates, and otherwise keeping exact
   integer/ratio `/` as `Any!` when any non-finite-capable operand is present or `data`),
