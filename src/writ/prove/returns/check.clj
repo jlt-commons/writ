@@ -12,11 +12,12 @@
 
   To return is to give a value and all that it holds: a lazy sequence
   whose elements throw does not."
-  (:require [writ.prove.ends :as ends]
+  (:require [clojure.set :as set]
+            [writ.prove.ends :as ends]
             [writ.prove.returns :as returns]
             [writ.prove.returns.asking :as asking]
             [writ.prove.returns.core :as core]
-            [writ.prove.returns.infer :as infer :refer [true-at? type-of]]
+            [writ.prove.returns.infer :as infer :refer [type-of]]
             [writ.prove.returns.types :as ty]
             [writ.prove.rewrite :as rw]
             [writ.prove.rewrite.known :as k]
@@ -44,7 +45,7 @@
                         (case (rw/truthiness ctx (second x))
                           true (ran (nth x 2))
                           false (ran (nth x 3))
-                          nil))
+                          (set/intersection (ran (nth x 2)) (ran (nth x 3)))))
               (:call :app) (into #{x} (mapcat ran) (drop 2 x))
               :ap (into #{x} (mapcat ran) (rest x))
               :lin (into #{} (mapcat (comp ran first)) (nth x 2))
@@ -69,7 +70,7 @@
   value holds?  A lazy sequence returns before its elements do."
   [ctx calls k t depth]
   (and (returns/ran? ctx calls k t depth)
-       (or (ty/scalar? (type-of ctx t))
+       (or (ty/whole-type? (:tenv ctx) (type-of ctx t))
            (and (= :call (head t)) (contains? whole-valued (second t))))))
 
 (defn- opened
@@ -108,9 +109,9 @@
   element of coll?"
   [ctx {:keys [calls depth fs tys coll]}]
   (cond (empty? fs) (= 1 (count tys))
-        (= 1 (count fs)) (fn-returns? ctx calls depth (first fs) tys coll)
+        (= 1 (count fs)) (fn-returns? ctx {:calls calls :depth depth :f (first fs) :tys tys :coll coll})
         :else (loop [g (peek fs), more (rseq (pop fs)), arg-tys tys, c coll]
-                (and (fn-returns? ctx calls depth g arg-tys c)
+                (and (fn-returns? ctx {:calls calls :depth depth :f g :tys arg-tys :coll c})
                      (if (empty? more)
                        true
                        (recur (first more) (next more) [(infer/fn-type ctx g arg-tys)] nil))))))
@@ -118,7 +119,7 @@
 (defn- fn-returns?
   "Does f, a fn as a term, return at arguments of types tys, the last an
   element of coll?"
-  [ctx calls depth f tys coll]
+  [ctx {:keys [calls depth f tys coll]}]
   (let [vars (asking/fresh-vars ctx (count tys))
         ctx (within-range (asking/under ctx vars tys) coll (peek vars))]
     (cond (some #{'None} tys) true
@@ -132,7 +133,8 @@
           (case (second f)
             hash-set (and (= 1 (count tys)) (whole? ctx calls f depth)
                           (ty/eq-safe? (:tenv ctx) (first tys)))
-            complement (and (= 3 (count f)) (fn-returns? ctx calls depth (nth f 2) tys coll))
+            complement (and (= 3 (count f))
+                            (fn-returns? ctx {:calls calls :depth depth :f (nth f 2) :tys tys :coll coll}))
             comp (comp-returns? ctx {:calls calls :depth depth :fs (subvec f 2) :tys tys :coll coll})
             false)
           :else false)))
@@ -228,11 +230,14 @@
 (defn- call-returns? [ctx calls [kind f & args :as t] depth]
   ;; the very term that ran: its arguments served it as they are, an
   ;; element of a lazy one that throws and all
-  (or (and (seq calls) (contains? calls (opened ctx calls t depth)) (ty/scalar? (type-of ctx t)))
+  (or (and (= :call kind) (= 'not= f) (= 2 (count args))
+           (call-returns? ctx calls [:call '= (first args) (second args)] depth))
+      (and (seq calls) (contains? calls (opened ctx calls t depth))
+           (ty/whole-type? (:tenv ctx) (type-of ctx t)))
       (and (every? #(or (contains? #{:fn :cfn} (head %)) (whole? ctx calls % depth)) args)
            (or (ran-whole? ctx calls 2 t depth)
                (if (= :call kind)
-                 (core/returns? ctx f args #(fn-returns? ctx calls depth %1 %2 %3))
+                 (core/returns? ctx f args #(fn-returns? ctx {:calls calls :depth depth :f %1 :tys %2 :coll %3}))
                  (app-returns? ctx calls f args depth))))))
 
 (defn- applied-call-returns?
@@ -277,7 +282,7 @@
       (case (head t)
         (nil :lit :nil :enil :fn :cfn :dfn) true
         (:sq :le :ieq) (ok? (second t))
-        :elems (and (ty/sequence? (type-of ctx (second t))) (ok? (second t)))
+        :elems (and (core/readable-type? ctx (type-of ctx (second t))) (ok? (second t)))
         (:econs :eapp) (every? ok? (rest t))
         :lin (every? (comp ok? first) (nth t 2))
         :if (if-returns? ctx calls t depth)

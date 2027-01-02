@@ -422,3 +422,76 @@
           (is (not (:ok (check/check-proof {:defs defs :tenv {} :types seqv-set-types :total true}
                                            g forged)))
               (str fname " forged replay must fail")))))))
+
+(deftest unknown-set-membership-and-opaque-lookup-reject-unsound-assumptions
+  (let [[defs own]
+        (prover/definitions
+         [['writ.total-test.opaque-set
+           '[(ns writ.total-test.opaque-set)
+             (defn get-list-in-tuple-set [s x]
+               (if (get s x) (nth [] 0) true))
+             (defn invoke-list-in-tuple-set [s x]
+               (if (s x) (nth [] 0) true))
+             (defn contains-list-in-tuple-set [s x]
+               (if (contains? s x) (nth [] 0) true))
+             (defn get-nested-list-in-tuple-set [s x]
+               (if (get s [x]) (nth [] 0) true))
+             (defn invoke-nested-list-in-tuple-set [s x]
+               (if (s [x]) (nth [] 0) true))
+             (defn get-vec-in-tuple-set [s xs]
+               (if (get s xs) (nth [] 0) true))
+             (defn invoke-vec-in-tuple-set [s xs]
+               (if (s xs) (nth [] 0) true))
+             (defn get-int-in-keyword-set [s n]
+               (if (get s n) (nth [] 0) true))
+             (defn get-conj-any-correlates-vector [s x y]
+               (let [r (get (conj s y) x)]
+                 (if (and r (vector? x) (not (vector? r))) (nth [] 0) true)))
+             (defn invoke-conj-any-correlates-vector [s x y]
+               (let [r ((conj s y) x)]
+                 (if (and r (vector? x) (not (vector? r))) (nth [] 0) true)))]]])
+        env {:defs defs
+             :own own
+             :tenv {}
+             :target 'writ.total-test.opaque-set}
+        mismatch-types {'s '(Set Keyword) 'n 'Int}
+        [res-ok g-ok] (prove-total-fn env 'get-int-in-keyword-set mismatch-types)
+        cert (get-in (:trace res-ok) [:proofs 0 :certificate])
+        forged {:by :cases :proofs [{:by :symbolic :certificate cert}]}]
+    (testing "definite scalar type mismatch in unknown set still proves absent and replays"
+      (is (:proved res-ok) (pr-str res-ok))
+      (is (some? cert) (pr-str (:trace res-ok)))
+      (is (:ok (check/check-proof {:defs defs :tenv {} :types mismatch-types :total true}
+                                  g-ok (:trace res-ok)))))
+    (testing "opaque list lookup in unknown tuple set is rejected for totality and forged replay"
+      (let [types {'s '(Set (Tuple Int)) 'x '(List Int)}]
+        (doseq [fname '[get-list-in-tuple-set invoke-list-in-tuple-set contains-list-in-tuple-set]]
+          (let [[res g] (prove-total-fn env fname types)]
+            (is (not (:proved res)) (str fname ": " (pr-str res)))
+            (is (not (:ok (check/check-proof {:defs defs :tenv {} :types types :total true}
+                                             g forged)))
+                (str fname " forged replay must fail"))))))
+    (testing "nested opaque list in tuple lookup against unknown set is rejected"
+      (let [types {'s '(Set (Tuple (Tuple Int))) 'x '(List Int)}]
+        (doseq [fname '[get-nested-list-in-tuple-set invoke-nested-list-in-tuple-set]]
+          (let [[res g] (prove-total-fn env fname types)]
+            (is (not (:proved res)) (str fname ": " (pr-str res)))
+            (is (not (:ok (check/check-proof {:defs defs :tenv {} :types types :total true}
+                                             g forged)))
+                (str fname " forged replay must fail"))))))
+    (testing "unbounded Vec lookup against unknown tuple set is rejected"
+      (let [types {'s '(Set (Tuple Int)) 'xs '(Vec Int)}]
+        (doseq [fname '[get-vec-in-tuple-set invoke-vec-in-tuple-set]]
+          (let [[res g] (prove-total-fn env fname types)]
+            (is (not (:proved res)) (str fname ": " (pr-str res)))
+            (is (not (:ok (check/check-proof {:defs defs :tenv {} :types types :total true}
+                                             g forged)))
+                (str fname " forged replay must fail"))))))
+    (testing "opaque Any hit from (conj s y) does not correlate vector? between x and hit"
+      (let [types {'s '(Set Int) 'x 'Any 'y 'Any}]
+        (doseq [fname '[get-conj-any-correlates-vector invoke-conj-any-correlates-vector]]
+          (let [[res g] (prove-total-fn env fname types)]
+            (is (not (:proved res)) (str fname ": " (pr-str res)))
+            (is (not (:ok (check/check-proof {:defs defs :tenv {} :types types :total true}
+                                             g forged)))
+                (str fname " forged replay must fail"))))))))

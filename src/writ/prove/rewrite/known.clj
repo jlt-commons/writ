@@ -1031,16 +1031,18 @@
 
 (defn- recognized-type?
   "Is u of type ty by what ty's recognizer, or for Int and Nat the
-  integer reasoning, says of it?"
+  integer reasoning, says of it?  (Vec T) also requires u to be a proven
+  vector (vector-arg?)."
   [ctx ty u]
   (case ty
     Int (int-term? ctx u)
     Nat (and (int-term? ctx u)
              (true? (truthiness ctx (normalize ctx [:call '<= [:lit 0] u]))))
-    (let [c (get-in ctx [:recognizers :checks ty])]
-      (cond (= :any c) true
-            (nil? c) false
-            :else (true? (truthiness ctx (normalize ctx (t/subst c {'%x u}))))))))
+    (when (or (not (and (seq? ty) (= 'Vec (first ty)))) (vector-arg? ctx u))
+      (let [c (get-in ctx [:recognizers :checks ty])]
+        (cond (= :any c) true
+              (nil? c) false
+              :else (true? (truthiness ctx (normalize ctx (t/subst c {'%x u})))))))))
 
 (defn has-type?
   "Is term u known to be of type ty?  A variable of that type is; an

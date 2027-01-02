@@ -114,6 +114,36 @@
            :clj-set true
            :elem (second (first es))}}))
 
+(defn- seq-set?
+  "Is x a :set representation standing for a sequence rather than a Clojure set?"
+  [x]
+  (and (:set x) (not (:clj-set (:set x)))))
+
+(defn may-match-tmpl?
+  "Can symbolic value x possibly equal a value shaped like flattenable
+  template tmpl?  Returns false only when x is provably disjoint from tmpl."
+  [tmpl x]
+  (cond
+    (= :bottom x) false
+    (:union x) (boolean (some #(may-match-tmpl? tmpl (second %)) (:union x)))
+    (contains? tmpl :int) (contains? x :int)
+    (contains? tmpl :const)
+    (and (contains? x :const)
+         (or (nil? (:ctype tmpl))
+             (nil? (:ctype x))
+             (= (:ctype tmpl) (:ctype x))))
+    (:vec tmpl)
+    (cond
+      (:vec x) (and (= (count (:vec tmpl)) (count (:vec x)))
+                    (every? true? (map may-match-tmpl? (:vec tmpl) (:vec x))))
+      (or (contains? x :opaque)
+          (:seqv x)
+          (:view x)
+          (contains? x :repeat)
+          (seq-set? x)) true
+      :else false)
+    :else true))
+
 (defn- set-var-value*
   "A variable of type (Set T): a predicate the solver knows nothing about."
   [st ty tenv v]
@@ -123,7 +153,13 @@
     (swap! st assoc-in [:decls p] [:pred n])
     {:set {:pred p
            :clj-set true
-           :mem (each-alt (fn [x] (if (and (flat x) (like? tmpl x)) (into [:papp p] (flat x)) false)))
+           :mem (each-alt
+                 (fn [x]
+                   (if-let [xs (flat x)]
+                     (if (like? tmpl x) (into [:papp p] xs) false)
+                     (if (may-match-tmpl? tmpl x)
+                       (give-up! "membership test of an opaque or unbounded value in an unknown set")
+                       false))))
            :elem tmpl}}))
 
 (defn- set-var-value

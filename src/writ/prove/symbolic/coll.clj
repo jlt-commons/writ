@@ -12,7 +12,7 @@
                                                substitute]]
             [writ.prove.symbolic.unbounded :refer [uf! plain-type template key-terms max-gen seq-elem seq-slice-has
                                                    seq-count seq-nth as-view index-base]]
-            [writ.prove.symbolic.vars :refer [witness-key each-alt like? unknown-value]]))
+            [writ.prove.symbolic.vars :refer [witness-key each-alt like? may-match-tmpl? unknown-value]]))
 
 (declare sets-equal* equal map-equal map-without* mlookup amap-equal
          seq-equal view-equal run-steps apply-fn)
@@ -706,9 +706,10 @@
   elements are not enumerated.  Recursively strips map-entry provenance
   (:entry) and generalizes sequential :kind (:vector vs :seq) so a lookup
   argument cannot leak :entry or sequential kind onto the stored element,
-  while preserving Clojure value equality (= hit v).  Gives up on unbounded
-  or computed collections (:seqv, :amap, :mmap, :view, :repeat, unordered
-  set-seqs) whose base reads could reconstruct original nested kinds."
+  while preserving Clojure value equality (= hit v).  Gives up on opaque,
+  unbounded, or computed values (:opaque, :seqv, :amap, :mmap, :view,
+  :repeat, unordered set-seqs) whose reads or predicates could correlate
+  with or reconstruct original nested kinds."
   [st v]
   (let [rec #(unknown-set-hit st %)]
     (cond
@@ -729,8 +730,7 @@
                        (generalize-seq-kind st (assoc-in v' [:set :kind] :vector)
                                                (update v' :set dissoc :kind))
                        :else (give-up! "lookup of a sequence drawn from a set in a set of unknown elements")))
-      (contains? v :opaque) (cond-> (dissoc v :seq :elem-ty)
-                              (:seq v) (assoc :seqable true))
+      (contains? v :opaque) (give-up! "lookup of an opaque value in a set of unknown elements")
       :else v)))
 
 (defn- set-lookup
@@ -758,7 +758,9 @@
                   es)]
       (merge-values st found val dflt))
     (let [in (define! st :bool ((:mem s) x))]
-      (merge-values st in (unknown-set-hit st x) dflt))))
+      (if (false? in)
+        dflt
+        (merge-values st in (unknown-set-hit st x) dflt)))))
 
 (defn- get-value
   "(get x i dflt)."
@@ -870,16 +872,19 @@
           _ (when (not= ndefs (count (:defs @st)))
               (give-up! "an image under a fn with tests"))
           inverses (vec (for [part parts] (translation e es part)))]
-      {:set {:mem (each-alt (fn [x]
-                    (if-let [xs (flat x)]
-                      (into [:or false]
-                            (for [[g offs w] inverses
-                                  :when (like? w x)
-                                  :let [pre (mapv (fn [xi o] [:- xi o]) xs offs)
-                                        sub (zipmap (flat e) pre)
-                                        back (rebuild e pre)]]
-                              (conj-f (substitute g sub) ((:mem sx) back))))
-                      false)))
+      {:set {:mem (each-alt
+                   (fn [x]
+                     (if-let [xs (flat x)]
+                       (into [:or false]
+                             (for [[g offs w] inverses
+                                   :when (like? w x)
+                                   :let [pre (mapv (fn [xi o] [:- xi o]) xs offs)
+                                         sub (zipmap (flat e) pre)
+                                         back (rebuild e pre)]]
+                               (conj-f (substitute g sub) ((:mem sx) back))))
+                       (if (some (fn [[_ _ w]] (may-match-tmpl? w x)) inverses)
+                         (give-up! "membership test of an opaque or unbounded value in an unknown set")
+                         false))))
              :distinct false
              :tmpls (mapv #(nth % 2) inverses)
              :elem (or (nth (first inverses) 2 nil) e)}})))
