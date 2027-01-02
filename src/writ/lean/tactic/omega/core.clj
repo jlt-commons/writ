@@ -638,6 +638,8 @@
      :nat-div                (n "Nat.div")
      :nat-mod                (n "Nat.mod")
      :int-emod               (n "Int.emod")
+     :int-tdiv               (n "Int.tdiv")
+     :int-tmod               (n "Int.tmod")
      :hadd                   (n "HAdd.hAdd")
      :hsub                   (n "HSub.hSub")
      :hmul                   (n "HMul.hMul")

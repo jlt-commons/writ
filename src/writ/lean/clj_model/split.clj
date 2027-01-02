@@ -248,7 +248,8 @@
 (def ^:private int-ops
   "Int arithmetic omega reads, by the arguments that are Ints."
   {(nm "HAdd.hAdd") [4 5] (nm "HSub.hSub") [4 5] (nm "HMul.hMul") [4 5] (nm "Neg.neg") [2]
-   (nm "Int.add") [0 1] (nm "Int.sub") [0 1] (nm "Int.mul") [0 1] (nm "Int.neg") [0]})
+   (nm "Int.add") [0 1] (nm "Int.sub") [0 1] (nm "Int.mul") [0 1] (nm "Int.neg") [0]
+   (nm "Int.tdiv") [0 1] (nm "Int.tmod") [0 1] (nm "Int.emod") [0 1]})
 
 (def ^:private seq-of-entries
   "The ops that take a chain of entries to the chain of their keys, values or entries, one

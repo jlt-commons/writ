@@ -1104,3 +1104,35 @@
     (is (= :not-checked (:kernel (check 'some-first (quote (forall [v (Vec Bool)]
                                                              (=> (and (pos? (count v)) (some true? v))
                                                                  (not (v 0)))))))))))
+
+;; ── Int.tdiv / quot & rem forall laws (issue #249) ──────────────────────────────────────
+
+(deftest quot-and-rem-forall-laws-check-and-unsound-twins-are-refused
+  (let [std-axioms #{"Classical.choice" "Quot.sound" "propext"}]
+    (testing "quot by 1 and -1 over Nat and Int check with only Init axioms"
+      (doseq [[nm prop]
+              [['quot-1-nat '(forall [a Nat] (= a (quot a 1)))]
+               ['quot-1-int '(forall [a Int] (= a (quot a 1)))]
+               ['quot-neg1-int '(forall [a Int] (= (- a) (quot a -1)))]
+               ['quot-neg-sym '(forall [a Int] (= (quot (- a) 2) (- (quot a 2))))]
+               ['quot-neg-div '(forall [a Int] (= (quot a -2) (- (quot a 2))))]]]
+        (let [r (check nm prop)]
+          (is (= :checked (:kernel r)) (str nm ": " (pr-str r)))
+          (is (every? std-axioms (:axioms r)) (str nm " axioms: " (pr-str (:axioms r)))))))
+    (testing "division-remainder identity checks over all signed Ints when divisor != 0"
+      (doseq [[nm prop]
+              [['div-rem '(forall [a Int b Int] (=> (not= b 0) (= a (+ (* b (quot a b)) (rem a b)))))]
+               ['div-rem-comm '(forall [a Int b Int] (=> (not= b 0) (= a (+ (* (quot a b) b) (rem a b)))))]
+               ['div-rem-neg-a '(forall [a Int b Int] (=> (and (< a 0) (not= b 0)) (= a (+ (* b (quot a b)) (rem a b)))))]
+               ['div-rem-neg-b '(forall [a Int b Int] (=> (< b 0) (= a (+ (* b (quot a b)) (rem a b)))))]]]
+        (let [r (check nm prop)]
+          (is (= :checked (:kernel r)) (str nm ": " (pr-str r)))
+          (is (every? std-axioms (:axioms r)) (str nm " axioms: " (pr-str (:axioms r)))))))
+    (testing "unsound quot/rem traps are refused"
+      (doseq [[nm prop]
+              [['trap-quot-2 '(forall [a Int] (= a (quot a 2)))]
+               ['trap-div-rem-no-nz '(forall [a Int b Int] (= a (+ (* b (quot a b)) (rem a b))))]
+               ['trap-floor-vs-quot '(forall [a Int] (= a (+ (* 2 (quot a 2)) (mod a 2))))]
+               ['trap-quot-wrong-sign '(forall [a Int] (= (quot a 2) (quot (- a) 2)))]]]
+        (let [r (check nm prop)]
+          (is (= :not-checked (:kernel r)) (str nm ": " (pr-str r))))))))

@@ -2555,6 +2555,19 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
 translator's destructuring and its reading of host members moved out of
 `translate.clj` unchanged, to `destructure.clj` and `hosts.clj`, pinned.
 
+- **Kernel `Int.tdiv`/`Int.tmod` lemmas and recursive `quot` proofs (#249):**
+  all changes stay strictly outside the trusted base (no pinned files modified,
+  no new axioms). `writ.lean.clj-model.tdiv` proves truncating division/remainder
+  identities and bounds on top of `Init` and registers them in `clj_model`
+  (`proof.clj`); `split.clj` preserves `Int.tdiv`/`Int.tmod`/`Int.emod` as
+  atomic integer ops during normalization; `writ.lean.tactic.omega` enqueues
+  those proved `CljM.tdiv_*` facts when installed; `recursion_gen.clj` /
+  `recursion.clj` synthesise quotient conservation invariants for tail-recursive
+  counter/accumulator loops; and `writ.lean.clj-model.recursion-dep` proves
+  `CljM.fix1.induct_dep` for dependent functional induction on non-tail-recursive
+  `Nat`-counter functions. Every produced lemma and proof term is type-checked
+  by `writ.kernel` over Lean's standard `Init` axioms alone.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

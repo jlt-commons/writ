@@ -17,7 +17,10 @@
             [writ.lean.clj-model.recursion-gen :as rgen]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.clj-model-support :as s :refer [proves?]]
-            [writ.spec-demo.kernel-rec-lit]))
+            [writ.spec-demo.kernel-rec-lit]
+            [writ.spec-demo.loop-arms]
+            [writ.spec-demo.loop-states]
+            [writ.spec-demo.nat-chain]))
 
 ;; loop/recur over a vector
 (defmodel sum-loop [xs]
@@ -330,3 +333,32 @@
              nil
              (catch clojure.lang.ExceptionInfo caught caught)))
           (ex-message ex)))))
+
+(deftest recursive-quot-laws-check-and-false-twins-are-refused
+  (let [std-axioms #{"Classical.choice" "Quot.sound" "propext"}]
+    (kl/ensure-session!)
+    (testing "non-tail-recursive and tail-recursive quot demo laws check with Init axioms only"
+      (doseq [[sp nm prop]
+              [['writ.spec-demo.nat-chain-spec 'half-halves
+                '(forall [n Nat] (= (writ.spec-demo.nat-chain/half n) (quot n 2)))]
+               ['writ.spec-demo.nat-chain-spec 'half-by-two-halves
+                '(forall [n Nat] (= (writ.spec-demo.nat-chain/half-by-two n) (quot n 2)))]
+               ['writ.spec-demo.nat-chain-spec 'thirds-divides
+                '(forall [n Nat] (= (writ.spec-demo.nat-chain/thirds n) (quot n 3)))]
+               ['writ.spec-demo.loop-arms-spec 'pairs-halves
+                '(forall [n Nat] (= (writ.spec-demo.loop-arms/pairs n) (quot (inc n) 2)))]
+               ['writ.spec-demo.loop-states-spec 'busy-trips-halves
+                '(forall [n Nat] (= (writ.spec-demo.loop-states/busy-trips n) (quot n 2)))]]]
+        (let [r (kl/check-law sp nm prop {} {})]
+          (is (= :checked (:kernel r)) (str nm ": " (pr-str r)))
+          (is (every? std-axioms (:axioms r)) (str nm " axioms: " (pr-str (:axioms r)))))))
+    (testing "false recursive quot twins are refused"
+      (doseq [[sp nm prop]
+              [['writ.spec-demo.nat-chain-spec 'trap-half-3
+                '(forall [n Nat] (= (writ.spec-demo.nat-chain/half n) (quot n 3)))]
+               ['writ.spec-demo.loop-arms-spec 'trap-pairs-bad
+                '(forall [n Nat] (= (writ.spec-demo.loop-arms/pairs n) (quot n 2)))]
+               ['writ.spec-demo.loop-states-spec 'trap-busy-bad
+                '(forall [n Nat] (= (writ.spec-demo.loop-states/busy-trips n) (quot (inc n) 2)))]]]
+        (let [r (kl/check-law sp nm prop {} {})]
+          (is (= :not-checked (:kernel r)) (str nm ": " (pr-str r))))))))
