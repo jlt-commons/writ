@@ -424,15 +424,46 @@
 (defn- prefix? [p q]
   (and (<= (count p) (count q)) (= (seq p) (seq (take (count p) q)))))
 
+(def ^:private nonnil-implies-nonempty-reads
+  "Structural read heads whose non-nil return value guarantees the parent
+  collection is non-empty (and non-nil).  Excludes rest, drop, and nthrest,
+  which return () -- non-nil -- on nil and empty collections."
+  '#{next nnext nthnext butlast first second last peek ffirst nth get pop subvec})
+
+(def ^:private nonempty-implies-nonempty-reads
+  "Structural read heads whose non-empty return value guarantees the parent
+  collection is non-empty (and non-nil)."
+  (into nonnil-implies-nonempty-reads '#{rest drop nthrest}))
+
+(defn- lift-place-fact
+  "Propagate a :nonnil or :nonempty fact upward through structural read steps
+  from deepest to shallowest; returns the resulting fact kind at the ancestor
+  place, or nil if propagation cannot cross a step."
+  [k steps]
+  (reduce (fn [state step]
+            (let [h (when (seq? step) (first step))]
+              (case state
+                :nonempty (if (contains? nonempty-implies-nonempty-reads h)
+                            :nonempty
+                            (reduced nil))
+                :nonnil (if (contains? nonnil-implies-nonempty-reads h)
+                          :nonempty
+                          (reduced nil))
+                (reduced nil))))
+          k
+          (reverse steps)))
+
 (defn- place-proven?
-  "A fact of one of `kinds` at the place [c p], or any fact strictly below
-  it: whatever is below a nil or empty place is nil or empty too."
+  "A fact of one of `kinds` at the place [c p], or propagated upward from a
+  descendant place [c fp] across read steps whose non-nil/non-empty result
+  guarantees the parent is non-empty."
   [kinds c p facts]
   (some (fn [[k place]]
           (when (contains? #{:nonnil :nonempty} k)
             (let [[fc fp] (split-place place)]
-              (and (= fc c) (prefix? p fp)
-                   (or (> (count fp) (count p)) (contains? kinds k))))))
+              (when (and (= fc c) (prefix? p fp))
+                (when-let [lifted (lift-place-fact k (subvec (vec fp) (count p)))]
+                  (contains? kinds lifted))))))
         facts))
 
 (defn- int-column?

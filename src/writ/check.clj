@@ -415,7 +415,7 @@
 (defn- check-recur!
   "A recur must be in tail position, marked, not across a try, rebind its
   frame's slots and descend against that frame."
-  [ast loops ctx tail? tries facts]
+  [ast ctx {:keys [loops tail? tries facts]}]
   (let [{:keys [nm marked? info]} ctx
         fr (peek loops)
         names (vec (:names fr))
@@ -530,58 +530,60 @@
                            (mapcat #(let [t (:test %)] (if (seq? t) t [t]))
                                    (:clauses ast)))))
 
-(defn- walk-case
-  "walk-term-children for a case: each clause body knows its constants
-  matched, the default that none did."
-  [ast ctx {:keys [loops loops-t tail? facts stop go]}]
-  (go (:scrut ast) loops false facts)
+(defn- walk-case [ast ctx {:keys [loops loops-t tail? facts stop go]}]
+  (go (:scrut ast) {:loops loops :tail? false :facts facts})
   (doseq [cl (:clauses ast)]
-    (go (:body cl) loops-t tail? (into facts (case-clause-facts ast cl (:info ctx) stop))
-        (conj (:path ctx) [(case-condition (:scrut ast) (:test cl)) true])))
-  (go (:default ast) loops-t tail? facts
-      (conj (:path ctx) [(case-default-condition ast) true])))
+    (go (:body cl) {:loops loops-t :tail? tail? :facts (into facts (case-clause-facts ast cl (:info ctx) stop))
+                    :path (conj (:path ctx) [(case-condition (:scrut ast) (:test cl)) true])}))
+  (go (:default ast) {:loops loops-t :tail? tail? :facts facts :path (conj (:path ctx) [(case-default-condition ast) true])}))
+
+(defn- walk-bindings [ast ctx {:keys [loops loops-t tail? facts go]}]
+  (let [[sc lb] (reduce (fn [[s l] [b init]]
+                          (go init {:loops loops :tail? false :facts facts :scope s :locals l})
+                          (let [bs (map qname-of (l/binding-names b))] [(into s bs) (into l bs)]))
+                        [(or (:in-scope ctx) #{}) (or (:local-binders ctx) #{})] (:bindings ast))]
+    (go (:body ast) {:loops loops-t :tail? (or (= :loop (:op ast)) tail?) :facts facts :scope sc :locals lb})))
+
+(defn- walk-fn [ast ctx {:keys [loops-t facts go]}]
+  (let [ps (mapcat #(map qname-of (l/binding-names %)) (filter some? (:params ast)))
+        add #(cond-> (into (or % #{}) ps) (:name ast) (conj (qname-of (:name ast))))]
+    (when (:name ast)
+      (some-> (:named-fn-envs ctx)
+              (swap! assoc ast {:outer (or (:in-scope ctx) #{}) :locals (or (:local-binders ctx) #{})})))
+    (go (:body ast) {:loops loops-t :tail? true :facts facts :scope (add (:in-scope ctx)) :locals (add (:local-binders ctx))})))
 
 (defn- walk-term-children
   "Walk ast's children, each with the frames, facts, path condition and
   enclosing scope its position gives it."
-  [ast loops ctx tail? tries facts self?]
-  (let [info (:info ctx)
-        stop (into (set (map qname-of (filter some? (:self-params ctx)))) (mapcat :names) loops)
-        [ft fe] (when (= :if (:op ast)) (test-facts (:test ast) info stop))
+  [ast ctx {:keys [loops tail? tries facts]} self?]
+  (let [stop (into (set (map qname-of (filter some? (:self-params ctx)))) (mapcat :names) loops)
+        [ft fe] (when (= :if (:op ast)) (test-facts (:test ast) (:info ctx) stop))
         loops-t (inner-loops ast loops ctx tries)
         tries* (if (:writ/try? ast) (inc tries) tries)
-        go (fn go
-             ([c ls tail? fs] (go c ls tail? fs (:path ctx) (:in-scope ctx)))
-             ([c ls tail? fs path] (go c ls tail? fs path (:in-scope ctx)))
-             ([c ls tail? fs path scope]
-              (when (map? c) (walk-term c ls (assoc ctx :path path :in-scope scope) tail? tries* fs))))]
+        go (fn [c {:keys [loops tail? facts path scope locals]}]
+             (when (map? c)
+               (walk-term c (cond-> ctx path (assoc :path path) scope (assoc :in-scope scope) locals (assoc :local-binders locals))
+                          {:loops loops :tail? tail? :tries tries* :facts facts})))
+        step {:loops loops :loops-t loops-t :tail? tail? :facts facts :stop stop :go go}]
     (case (:op ast)
-      :case (walk-case ast ctx {:loops loops :loops-t loops-t :tail? tail? :facts facts :stop stop :go go})
-      :if (do (go (:test ast) loops false facts)
-              (go (:then ast) loops-t tail? (into facts ft) (conj (:path ctx) [(:test ast) true]))
-              (go (:else ast) loops-t tail? (into facts fe) (conj (:path ctx) [(:test ast) false])))
-      (:let :loop)
-      (let [sc (reduce (fn [s [b init]] (go init loops false facts (:path ctx) s)
-                         (into s (map qname-of (l/binding-names b))))
-                       (or (:in-scope ctx) #{}) (:bindings ast))]
-        (go (:body ast) loops-t (if (= :loop (:op ast)) true tail?) facts (:path ctx) sc))
-      :fn (let [sc (cond-> (into (or (:in-scope ctx) #{}) (map qname-of (filter some? (:params ast))))
-                     (:name ast) (conj (qname-of (:name ast))))]
-            (when (and (:name ast) (:named-fn-outers ctx))
-              (swap! (:named-fn-outers ctx) assoc ast (or (:in-scope ctx) #{})))
-            (go (:body ast) loops-t true facts (:path ctx) sc))
-      :invoke (do (when-not (self? (:fn ast)) (go (:fn ast) loops false facts))
-                  (doseq [a (:args ast)] (go a loops false facts)))
+      :case (walk-case ast ctx step)
+      :if (do (go (:test ast) {:loops loops :tail? false :facts facts})
+              (go (:then ast) {:loops loops-t :tail? tail? :facts (into facts ft) :path (conj (:path ctx) [(:test ast) true])})
+              (go (:else ast) {:loops loops-t :tail? tail? :facts (into facts fe) :path (conj (:path ctx) [(:test ast) false])}))
+      (:let :loop) (walk-bindings ast ctx step)
+      :fn (walk-fn ast ctx step)
+      :invoke (do (when-not (self? (:fn ast)) (go (:fn ast) {:loops loops :tail? false :facts facts}))
+                  (doseq [a (:args ast)] (go a {:loops loops :tail? false :facts facts})))
       (let [[nt t] (ast-tail-bags ast)]
-        (doseq [c (distinct (remove nil? nt))] (go c loops false facts))
-        (doseq [c (distinct (remove nil? t))] (go c loops-t tail? facts))))))
+        (doseq [c (distinct (remove nil? nt))] (go c {:loops loops :tail? false :facts facts}))
+        (doseq [c (distinct (remove nil? t))] (go c {:loops loops-t :tail? tail? :facts facts}))))))
 
 (defn- walk-term
   "Walk a body under its loop frames and the facts its branch tests prove.
   A recur must be in tail position, marked, not across a try, and descend
   against its own frame; a call to `self` must be marked and descend
   against `self-params`; `self` anywhere else is an escaping value."
-  [ast loops ctx tail? tries facts]
+  [ast ctx {:keys [loops facts] :as st}]
   (let [self (:self ctx)
         self? #(names? self %)
         member? #(group-member? self %)]
@@ -592,7 +594,7 @@
       (fail! "`" (qname-of (:name ast)) "` is used as a value in `" self "`, which it calls "
              "back: writ checks fns that call each other only where they are called"))
     (when (= :recur (:op ast))
-      (check-recur! ast loops ctx tail? tries facts)
+      (check-recur! ast ctx st)
       (when (and *group-calls* (:defn? (peek loops)) (contains? *groups* (qname-of self)))
         (note-group-call! (qname-of self) (:args ast) ctx facts)))
     (when (and (= :invoke (:op ast)) (self? (:fn ast)))
@@ -600,7 +602,7 @@
     (when (and *group-calls* (= :invoke (:op ast)) (or (self? (:fn ast)) (member? (:fn ast)))
                (contains? *groups* (qname-of self)))
       (note-group-call! (qname-of (:name (:fn ast))) (:args ast) ctx facts))
-    (walk-term-children ast loops ctx tail? tries facts (some-fn self? member?))))
+    (walk-term-children ast ctx st (some-fn self? member?))))
 
 (defn- linear-measures?
   "Whether the measures read in the solver's linear integer fragment; any
@@ -654,33 +656,38 @@
           (bounded-or-fail e nm params body-ast opts))))
     (check-termination* nm params body-ast opts)))
 
+(defn- filter-const-opts [opts shadowed]
+  (reduce (fn [m k] (if (contains? m k) (update m k #(reduce disj (or % #{}) shadowed)) m))
+          opts [:const-nats :const-ints :const-defs]))
+
 (defn- check-termination*
   [nm params body-ast {:keys [marked? shadow measures requires] :as opts}]
-  (let [info (assoc (term-info params body-ast shadow opts)
-                    :nat-used (atom #{}) :int-used (atom #{}) :nat-calls (atom []))
+  (let [info (assoc (term-info params body-ast shadow opts) :nat-used (atom #{}) :int-used (atom #{}) :nat-calls (atom []))
         top-outer (:const-defs info)
-        named-outers (atom {})
+        top-locals (set (mapcat #(map qname-of (l/binding-names %)) (filter some? params)))
+        named-envs (atom {})
         via? (or (contains? *decreases-via* nm)
-                 (and measures *decreases-obligations*
-                      (not (linear-measures? measures (filter some? params) info))))]
-    (when (and measures (not via?))
-      (measure/validate! measures (filter some? params) info))
-    (walk-term body-ast [(assoc (frame (filter some? params)) :tries 0 :defn? true :outer top-outer)]
+                 (and measures *decreases-obligations* (not (linear-measures? measures (filter some? params) info))))]
+    (when (and measures (not via?)) (measure/validate! measures (filter some? params) info))
+    (walk-term body-ast
                {:nm nm :self nm :self-params params :marked? marked? :info info
-                :self-outer top-outer :in-scope (into top-outer (map qname-of (filter some? params)))
-                :named-fn-outers named-outers :measures measures :requires requires :path []
+                :self-outer top-outer :in-scope (into top-outer top-locals) :local-binders top-locals
+                :named-fn-envs named-envs :measures measures :requires requires :path []
                 :decreases-via? via? :loop-spec-ast (when (contains? *loop-spec-fns* nm) body-ast)}
-               true 0 #{})
+               {:loops [(assoc (frame (filter some? params)) :tries 0 :defn? true :outer top-outer)] :tail? true :tries 0 :facts #{}})
     (check-nat-preservation! info)
     (doseq [f (named-fns body-ast)]
-      (let [fps (map qname-of (filter some? (:params f)))
-            fouter (reduce disj (get @named-outers f top-outer) fps)
-            finfo (assoc (term-info (:params f) (:body f) shadow opts)
+      (let [fps (set (mapcat #(map qname-of (l/binding-names %)) (filter some? (:params f))))
+            fname (qname-of (:name f))
+            {:keys [outer locals]} (get @named-envs f {:outer top-outer :locals #{}})
+            fouter (reduce disj outer (conj fps fname))
+            flocals (conj locals fname)
+            finfo (assoc (term-info (:params f) (:body f) shadow (filter-const-opts opts flocals))
                          :nat-used (atom #{}) :int-used (atom #{}) :nat-calls (atom []))]
-        (walk-term (:body f) [(assoc (frame (filter some? (:params f))) :tries 0 :outer fouter)]
-                   {:nm (qname-of (:name f)) :self (:name f) :self-params (:params f)
-                    :self-outer fouter :in-scope (into fouter fps) :marked? true :info finfo}
-                   true 0 #{})
+        (walk-term (:body f)
+                   {:nm fname :self (:name f) :self-params (:params f) :self-outer fouter
+                    :in-scope (into fouter fps) :local-binders (into flocals fps) :marked? true :info finfo}
+                   {:loops [(assoc (frame (filter some? (:params f))) :tries 0 :outer fouter)] :tail? true :tries 0 :facts #{}})
         (check-nat-preservation! finfo)))))
 
 (defn ends?

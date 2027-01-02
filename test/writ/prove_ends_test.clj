@@ -452,3 +452,74 @@
                                (if (and (pos? fuel) (pos? x))
                                  (recur (dec fuel) (quot x 62))
                                  x)))]))))))
+
+(deftest named-fn-constant-shadowing-and-nonnil-rest-regressions
+  (let [check-ok? (fn [form]
+                    (try (binding [ck/*affine* false ck/*descend-all* true]
+                           (ck/check-defn form)
+                           true)
+                         (catch clojure.lang.ExceptionInfo _ false)))
+        book-ok? (fn [forms]
+                   (try (binding [ck/*affine* false ck/*descend-all* true]
+                          (book/check-book forms)
+                          true)
+                        (catch clojure.lang.ExceptionInfo _ false)))]
+    (testing "named local fn does not treat a top-level constant def as constant when shadowed by an enclosing local"
+      (is (not (book-ok? '[(def k 1)
+                           (defn f [k]
+                             ((fn g []
+                                (loop [fuel k]
+                                  (if (zero? fuel) 0 (recur (dec fuel)))))))])))
+      (is (not (book-ok? '[(def k 1)
+                           (defn f [k]
+                             ((fn g [^Nat i]
+                                (if (< i k) (g (inc i)) 0))
+                              0))])))
+      (is (not (book-ok? '[(def k 1)
+                           (defn f [x]
+                             (let [k x]
+                               ((fn g []
+                                  (loop [fuel k]
+                                    (if (zero? fuel) 0 (recur (dec fuel))))))))])))
+      (is (not (book-ok? '[(def k 1)
+                           (defn f [x]
+                             ((fn outer [k]
+                                ((fn inner []
+                                   (loop [fuel k]
+                                     (if (zero? fuel) 0 (recur (dec fuel)))))))
+                              x))])))
+      (is (book-ok? '[(def k 10)
+                      (defn f [x]
+                        ((fn g [^Nat i]
+                           (if (< i k) (g (inc i)) x))
+                         0))])))
+    (testing "non-nil rest/drop/nthrest never proves parent non-empty or non-nil"
+      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (rest xs)) (f (rest xs)) 0)))))
+      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (drop 1 xs)) (f (rest xs)) 0)))))
+      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (nthrest xs 1)) (f (rest xs)) 0)))))
+      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (rest xs)) (f (next xs)) 0)))))
+      (is (not (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (rest (first xs))) (f (rest xs)) 0)))))
+      (is (check-ok? '(defn f [^{:tag (List Any)} xs] (if (seq (rest xs)) (f (rest xs)) 0))))
+      (is (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (first (rest xs))) (f (rest xs)) 0))))
+      (is (check-ok? '(defn f [^{:tag (List Any)} xs] (if (some? (next xs)) (f (next xs)) 0))))
+      (let [forms '[(ns ends.round4.some-rest)
+                    (defn some-rest [xs] (if (some? (rest xs)) (some-rest (rest xs)) 0))
+                    (defn some-drop [xs] (if (some? (drop 1 xs)) (some-drop (rest xs)) 0))
+                    (defn some-rest-next [xs] (if (some? (rest xs)) (some-rest-next (next xs)) 0))
+                    (defn some-rest-first [xs] (if (some? (rest (first xs))) (some-rest-first (rest xs)) 0))
+                    (defn seq-rest [xs] (if (seq (rest xs)) (seq-rest (rest xs)) 0))
+                    (defn some-first-rest [xs] (if (some? (first (rest xs))) (some-first-rest (rest xs)) 0))
+                    (defn some-next [xs] (if (some? (next xs)) (some-next (next xs)) 0))]
+            [defs own] (prover/definitions [['ends.round4.some-rest forms]])
+            ctx {:defs defs :own own :tenv {} :target 'ends.round4.some-rest :allow-vacuous true}
+            ret? (fn [types form]
+                   (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                     (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+        (doseq [nm '[some-rest some-drop some-rest-next some-rest-first]]
+          (let [q (symbol "ends.round4.some-rest" (name nm))]
+            (is (nil? (:ends (defs q))) (str nm " must not get :ends"))
+            (is (not (ret? '{xs (Vec Nat)} (list q 'xs))) (str nm " must not return"))))
+        (doseq [nm '[seq-rest some-first-rest some-next]]
+          (let [q (symbol "ends.round4.some-rest" (name nm))]
+            (is (= '[Any] (:ends (defs q))) (str nm " should end"))
+            (is (ret? '{xs (Vec Nat)} (list q 'xs)) (str nm " should return"))))))))

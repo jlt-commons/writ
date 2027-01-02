@@ -105,7 +105,7 @@
 (defn- ends-at
   "{q types} for the definitions of group, where each is shown to end at
   arguments of its types; nil when they are not."
-  [defs own shadow sigs group]
+  [{:keys [defs own shadow sigs]} group]
   (let [gcounted (group-counted defs group)
         asked (into {} (for [q group] [q (demands sigs q (get defs q) (get gcounted q))]))
         fns-at (fn [i]
@@ -127,7 +127,8 @@
   [defs own sigs]
   (let [shadow (into #{} (remove namespace) (keys own))
         groups (into #{} (keep #(when (:body (get defs %)) (group-of defs %))) (keys defs))
-        ends (into {} (map #(ends-at defs own shadow sigs %)) groups)]
+        ctx {:defs defs :own own :shadow shadow :sigs sigs}
+        ends (into {} (map #(ends-at ctx %)) groups)]
     (into {} (for [[q d] defs]
                [q (cond-> (dissoc d :source)
                     (contains? ends q) (assoc :ends (get ends q)))]))))

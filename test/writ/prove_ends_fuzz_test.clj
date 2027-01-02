@@ -19,6 +19,7 @@
             [writ.prove.returns.check :as returns]
             [writ.prove.rewrite :as rw]
             [writ.prove.scheme :as sc]
+            [writ.prove.term :as t]
             [writ.prove.translate :as tr]))
 
 ;; --- step-counted execution ---------------------------------------------------------
@@ -938,9 +939,88 @@
                 {:executed-keys #{} :executed-loops #{} :failures []}
                 ends-defs)))))
 
+(defn- strip-strict
+  "Replace (writ.prove.term/strict init body) with (do init body) for sandbox eval."
+  [form]
+  (walk/postwalk #(if (and (seq? %) (= 'writ.prove.term/strict (first %)))
+                    (apply list 'do (rest %))
+                    %)
+                 form))
+
+(defn- check-loop-end
+  "Execute one compiled lifted $loop helper q on concrete sample tuples drawn
+  from (:ends d), verifying it enters at least once and never loops."
+  [random {:keys [ns-obj q d entry extra-samples forms]}]
+  (let [ends (:ends d)
+        [owner idx] entry
+        nm (symbol (name q))
+        v (ns-resolve ns-obj nm)]
+    (if-not (and v (bound? v))
+      {:executed? false
+       :executed-loops #{}
+       :failure {:where :with-ends-loop-resolve :fn q :ends ends :forms forms}}
+      (let [f @v
+            tuples (sample-tuples random ends extra-samples)
+            _ (reset! executed-loops #{})
+            failure (some (fn [vs]
+                            (let [res (run-call f vs)]
+                              (when (:loop res)
+                                {:where :with-ends-loop :fn q :ends ends :args vs :result res :forms forms})))
+                          tuples)
+            ran @executed-loops
+            entered? (contains? ran [owner idx])
+            ok? (and (nil? failure) (boolean (seq tuples)) entered?)]
+        {:executed? ok?
+         :executed-loops ran
+         :failure (or failure
+                      (when-not ok?
+                        {:where :unexecuted-loop-ends :fn q :ends ends :forms forms}))}))))
+
+(defn- run-loop-ends-checks
+  "Compile and execute every accepted lifted $loop helper directly in sandbox-ns
+  against concrete sample inputs of its (:ends d) domain."
+  [random {:keys [ns-res loop-ends loop-idx-of fixture-names extra-samples forms]}]
+  (if (empty? loop-ends)
+    {:executed-keys #{} :executed-loops #{} :failures []}
+    (if-let [err (:error @ns-res)]
+      {:executed-keys #{} :executed-loops #{}
+       :failures [{:where :sandbox-eval :error err :forms forms}]}
+      (let [ns-obj (:ok @ns-res)
+            compiled
+            (try
+              (binding [*ns* ns-obj]
+                (eval (cons 'declare (map (comp symbol name first) loop-ends)))
+                (doseq [[q d] loop-ends
+                        :let [[owner idx] (get loop-idx-of q)
+                              body (instrument (strip-strict (t/show (:body d))))]]
+                  (eval (list 'defn (symbol (name q)) (:params d)
+                              (list 'writ.prove-ends-fuzz-test/record-loop! (list 'quote owner) idx)
+                              '(writ.prove-ends-fuzz-test/tick!)
+                              body))))
+              {:ok true}
+              (catch Throwable e
+                {:error (str (type e) ": " (ex-message e))}))]
+        (if-let [err (:error compiled)]
+          {:executed-keys #{} :executed-loops #{}
+           :failures [{:where :compile-loop-ends :error err :forms forms}]}
+          (reduce (fn [acc [q d]]
+                    (let [entry (get loop-idx-of q)
+                          owner (loop-owner q)
+                          {:keys [executed? executed-loops failure]}
+                          (check-loop-end random {:ns-obj ns-obj :q q :d d :entry entry
+                                                  :extra-samples extra-samples :forms forms})]
+                      (cond-> acc
+                        (and executed? owner (not (contains? fixture-names owner)))
+                        (update :executed-keys conj [forms q])
+                        true (update :executed-loops into executed-loops)
+                        failure (update :failures conj failure))))
+                  {:executed-keys #{} :executed-loops #{} :failures []}
+                  loop-ends))))))
+
 (defn- run-case
-  "Check one generated case against with-ends (including lifted $loop helpers)
-  and goal-returns?. Only cleanly executed cases count toward coverage."
+  "Check one generated case against with-ends (including every accepted lifted
+  $loop helper) and goal-returns?. Only cleanly executed cases count toward
+  coverage, and any accepted lifted $loop helper that escapes execution fails."
   [random {:keys [forms sigs calls extra-samples fixture-names]}]
   (let [[defs own] (prover/definitions [[sandbox-ns forms]] (or sigs {}))
         known {:defs defs :own own :tenv {} :target sandbox-ns :allow-vacuous true
@@ -956,12 +1036,20 @@
         {ends-keys :executed-keys ends-loops :executed-loops failures :failures}
         (run-ends-checks random {:ns-res ns-res :ends-defs ends-defs :fixture-names fixture-names
                                  :extra-samples extra-samples :forms forms})
+        {direct-loop-runs :executed-loops loop-failures :failures}
+        (run-loop-ends-checks random {:ns-res ns-res :loop-ends loop-ends :loop-idx-of loop-idx-of
+                                      :fixture-names fixture-names :extra-samples extra-samples :forms forms})
         call-results (vec (keep #(check-returns-call random {:known known :ns-res ns-res :call %
                                                              :extra-samples extra-samples :forms forms})
                                 calls))
         ret-keys (into #{} (keep #(when (:executed? %) (:key %))) call-results)
         ret-failures (vec (keep :failure call-results))
-        ran-loops (into ends-loops (mapcat :executed-loops) call-results)
+        ran-loops (into (into ends-loops direct-loop-runs) (mapcat :executed-loops) call-results)
+        accepted-loop-keys (into #{} (keep (fn [[q _]]
+                                             (let [owner (loop-owner q)]
+                                               (when (and owner (not (contains? fixture-names owner)))
+                                                 [forms q]))))
+                                 loop-ends)
         loop-keys (into #{} (keep (fn [[q _]]
                                     (let [owner (loop-owner q)
                                           entry (get loop-idx-of q)]
@@ -969,11 +1057,21 @@
                                                  (not (contains? fixture-names owner))
                                                  (contains? ran-loops entry))
                                         [forms q]))))
-                        loop-ends)]
+                        loop-ends)
+        failed-loop-qs (set (keep :fn loop-failures))
+        missed-loop-failures
+        (if (seq (filter #(#{:sandbox-eval :compile-loop-ends} (:where %)) loop-failures))
+          []
+          (vec (for [[q d] loop-ends
+                     :let [entry (get loop-idx-of q)]
+                     :when (and (not (contains? failed-loop-qs q))
+                                (not (and entry (contains? ran-loops entry))))]
+                 {:where :unexecuted-loop-ends :fn q :ends (:ends d) :forms forms})))]
     {:ends-keys ends-keys
+     :accepted-loop-ends-keys accepted-loop-keys
      :loop-ends-keys loop-keys
      :returns-keys ret-keys
-     :failures (into failures ret-failures)}))
+     :failures (vec (concat failures loop-failures missed-loop-failures ret-failures))}))
 
 (defn- fuzz-category
   "Run n seeded cases of a category generator, deduplicating executed coverage
@@ -982,49 +1080,62 @@
   (let [random (java.util.Random. seed)]
     (reduce (fn [acc i]
               (let [case-map (gen-fn random i)
-                    {:keys [ends-keys loop-ends-keys returns-keys failures]} (run-case random case-map)]
+                    {:keys [ends-keys accepted-loop-ends-keys loop-ends-keys returns-keys failures]}
+                    (run-case random case-map)]
                 (-> acc
                     (update :ends-keys into ends-keys)
+                    (update :accepted-loop-ends-keys into accepted-loop-ends-keys)
                     (update :loop-ends-keys into loop-ends-keys)
                     (update :returns-keys into returns-keys)
                     (update :failures into (map #(assoc % :seed seed :index i) failures)))))
-            {:failures [] :ends-keys #{} :loop-ends-keys #{} :returns-keys #{}}
+            {:failures [] :ends-keys #{} :accepted-loop-ends-keys #{} :loop-ends-keys #{} :returns-keys #{}}
             (range n))))
 
 ;; --- tests --------------------------------------------------------------------------
 
 (deftest direct-int-termination-fuzz
-  (let [{:keys [failures ends-keys returns-keys]} (fuzz-category 31301 150 gen-direct-int)]
+  (let [{:keys [failures ends-keys accepted-loop-ends-keys loop-ends-keys returns-keys]}
+        (fuzz-category 31301 150 gen-direct-int)]
     (is (= [] (vec (take 5 failures))))
+    (is (= accepted-loop-ends-keys loop-ends-keys))
     (testing "non-vacuous distinct execution coverage"
       (is (<= 20 (count ends-keys)))
       (is (<= 20 (count returns-keys))))))
 
 (deftest direct-coll-termination-fuzz
-  (let [{:keys [failures ends-keys returns-keys]} (fuzz-category 31302 140 gen-direct-coll)]
+  (let [{:keys [failures ends-keys accepted-loop-ends-keys loop-ends-keys returns-keys]}
+        (fuzz-category 31302 140 gen-direct-coll)]
     (is (= [] (vec (take 5 failures))))
+    (is (= accepted-loop-ends-keys loop-ends-keys))
     (testing "non-vacuous distinct execution coverage"
       (is (<= 15 (count ends-keys)))
       (is (<= 15 (count returns-keys))))))
 
 (deftest mutual-recursion-termination-fuzz
-  (let [{:keys [failures ends-keys returns-keys]} (fuzz-category 31303 150 gen-mutual)]
+  (let [{:keys [failures ends-keys accepted-loop-ends-keys loop-ends-keys returns-keys]}
+        (fuzz-category 31303 150 gen-mutual)]
     (is (= [] (vec (take 5 failures))))
+    (is (= accepted-loop-ends-keys loop-ends-keys))
     (testing "non-vacuous distinct execution coverage"
       (is (<= 15 (count ends-keys)))
       (is (<= 15 (count returns-keys))))))
 
 (deftest loop-recur-termination-fuzz
-  (let [{:keys [failures ends-keys loop-ends-keys returns-keys]} (fuzz-category 31304 110 gen-loop)]
+  (let [{:keys [failures ends-keys accepted-loop-ends-keys loop-ends-keys returns-keys]}
+        (fuzz-category 31304 110 gen-loop)]
     (is (= [] (vec (take 5 failures))))
+    (is (= accepted-loop-ends-keys loop-ends-keys)
+        "every accepted lifted $loop helper must be entered and executed")
     (testing "non-vacuous distinct execution coverage (defn-recur, lifted $loop helpers, and goal-returns?)"
       (is (<= 5 (count ends-keys)))
       (is (<= 15 (count loop-ends-keys)))
       (is (<= 15 (count returns-keys))))))
 
 (deftest higher-order-termination-fuzz
-  (let [{:keys [failures ends-keys returns-keys]} (fuzz-category 31305 150 gen-higher-order)]
+  (let [{:keys [failures ends-keys accepted-loop-ends-keys loop-ends-keys returns-keys]}
+        (fuzz-category 31305 150 gen-higher-order)]
     (is (= [] (vec (take 5 failures))))
+    (is (= accepted-loop-ends-keys loop-ends-keys))
     (testing "non-vacuous distinct execution coverage without fixture inflation"
       (is (<= 15 (count ends-keys)))
       (is (<= 20 (count returns-keys))))))
@@ -1059,6 +1170,10 @@
           :forms [(list 'ns sandbox-ns) '(defn f [v] (if (empty? v) 0 (f (cons 1 v))))]
           :call {:types {'v '(Vec Nat)} :form '(f v)}
           :fn 'f :witness [[1]] :expect-nil-ends? true}
+         {:name "some-rest-trap"
+          :forms [(list 'ns sandbox-ns) '(defn f [xs] (if (some? (rest xs)) (f (rest xs)) 0))]
+          :call {:types {'xs '(Vec Nat)} :form '(f xs)}
+          :fn 'f :witness [[]] :expect-nil-ends? true}
          {:name "loop-moving-goalpost"
           :forms [(list 'ns sandbox-ns) '(defn f [n] (loop [i 0 lim n] (if (< i lim) (recur (inc i) (inc lim)) i)))]
           :call {:types {'n 'Nat} :form '(f n)}

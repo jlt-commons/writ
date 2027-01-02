@@ -1461,8 +1461,10 @@ The manifest covers these parts of an end-to-end code claim:
   `test/writ/prove_ends_test.clj` holds fns that loop, in each way the check
   could miss, `prove_ends_fuzz_test.clj` draws seeded recursive definitions
   and groups (direct integer, direct collection, 2- and 3-fn mutual recursion,
-  `loop`/`recur`, and higher-order callbacks) and runs every accepted fn and
-  call under a step budget across concrete sample inputs, `prove_returns_test.clj`
+  `loop`/`recur`, and higher-order callbacks) and runs every accepted fn,
+  lifted `$loop` helper, and call under a step budget across concrete sample
+  inputs (failing if any accepted lifted `$loop` helper escapes execution),
+  `prove_returns_test.clj`
   laws that are false where a hypothesis or a lemma throws, and
   `prove_returns_cache_test.clj` fns redefined under one cache.
   `prove_returns_fuzz_test.clj` draws terms from fixed seeds, runs
@@ -1518,7 +1520,20 @@ The manifest covers these parts of an end-to-end code claim:
   and `==`; and (l) `writ.book` tracks top-level non-dynamic constant `def`s
   (`:const-nats`, `:const-ints`, `:const-defs`, excluding `^:dynamic` vars) so
   constant integer bounds and loop inits such as `(def max-digits 11)` are
-  recognized when unshadowed by local parameters or binders.
+  recognized when unshadowed by local parameters or binders. Round 4 hardening
+  further ensures: (m) `writ.check` (`walk-term` and `check-termination*`)
+  tracks enclosing local binders (`:local-binders`, excluding top-level
+  `:const-defs`) and filters shadowed enclosing locals (plus the named fn's
+  own name) out of `:const-nats`, `:const-ints`, and `:const-defs` before
+  calling `term-info` for each nested named `fn`, preventing a shadowed
+  parameter or `let`/`fn` local from being mistaken for a top-level constant
+  `def`; and (n) `writ.check.descent` (`place-proven?`, `lift-place-fact`)
+  propagates `:nonnil` upward to parent `:nonempty` only across an explicit
+  allowlist of projections whose non-nil return guarantees a non-empty parent
+  (`next`, `nnext`, `nthnext`, `butlast`, `first`, `second`, `last`, `peek`,
+  `ffirst`, `nth`, `get`, `pop`, `subvec`), never allowing `rest`, `drop`, or
+  `nthrest` (which return `()` on `nil` or `[]`) to prove a parent non-empty
+  or non-nil.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected
