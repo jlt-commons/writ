@@ -236,6 +236,35 @@
         (is (= :invalid-kernel-section
                (forged "shell-certs.bundle"
                        (edit-ev ev #(assoc-in % [:shell :certificates] [])))))
+        (is (= :invalid-kernel-section
+               (forged "shell-certs-nil.bundle"
+                       (edit-ev ev #(assoc-in % [:shell :certificates] nil))))
+            "explicit :certificates nil inside :shell evidence is refused")
+        (is (= :invalid-kernel-section
+               (:error (bk/verify (assoc-in evm [:shell :certificates] nil)
+                                  #{'an-order-holds-its-sku-and-qty 'order:total}
+                                  #{'saves-the-order-under-its-number})))
+            "writ.bundle.kernel refuses explicit :certificates nil inside :shell")
+        (is (= :invalid-kernel-section
+               (:error (bk/verify (assoc evm :shell nil)
+                                  #{'an-order-holds-its-sku-and-qty 'order:total}
+                                  #{'saves-the-order-under-its-number})))
+            "writ.bundle.kernel refuses explicit :shell nil")
+        (is (= :invalid-kernel-section
+               (:error (let [ev' (edit-ev ev #(assoc % :shell nil))
+                             b' (rebind (update b :kernel dissoc :shell-laws) ev')]
+                         (verify-copy "shell-nil.bundle" b' ev'))))
+            "bundle/verify refuses explicit :shell nil even when :shell-laws is omitted")
+        (is (= :invalid-bundle
+               (:error (verify-copy "shell-laws-scalar.bundle"
+                                    (rebind (assoc-in b [:kernel :shell-laws] 1) ev)
+                                    ev)))
+            "scalar :shell-laws returns :invalid-bundle rather than throwing")
+        (is (= :invalid-bundle
+               (:error (verify-copy "required-scalar.bundle"
+                                    (rebind (assoc-in b [:kernel :required] :bad) ev)
+                                    ev)))
+            "scalar :required returns :invalid-bundle rather than throwing")
         (is (= :kernel-evidence-mismatch
                (forged "shell-dropped.bundle" (edit-ev ev #(dissoc % :shell)))))
         (is (= :kernel-evidence-mismatch

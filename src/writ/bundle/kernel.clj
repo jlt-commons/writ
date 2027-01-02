@@ -392,11 +392,13 @@
 
 (defn- check-shell-section
   "Check an optional :shell section ({:export s :laws [...]}) on top of Init against shell-laws."
-  [shell shell-laws]
-  (cond
-    (nil? shell) {:ok true}
-    (or (not (map? shell)) (some? (:certificates shell))) (refuse :invalid-kernel-section {})
-    :else (check-section shell shell-laws)))
+  [section shell-laws]
+  (if-not (contains? section :shell)
+    {:ok true}
+    (let [shell (:shell section)]
+      (if (or (not (map? shell)) (contains? shell :certificates))
+        (refuse :invalid-kernel-section {})
+        (check-section shell shell-laws)))))
 
 (defn- combine-sections
   "Combine verified regular and shell sections into verify's result map."
@@ -408,13 +410,13 @@
     (:assumes sh) (assoc :kernel-shell-assumes (:assumes sh))))
 
 (defn- verify-sections
-  [{:keys [export laws certificates shell]} bundle-laws shell-laws]
+  [{:keys [export laws certificates] :as section} bundle-laws shell-laws]
   (let [main (if (seq laws)
                (check-section {:export export :laws laws :certificates certificates} bundle-laws)
                {:ok true :checked []})]
     (if-not (:ok main)
       main
-      (let [sh (check-shell-section shell shell-laws)]
+      (let [sh (check-shell-section section shell-laws)]
         (if (:ok sh) (combine-sections main sh) sh)))))
 
 (defn verify
@@ -428,11 +430,14 @@
   this does not check against the law."
   ([section bundle-laws] (verify section bundle-laws #{}))
   ([section bundle-laws shell-laws]
-   (let [{:keys [export laws certificates shell]} (when (map? section) section)]
+   (let [{:keys [laws]} (when (map? section) section)]
      (if (or (not (map? section))
              (not (set? bundle-laws))
              (not (set? shell-laws))
              (not (valid-law-entries? laws))
-             (and (empty? laws) (or (nil? shell) (some? export) (some? certificates))))
+             (and (empty? laws)
+                  (or (not (contains? section :shell))
+                      (contains? section :export)
+                      (contains? section :certificates))))
        (refuse :invalid-kernel-section {})
        (verify-sections section bundle-laws shell-laws)))))

@@ -135,11 +135,11 @@
        (string? (:sha256 k)) (re-matches #"[0-9a-f]{64}" (:sha256 k))
        (symbol-vec? (:laws k))
        (or (not (contains? k :shell-laws))
-           (and (seq (:shell-laws k)) (symbol-vec? (:shell-laws k))))
+           (and (symbol-vec? (:shell-laws k)) (seq (:shell-laws k))))
        (or (seq (:laws k)) (seq (:shell-laws k)))
        (or (not (contains? k :required))
            (let [req (:required k)]
-             (and (seq req) (symbol-vec? req) (every? (set (:laws k)) req))))))
+             (and (symbol-vec? req) (seq req) (every? (set (:laws k)) req))))))
 
 (defn- valid-extras? [bundle]
   (and (map? (:sources bundle))
