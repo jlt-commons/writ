@@ -83,12 +83,24 @@
          (contains? calls (into (subvec t 0 k) (map #(rw/normalize ctx %)) args))
          (every? #(keeps-throws? ctx calls % depth) args))))
 
+(defn- vec-value?
+  "Is x a Clojure vector by its form or variable type?"
+  [ctx x]
+  (or (= :vector (t/sq-kind x))
+      (and (= :call (head x)) (contains? '#{vector vec mapv filterv subvec} (second x)))
+      (and (symbol? x)
+           (let [ty (get-in ctx [:types x])]
+             (and (seq? ty) (= 'Vec (first ty)))))))
+
 (defn- app-returns?
   "Does a call of the target's or the spec's f return?  Where its body
   does, unless it is recursive, when nothing here says it ends."
   [ctx calls [_ f & args] depth]
-  (let [{:keys [params body recursive?]} (get-in ctx [:defs f])]
+  (let [{:keys [params body recursive? vector-params]} (get-in ctx [:defs f])]
     (and body (not recursive?) (pos? depth) (= (count params) (count args))
+         (or (empty? vector-params)
+             (every? (fn [[p a]] (or (not (contains? vector-params p)) (vec-value? ctx a)))
+                     (map vector params args)))
          (returns? ctx calls (t/subst body (zipmap params args)) (dec depth)))))
 
 (defn returns?

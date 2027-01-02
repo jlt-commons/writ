@@ -278,8 +278,10 @@
       (is (not (ok? '(bit-shift-right (count (drop 2147483648 [1 2 3])) 1))) "drop overflows 32-bit int as left operand")
       (is (not (ok? '(bit-shift-left 1 (nth [1 2] 9223372036854775808N 0)))) "3-arg nth overflows 32-bit int")
       (is (not (ok? '(bit-shift-right (nth (range 9223372036854775808N) 2147483648) 1))) "2-arg nth on large range overflows 32-bit int")
-      (is (not (ok? '(bit-shift-left 1 (count v)))) "unbounded sequence count may be a BigInt range")
-      (is (not (ok? '(bit-shift-right (count v) 1))) "unbounded sequence count may be a BigInt range")
+      (is (not (ok? '(bit-shift-left 1 (count sq)))) "unbounded sequence count may be a BigInt range")
+      (is (not (ok? '(bit-shift-right (count sq) 1))) "unbounded sequence count may be a BigInt range")
+      (is (not (ok? '(bit-shift-left 1 (count v)))) "vector count is conservatively rejected without an explicit <= Long/MAX_VALUE bound")
+      (is (not (ok? '(bit-shift-right (count v) 1))) "vector count is conservatively rejected without an explicit <= Long/MAX_VALUE bound")
       (is (not (ok? '(bit-shift-left n 2))) "unbounded Nat may be a BigInt")
       (is (not (ok? '(bit-shift-right 1 n))) "unbounded shift may be a BigInt")
       (is (not (ok? '(bit-shift-left s 1))))
@@ -738,3 +740,53 @@
                                    1))))
                        :total false)
           "record-preserving reduce accepts data element write into Vec Alarm field"))))
+
+(deftest vector-specialized-helper-bodies-require-vector-arguments
+  (let [forms '[(ns h.ns)
+                (defn helper [v] (conj v 1))
+                (defn helper2 [v xs] (into v xs))
+                (defn helper3 [[a :as v]] (conj v a))
+                (defn plain-len [v] (count v))]
+        own (tr/own-names [['h.ns forms]])
+        sigs {'h.ns/helper {:params '[(Vec Int)]}
+              'h.ns/helper2 {:params '[(Vec Int) (List Int)]}
+              'h.ns/helper3 {:params '[(Vec Int)]}
+              'h.ns/plain-len {:params '[(Vec Int)]}}
+        defs (tr/defs-of (assoc (tr/context own) :sigs sigs) 'h.ns forms)
+        types '{v (Vec Int) xs (List Int) sq (Seq Int)}
+        locals (vec (keys types))
+        lower (fn [form] (tr/lower-term (tr/context own) locals form))
+        ctx (rw/context {:defs defs :types types :tenv {} :return-cache (atom [])})
+        ctx-with-ret (rw/context {:defs defs :types types :tenv {} :return-cache (atom [])
+                                  :params {'h.ns/helper '[(Vec Int)]
+                                           'h.ns/helper2 '[(Vec Int) (List Int)]}
+                                  :trusted-rets {'h.ns/helper '(Vec Int)
+                                                 'h.ns/helper2 '(Vec Int)}})
+        ok? (fn [c form] (returns-check/goal-returns? c #{} (lower form)))]
+    (is (= '#{v} (:vector-params (get defs 'h.ns/helper))))
+    (is (= '#{v} (:vector-params (get defs 'h.ns/helper2))))
+    (is (= '#{p__0} (:vector-params (get defs 'h.ns/helper3))))
+    (is (nil? (:vector-params (get defs 'h.ns/plain-len))))
+    (doseq [c [ctx ctx-with-ret]]
+      (testing "non-vector arguments to vector-specialized helpers are rejected"
+        (is (not (ok? c '(subvec (helper (list 1 2)) 0))))
+        (is (not (ok? c '(subvec (helper xs) 0))))
+        (is (not (ok? c '(subvec (helper sq) 0))))
+        (is (not (ok? c '(subvec (helper2 (list 1 2) [3]) 0))))
+        (is (not (ok? c '(subvec (helper2 xs [3]) 0))))
+        (is (not (ok? c '(subvec (helper3 (list 1 2)) 0)))))
+      (testing "vector arguments to vector-specialized helpers still pass"
+        (is (ok? c '(subvec (helper [1 2]) 0)))
+        (is (ok? c '(subvec (helper v) 0)))
+        (is (ok? c '(subvec (helper2 [1 2] [3]) 0)))
+        (is (ok? c '(subvec (helper2 v [3]) 0)))
+        (is (ok? c '(subvec (helper2 v xs) 0)))
+        (is (ok? c '(subvec (helper3 [1 2]) 0)))
+        (is (ok? c '(subvec (helper3 v) 0)))))
+    (testing "rewriter does not unfold vector-specialized helper on a non-vector"
+      (is (not= [:lit true] (rw/normalize ctx (lower '(vector? (helper (list 1 2)))))))
+      (is (not= [:lit true] (rw/normalize ctx (lower '(vector? (helper2 (list 1 2) [3]))))))
+      (is (= [:lit true] (rw/normalize ctx (lower '(vector? (helper [1 2]))))))
+      (is (= [:lit true] (rw/normalize ctx (lower '(vector? (helper v)))))))
+    (testing "unspecialized Vec-typed helper still works on non-vectors"
+      (is (ok? ctx '(plain-len (list 1 2)))))))
