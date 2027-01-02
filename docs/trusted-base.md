@@ -1285,8 +1285,13 @@ The manifest covers these parts of an end-to-end code claim:
   are checked soundly without conflating plain 2-tuples or non-vector
   sequences) and `comp`/`complement`/keyword fn application in
   `writ.prove.returns.check` and `infer`. `bit-shift-left` and
-  `bit-shift-right` require arguments bounded within signed 64-bit `Long`
-  range (since Jolt throws on out-of-range `BigInt` operands), and `subvec`
+  `bit-shift-right` require both operands to be proven within signed 64-bit
+  `Long` range (literals, shift results, or terms with proven lower and
+  `<= Long/MAX_VALUE` upper bounds — `count` is not exempt because Jolt
+  computes exact `BigInt` lengths for large `range`s and throws on
+  out-of-range `BigInt` shift operands), `sort-by` validates comparator
+  eligibility independently of collection emptiness (since Jolt rejects
+  collection comparators before inspecting the input), and `subvec`
   requires a proven vector value (`vector?` or vector-returning form) with
   in-bounds integer indices. `returns/types.clj`, `returns/infer.clj`,
   `returns/check.clj`, and `returns/core.clj` are repinned for this (#313).

@@ -108,7 +108,7 @@
   the check can see is one."
   '{Int [(quot Int Divisor) (rem Int Divisor) (mod Int Divisor) (+ Int Int) (- Int Int) (* Int Int) (count Seq)
          (abs Int) (inc Int) (dec Int) (min Int Int) (max Int Int) (if (= 0 Int) 1 Int) (reduce + 0 Ints) (apply + Ints) (down Nat)
-         (bit-shift-left 1 (min Nat 10)) (bit-shift-right (count Seq) 1)
+         (bit-shift-left 1 (min Nat 10)) (bit-shift-right (min (count Seq) 64) 1)
          (let [d Int] (if (= 0 d) 0 (quot 12 d))) (let [d Int] (if (zero? d) 0 (rem 12 d)))
          (let [d Int] (if (pos? d) (mod Int d) 0)) (let [f (comp inc dec)] (f Int))
          (let [n Int] (if (and (<= 0 n) (< n 8)) (bit-shift-left n 2) 0))
