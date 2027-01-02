@@ -1452,7 +1452,7 @@ The manifest covers these parts of an end-to-end code claim:
   core fn in the table was accepted in some of them. The fuzz found the
   wrong entries of the first versions; it cannot show there are none left.
   Termination fuzzing (#313) also uncovered three bugs in the descent and
-  `:ends` checks, fixed in `writ.check.descent`, `writ.check`, and
+  `:ends` checks, fixed in `writ.book`, `writ.check.descent`, `writ.check`, and
   `writ.prove.ends` (all repinned): (1) `descent/at-least` now records a
   compact `[:at-least c bound]` fact instead of materializing `(range m)`
   tuples, preventing O(m) hangs/OOMs on large or BigInt literal bounds;
@@ -1487,7 +1487,20 @@ The manifest covers these parts of an end-to-end code claim:
   propagating integer or bound facts; and (h) defn-level `recur` inside a mutual
   group is recorded as a self-edge in `*group-calls*` (`writ.check`) and
   `group-terminates?` verifies via `self-edge-ok?` that an `:equal` self-edge
-  strictly decreases on another preserved diagonal parameter column.
+  strictly decreases on another preserved diagonal parameter column. Round 3
+  hardening further ensures: (i) both `passed-unchanged?` and unchanged
+  earlier-column checks in `check-descent!` require exact origins
+  (`unchanged-origin?`) so one-sided coercions or rebuilt values cannot pass as
+  unchanged columns; (j) `walk-term` tracks frame-outer bindings (`outer`,
+  strictly enclosing the recursive frame plus unshadowed top-level non-dynamic
+  constant `def`s) and `passed-unchanged?` treats a bound ref outside `names`
+  as stable only when `(contains? outer n)`, rejecting inner `loop`/`let`
+  bounds recomputed inside the frame; (k) `test-facts*` requires binary arity
+  `(= 2 (count (:args test)))` before deriving negative equality facts for `=`
+  and `==`; and (l) `writ.book` tracks top-level non-dynamic constant `def`s
+  (`:const-nats`, `:const-ints`, `:const-defs`, excluding `^:dynamic` vars) so
+  constant integer bounds and loop inits such as `(def max-digits 11)` are
+  recognized when unshadowed by local parameters or binders.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

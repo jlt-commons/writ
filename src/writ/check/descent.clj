@@ -209,6 +209,12 @@
   [o]
   (boolean (and o (not (:rebuilt? o)) (not (:coerced? o)) (not (false? (:exact? o))))))
 
+(defn- unchanged-origin?
+  "Whether origin `o` passes column `c` exactly unchanged."
+  [o c]
+  (and (exact-origin? o) (= c (:col o)) (not (:strict? o))
+       (zero? (:net o 0)) (empty? (:path o))))
+
 (defn- place-of
   "The place a fact about `o`'s value is about: its column, or [c path]."
   [o]
@@ -245,6 +251,9 @@
                   (cond
                     (contains? seen n) nil
                     (contains? (:nat info) n) [#{n} #{n}]
+                    (and (contains? (:const-nats info) n)
+                         (not (contains? (:loops info) n))
+                         (not (contains? (:binds info) n))) [#{n} #{n}]
                     (and (not (contains? (:loops info) n))
                          (contains? (:binds info) n))
                     (bound-refs (get (:binds info) n) info stop (conj seen n))
@@ -385,7 +394,7 @@
       pos-int?
       [(into (one-fact :int (exact-col a))
              (into (num-fact :pos a info stop) (one-fact :nonnil (exact-col a)))) #{}]
-      (= ==) (eq-facts a b info stop)
+      (= ==) (if (= 2 (count (:args test))) (eq-facts a b info stop) no-facts)
       (< > <= >=) (literal-bound-facts h test info stop)
       (seq not-empty) [(one-fact :nonempty (exact-col a)) #{}]
       empty? [#{} (one-fact :nonempty (exact-col a))]
@@ -449,7 +458,7 @@
 (defn- num-range-proven?
   "Whether every integer j with lo <= j < hi satisfies num-step-proven? for c
   without allocating (range (- hi lo))."
-  [c lo hi facts info]
+  [{:keys [c lo hi]} facts info]
   (let [best (reduce (fn [m [kind fc bound]]
                        (if (and (= :at-least kind) (= c fc) (or (nil? m) (> bound m)))
                          bound
@@ -468,7 +477,7 @@
   (if (num-need? need)
     (and (int-column? c facts info)
          (if (= :num-range (first need))
-           (num-range-proven? c (second need) (nth need 2) facts info)
+           (num-range-proven? {:c c :lo (second need) :hi (nth need 2)} facts info)
            (num-step-proven? c (second need) facts info)))
     (let [[p need] (if (vector? need) [(second need) (nth need 2)] [[] need])]
       (case need
@@ -504,6 +513,9 @@
       (and (integer? v) (>= v 0)) true
       (ref? t) (let [n (:name t)]
                  (or (contains? nats n)
+                     (and (contains? (:const-nats info) n)
+                          (not (contains? (:loops info) n))
+                          (not (contains? (:binds info) n)))
                      (contains? facts [:nat n])
                      (when-let [init (and (not (contains? (:loops info) n))
                                           (get (:binds info) n))]
@@ -534,6 +546,9 @@
       (integer? v) true
       (ref? t) (let [n (:name t)]
                  (or (contains? ints n)
+                     (and (contains? (:const-ints info) n)
+                          (not (contains? (:loops info) n))
+                          (not (contains? (:binds info) n)))
                      (contains? facts [:int n])
                      (when-let [init (and (not (contains? (:loops info) n))
                                           (get (:binds info) n))]
@@ -604,9 +619,9 @@
         (let [ci (apply min (map :idx climbs))
               all-refs (into #{} (mapcat :climb-refs) climbs)
               same-frame (filter #(and (= names (:names %)) (>= (:idx %) ci)) calls)]
-          (doseq [{:keys [os]} same-frame
+          (doseq [{:keys [os outer]} same-frame
                   r all-refs]
-            (when-not (passed-unchanged? names os r)
+            (when-not (passed-unchanged? {:names names :os os :outer outer} r)
               (fail! "recursive call modifies climbing bound `" (display r) "`"))))))))
 
 (defn check-nat-preservation!
@@ -633,14 +648,16 @@
 (defn strict-descent
   "Returns {:nat? bool :int? bool} when arg descends at param i (without
   climbing), or nil if it does not descend."
-  [nm params arg i facts info]
+  [{:keys [nm params arg i facts info]}]
   (let [nat-used (atom #{})
         int-used (atom #{})
         dinfo (assoc (dissoc info :nat-calls)
                      :nat-used nat-used :int-used int-used :no-climb? true)
         args (assoc (mapv (fn [p] {:op :ref :name p}) params) i arg)
         p (qname-of (nth params i))]
-    (when (try (check-descent! nm args (mapv qname-of params) facts dinfo) true
+    (when (try (check-descent! {:nm nm :args args :names (mapv qname-of params)
+                                :facts facts :info dinfo :outer #{}})
+               true
                (catch clojure.lang.ExceptionInfo _ false))
       {:nat? (contains? @nat-used p)
        :int? (contains? @int-used p)})))
@@ -648,7 +665,7 @@
 (defn- group-good-domain
   "Greatest fixpoint of #{[fn-name param-idx]} preserved across all calls in es
   for domain key k (:nat or :int)."
-  [fn-infos es k preserved-fn expr-fn]
+  [fn-infos es {:keys [k preserved-fn expr-fn]}]
   (let [init (into #{} (for [[m {:keys [params info]}] fn-infos
                              [i p] (map-indexed vector params)
                              :when (contains? (get info k) p)]
@@ -675,8 +692,8 @@
   restriction, and return {:nats ... :ints ...}."
   [es]
   (let [fn-infos (into {} (map (fn [e] [(:from e) {:params (:from-params e) :info (:info e)}])) es)
-        good-nats (group-good-domain fn-infos es :nat preserved-nats nat-expr?)
-        good-ints (group-good-domain fn-infos es :int preserved-ints int-expr?)]
+        good-nats (group-good-domain fn-infos es {:k :nat :preserved-fn preserved-nats :expr-fn nat-expr?})
+        good-ints (group-good-domain fn-infos es {:k :int :preserved-fn preserved-ints :expr-fn int-expr?})]
     (doseq [[m {:keys [params info]}] fn-infos
             :let [drop-nat (keep-indexed #(when-not (contains? good-nats [m %1]) %2) params)
                   drop-int (keep-indexed #(when-not (contains? good-ints [m %1]) %2) params)]]
@@ -687,12 +704,12 @@
 
 (defn group-call-entry
   "Build a *group-calls* entry for a call from `self` to `callee`."
-  [self callee params args facts info]
+  [{:keys [self callee params args facts info]}]
   (let [entries (for [i (range (count params)), j (range (count args))
                       :let [a (nth args j), p (nth params i)
                             k (if (and (ref? a) (= (qname-of (:name a)) (qname-of p)))
                                 :equal
-                                (strict-descent self params a i facts info))]
+                                (strict-descent {:nm self :params params :arg a :i i :facts facts :info info}))]
                       :when k]
                   [[i j] k])]
     {:from (qname-of self) :to callee
@@ -780,14 +797,14 @@
                      "spec, or an annotation -- a lazy seq may never run out")))))
 
 (defn- passed-unchanged?
-  "Whether the argument in name n's slot passes n itself, or n is no slot
-  of this call."
-  [names os n]
+  "Whether bound ref n stays unchanged across this call: if n is a slot of
+  names, the argument in that slot must pass n itself with an exact origin;
+  otherwise n must be strictly outside the recursive frame (in outer)."
+  [{:keys [names os outer]} n]
   (let [j (.indexOf ^java.util.List names n)]
-    (or (neg? j)
-        (let [o (nth os j nil)]
-          (and o (= n (:col o)) (not (:strict? o)) (zero? (:net o 0))
-               (empty? (:path o)))))))
+    (if (neg? j)
+      (contains? outer n)
+      (unchanged-origin? (nth os j nil) n))))
 
 (defn- note-int-refs! [info int-refs]
   (when-let [u (:int-used info)]
@@ -795,27 +812,27 @@
       (when (or (contains? (:int info) r) (contains? (:nat info) r))
         (swap! u conj r)))))
 
-(defn- matching-below [c names os facts]
+(defn- matching-below [c frame-call facts]
   (first (filter (fn [[k fc refs _]]
                    (and (= :below k) (= c fc)
-                        (every? #(passed-unchanged? names os %) refs)))
+                        (every? #(passed-unchanged? frame-call %) refs)))
                  facts)))
 
 (defn- climbs?
   "(inc c) under c < bound, the bound's names held still: bound minus c
   shrinks, and c, an integer, runs out. Returns the bound's refs set when it
   climbs, else nil."
-  [names args os facts info i]
+  [{:keys [names args os facts info outer]} i]
   (let [c (nth names i nil)
         [step x] (when-not (:no-climb? info) (shrink-step (nth args i) info))]
     (when (and c (= :inc step) (ref? x) (= c (:name x)) (int-column? c facts info))
-      (when-let [[_ _ refs int-refs] (matching-below c names os facts)]
+      (when-let [[_ _ refs int-refs] (matching-below c {:names names :os os :outer outer} facts)]
         (note-int-refs! info int-refs)
         refs))))
 
 (defn- check-needs!
   "Every need of the shrinking argument at idx must be proven by a guard."
-  [what idx c needs facts info]
+  [{:keys [what idx c needs]} facts info]
   (doseq [need (sort-by pr-str needs)]
     (when-not (proven? need c facts info)
       (let [shown (get (:sources info) c c)]
@@ -829,14 +846,17 @@
 
 (defn check-descent!
   "Bend's descent law at one self-call or recur: the arguments before the
-  shrinking one pass their columns unchanged, and the shrinking one is a
-  strict subterm of its own column under a guard proving the shrink."
-  [nm args names facts info & [what where]]
+  shrinking one pass their columns unchanged (with exact origins), and the
+  shrinking one is a strict subterm of its own column under a guard proving
+  the shrink."
+  [{:keys [nm args names facts info outer what where]}]
   (let [what (or what (str "recursive call to `" nm "`"))
         where (or where "parameters")
+        outer (or outer #{})
         stop (set names)
         os (mapv #(origin % info stop) args)
-        climbs-at (mapv #(climbs? names args os facts info %) (range (count args)))
+        climb-ctx {:names names :args args :os os :facts facts :info info :outer outer}
+        climbs-at (mapv #(climbs? climb-ctx %) (range (count args)))
         own? (fn [i] (let [o (nth os i)] (and o (= (:col o) (nth names i nil)))))
         smaller (fn [i] (or (literal-smaller? (nth args i) (nth names i nil) facts)
                             (and (own? i) (:strict? (nth os i)))
@@ -847,15 +867,16 @@
              "structurally smaller part of its own parameter (destructure it, "
              "or use dec/rest/next of it under a test)"))
     (dotimes [i idx]
-      (when-not (and (own? i) (not (:strict? (nth os i))))
+      (when-not (unchanged-origin? (nth os i) (nth names i nil))
         (fail! what " does not descend: argument " (inc i)
                " before the shrinking one must be passed unchanged; put `"
                (display (nth names idx)) "` first in the " where)))
     (let [climb-refs (nth climbs-at idx)]
       (when-not (or (literal-smaller? (nth args idx) (nth names idx) facts) climb-refs)
-        (check-needs! what idx (nth names idx) (:needs (nth os idx)) facts info))
+        (check-needs! {:what what :idx idx :c (nth names idx) :needs (:needs (nth os idx))}
+                      facts info))
       (when-let [cs (:nat-calls info)]
-        (swap! cs conj {:what what :names names :args args :os os :idx idx
+        (swap! cs conj {:what what :names names :args args :os os :outer outer :idx idx
                         :col (nth names idx) :climb-refs climb-refs :facts facts})))))
 
 (defn- finite-type?
@@ -918,9 +939,10 @@
 
 (defn- note-loop!
   "Record a loop's bindings in the term-info atoms in st."
-  [{:keys [binds loops loop-inits sources nat int finite]} n tenv]
+  [{:keys [binds loops loop-inits sources nat int finite const-nats const-ints]} n tenv]
   (doseq [[b init] (:bindings n)
-          :let [cur {:binds @binds :loops @loops :bound #{}}]]
+          :let [cur {:binds @binds :loops @loops :bound #{}
+                     :const-nats const-nats :const-ints const-ints}]]
     (swap! loops conj b)
     (swap! loop-inits assoc b init)
     (when (gensym? b)
@@ -936,46 +958,47 @@
               (finite-copy? init @finite))
       (swap! finite conj b))))
 
+(defn- walk-term-info!
+  "Walk ast to populate the mutable term-info collector st."
+  [st ast tenv]
+  (walk-ast ast
+    (fn [n]
+      (case (:op n)
+        :let (note-let! st n)
+        :loop (note-loop! st n tenv)
+        :fn (do (when (:name n) (swap! (:fn-binders st) conj (qname-of (:name n))))
+                (swap! (:fn-binders st) into (comp (remove nil?) (map qname-of)) (:params n)))
+        :invoke (when (and (= :fn (:op (:fn n)))
+                           (let [ps (:params (:fn n))]
+                             (and (every? symbol? ps) (not (some #{'&} ps))
+                                  (= (count ps) (count (:args n))))))
+                  (note-loop! st {:bindings (mapv vector (:params (:fn n)) (:args n))} tenv))
+        nil))))
+
 (defn term-info
   "What origin tracing needs about a body: let binders -> init, loop binder
   names (opaque), every name a projection could be shadowed by, the
-  columns known to be Nat/Int, and those known to be finite collections."
-  [params ast shadow tenv]
+  columns known to be Nat/Int, unshadowed top-level constant defs, and
+  those known to be finite collections."
+  [params ast shadow {:keys [tenv const-nats const-ints const-defs]}]
   (let [tenv (or tenv {})
-        nats (into #{} (comp (filter #(= 'Nat (ty/binder-type % tenv)))
-                             (map qname-of))
-                   params)
-        ints (into nats (comp (filter #(= 'Int (ty/binder-type % tenv)))
-                              (map qname-of))
-                   params)
-        st {:binds (atom {})
-            :loops (atom #{})
-            :loop-inits (atom {})
-            :sources (atom {})
-            :nat (atom nats)
-            :int (atom ints)
+        param-set (into #{} (comp (remove nil?) (map qname-of)) params)
+        nats (into #{} (comp (filter #(= 'Nat (ty/binder-type % tenv))) (map qname-of)) params)
+        ints (into nats (comp (filter #(= 'Int (ty/binder-type % tenv))) (map qname-of)) params)
+        st {:binds (atom {}) :loops (atom #{}) :loop-inits (atom {}) :fn-binders (atom #{})
+            :sources (atom {}) :nat (atom nats) :int (atom ints)
+            :const-nats (reduce disj (or const-nats #{}) param-set)
+            :const-ints (reduce disj (or const-ints #{}) param-set)
             :finite (atom (into #{} (comp (filter #(finite-type? tenv (ty/binder-type % tenv)))
-                                          (map qname-of))
-                                params))}]
-    (walk-ast ast
-      (fn [n]
-        (case (:op n)
-          :let (note-let! st n)
-          :loop (note-loop! st n tenv)
-          :invoke (when (and (= :fn (:op (:fn n)))
-                             (let [ps (:params (:fn n))]
-                               (and (every? symbol? ps)
-                                    (not (some #{'&} ps))
-                                    (= (count ps) (count (:args n))))))
-                    (note-loop! st {:bindings (mapv vector (:params (:fn n)) (:args n))} tenv))
-          nil)))
-    {:binds @(:binds st)
-     :loops @(:loops st)
-     :loop-inits @(:loop-inits st)
-     :sources @(:sources st)
-     :param-types (into {} (map (fn [p] [(qname-of p) (ty/binder-type p tenv)])
-                                (remove #{'&} params)))
-     :nat @(:nat st)
-     :int @(:int st)
-     :finite @(:finite st)
-     :bound (into (set shadow) (comp (remove nil?) (map qname-of)) params)}))
+                                          (map qname-of)) params))}]
+    (walk-term-info! st ast tenv)
+    (let [local-binders (into param-set (concat (keys @(:binds st)) @(:loops st) @(:fn-binders st)))
+          unshadowed #(reduce disj (or % #{}) local-binders)]
+      {:binds @(:binds st) :loops @(:loops st) :loop-inits @(:loop-inits st)
+       :sources @(:sources st)
+       :param-types (into {} (map (fn [p] [(qname-of p) (ty/binder-type p tenv)]) (remove #{'&} params)))
+       :nat @(:nat st) :int @(:int st) :finite @(:finite st)
+       :const-nats (unshadowed const-nats)
+       :const-ints (unshadowed const-ints)
+       :const-defs (unshadowed (into (or const-defs #{}) (concat const-nats const-ints)))
+       :bound (into (set shadow) param-set)})))

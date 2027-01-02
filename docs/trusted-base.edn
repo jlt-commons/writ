@@ -46,7 +46,7 @@
   {:path "src/writ/arity.clj"
    :sha256 "03b58d6b49baef2e3c6fd56ba32d0fa56f5010bfffe124962097a161c27a505d"}
   {:path "src/writ/book.clj"
-   :sha256 "c29583ab4cc8f29a900458023b91905b76066d3b564af91aff4dfffdc52a7844"}
+   :sha256 "e4c0587301bbf51a1d46a4912527b5cba14d203bbd903f9283bcd7d16f7fdd20"}
   {:path "src/writ/brand.clj"
    :sha256 "a0b38395abad8f3f6dcdd566903d4607ab3a0dfee47abcfe166ad4d277898636"}
   {:path "src/writ/bundle.clj"
@@ -56,11 +56,11 @@
   {:path "src/writ/canonical.clj"
    :sha256 "f096623316d4f034694a68960209370997420799588a13ade021930e1bd41aa3"}
   {:path "src/writ/check.clj"
-   :sha256 "0cf3f25009e81c22f1c7e43f9d8a7a828897ea22057774d24e679eed9f99e67a"}
+   :sha256 "f14a0e87f6c1107952222ff81aab7c694ae780fc184d1e89a5e16d3edf095997"}
   {:path "src/writ/check/ast.clj"
    :sha256 "e73ede7eebe634ce85fc51e3d1370174ed911c18f57e6189037fa41f262a6efd"}
   {:path "src/writ/check/descent.clj"
-   :sha256 "379cc42a4bdbece81fc23658fef6c65177d8543f061f354279537551e687f85f"}
+   :sha256 "238939c05038c4c3f1e7b3acf1f36587ca8d1663373116ad519550225f853ceb"}
   {:path "src/writ/core.clj"
    :sha256 "24098709cebbb2860f65a60e82246ccf1943f6cbab2ca271e83b569574374ea2"}
   {:path "src/writ/data.clj"

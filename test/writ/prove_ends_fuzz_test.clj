@@ -837,7 +837,7 @@
   "Verify a top-level defn q that with-ends marked as ending at (:ends d):
   running it on concrete finite inputs of (:ends d) must not loop.
   Returns {:executed? bool :failure map-or-nil}."
-  [random ns-obj q d extra-samples forms]
+  [random {:keys [ns-obj q d extra-samples forms]}]
   (let [ends (:ends d)
         nm (symbol (name q))
         v (ns-resolve ns-obj nm)]
@@ -861,8 +861,9 @@
   "Check goal-returns? on a call site; if accepted, compile and execute it on
   concrete inputs of its parameter types and fail loudly on compile errors,
   non-termination, or any throw."
-  [random known ns-res {:keys [types form]} extra-samples forms]
-  (let [vars (vec (keys types))
+  [random {:keys [known ns-res call extra-samples forms]}]
+  (let [{:keys [types form]} call
+        vars (vec (keys types))
         term (term-of (:own known) forms vars form)]
     (when (and term
                (returns/goal-returns? (rw/context (assoc known :types types :fuel 20000)) #{} term))
@@ -918,7 +919,7 @@
               [idx q] (map-indexed vector (sort-by loop-suffix qs))]
           [q [owner idx]])))
 
-(defn- run-ends-checks [random ns-res ends-defs fixture-names extra-samples forms]
+(defn- run-ends-checks [random {:keys [ns-res ends-defs fixture-names extra-samples forms]}]
   (if (empty? ends-defs)
     {:executed-keys #{} :executed-loops #{} :failures []}
     (if-let [err (:error @ns-res)]
@@ -927,7 +928,8 @@
       (let [ns-obj (:ok @ns-res)]
         (reduce (fn [acc [q d]]
                   (let [{:keys [executed? executed-loops failure]}
-                        (check-ends-def random ns-obj q d extra-samples forms)]
+                        (check-ends-def random {:ns-obj ns-obj :q q :d d
+                                                :extra-samples extra-samples :forms forms})]
                     (cond-> acc
                       (and executed? (not (contains? fixture-names q)))
                       (update :executed-keys conj [forms q])
@@ -952,8 +954,11 @@
         loop-idx-of (loop-index-map defs)
         ns-res (delay (eval-sandbox! forms))
         {ends-keys :executed-keys ends-loops :executed-loops failures :failures}
-        (run-ends-checks random ns-res ends-defs fixture-names extra-samples forms)
-        call-results (vec (keep #(check-returns-call random known ns-res % extra-samples forms) calls))
+        (run-ends-checks random {:ns-res ns-res :ends-defs ends-defs :fixture-names fixture-names
+                                 :extra-samples extra-samples :forms forms})
+        call-results (vec (keep #(check-returns-call random {:known known :ns-res ns-res :call %
+                                                             :extra-samples extra-samples :forms forms})
+                                calls))
         ret-keys (into #{} (keep #(when (:executed? %) (:key %))) call-results)
         ret-failures (vec (keep :failure call-results))
         ran-loops (into ends-loops (mapcat :executed-loops) call-results)

@@ -278,7 +278,7 @@
                        (seq tvars) (assoc :forall tvars))])))))
         forms))
 
-(defn- check-one! [tenv0 f ok shadow arities sigs]
+(defn- check-one! [tenv0 f {:keys [ok shadow arities sigs consts]}]
   (let [plain (plain-of f)
         sig (d/signature plain)
         tenv (d/forall-tenv (attr-name plain) tenv0)
@@ -298,7 +298,8 @@
                          (set (map (fn [q] (symbol (clojure.core/name (:name q)))) (take i params)))))
       (kind/check-binder-kind (:name sig) p tenv))
     (when ret (kind/check-type ret tenv allowed))
-    (ck/check-defn pf ok shadow arities {:tenv tenv :sigs (typed-sigs sigs tenv)})
+    (ck/check-defn pf ok shadow arities
+                   (merge {:tenv tenv :sigs (typed-sigs sigs tenv)} consts))
     (:name sig)))
 
 (defn check-standalone
@@ -309,7 +310,7 @@
   [form]
   (let [f (d/annotate-fns (ck/normalize-names form (ck/current-ns-names)))]
     (if (and (ck/defn-form? f) (wdefn? f))
-      (do (check-one! @dt/registry f nil nil nil {}) {:ok true})
+      (do (check-one! @dt/registry f {:sigs {}}) {:ok true})
       (ck/check-defn f))))
 
 (defn- check-law-prop!
@@ -410,7 +411,7 @@
 
 ;; a law or proof defs its name, so it may not reuse a book
 ;; name; a law's terms are checked like code, at its position
-(defn- law-step [{:keys [shadow arities law-names laws proofs]} [tenv ok seen] f]
+(defn- law-step [{:keys [shadow arities law-names laws proofs]} [tenv ok seen consts] f]
   (let [n (second f)]
     (when (contains? seen n)
       (fail! "`" n "` is declared more than once"))
@@ -425,9 +426,9 @@
         (when (and (contains? laws cited) (not (contains? seen cited)))
           (fail! "proof `" n "` discharges law `" cited "`, which is declared "
                  "later; a law comes before its proof"))))
-    [tenv ok (conj seen n)]))
+    [tenv ok (conj seen n) consts]))
 
-(defn- data-step [{:keys [forms]} [tenv ok seen] f]
+(defn- data-step [{:keys [forms]} [tenv ok seen consts] f]
   (let [dl (dt/parse f)
         ;; a type and its constructors are book-level names: neither
         ;; may collide with a name another form already declared
@@ -448,7 +449,7 @@
                        ;; the type's own name resolves through tenv, so
                        ;; a parametric type needs its arguments
                        (set (:params dl))))
-    [(assoc tenv (:name dl) (dt/env dl)) (into ok names) (into seen names)]))
+    [(assoc tenv (:name dl) (dt/env dl)) (into ok names) (into seen names) consts]))
 
 (defn- check-def-shape!
   "A def names an unqualified symbol and carries one value, after an
@@ -493,8 +494,9 @@
 
 (defn- check-def-value!
   "Check def n's value v as the body of a defn."
-  [{:keys [shadow arities sigs]} tenv ok n v]
-  (let [anon-fn? (and (fn-value? v)
+  [{:keys [shadow arities sigs]} {:keys [tenv ok consts]} n v]
+  (let [ctx (merge {:tenv tenv :sigs (typed-sigs sigs tenv)} consts)
+        anon-fn? (and (fn-value? v)
                       ;; a NAMED fn owns its own recursion (the
                       ;; named-fn machinery checks descent); an
                       ;; anonymous fn's params and body drive the
@@ -505,14 +507,24 @@
             params (first tail)
             body (rest tail)]
         (ck/check-defn (list* 'clojure.core/defn n params body)
-                       ok shadow arities
-                       {:tenv tenv :sigs (typed-sigs sigs tenv)}))
+                       ok shadow arities ctx))
       (when (and (seq? v) (symbol? (first v)))
         (ck/check-defn (list 'clojure.core/defn n [] v)
-                       ok shadow arities
-                       {:tenv tenv :sigs (typed-sigs sigs tenv)})))))
+                       ok shadow arities ctx)))))
 
-(defn- def-step [{:keys [refers] :as bk} [tenv ok seen] f]
+(defn- note-const-def
+  "Record a top-level non-dynamic def in consts: :const-defs for every
+  non-dynamic def, :const-ints for integer literals, and :const-nats for
+  nonnegative integer literals."
+  [consts n v]
+  (if (:dynamic (meta n))
+    consts
+    (let [n* (symbol (name n))]
+      (cond-> (update consts :const-defs conj n*)
+        (integer? v) (update :const-ints conj n*)
+        (and (integer? v) (>= v 0)) (update :const-nats conj n*)))))
+
+(defn- def-step [{:keys [refers] :as bk} [tenv ok seen consts] f]
   (let [n (second f)
         _ (check-def-shape! f n)
         v (rewritten-def-value tenv f)]
@@ -525,17 +537,17 @@
     ;; it may not appear at all; inside one it is recursion,
     ;; checked for descent below
     (walk-self-refs n v)
-    (check-def-value! bk tenv ok n v)
-    [tenv (conj ok n) (conj seen n)]))
+    (check-def-value! bk {:tenv tenv :ok ok :consts consts} n v)
+    [tenv (conj ok n) (conj seen n) (note-const-def consts n v)]))
 
-(defn- defn-step [{:keys [refers shadow arities sigs]} [tenv ok seen] f]
+(defn- defn-step [{:keys [refers shadow arities sigs]} [tenv ok seen consts] f]
   (let [_ (when (and (symbol? (second f)) (contains? refers (second f)))
             (fail! "`" (second f) "` already refers to a name the ns form "
                    "brings in; a book def cannot redefine it"))
         _ (when (and (symbol? (second f)) (contains? seen (second f)))
             (fail! "defn `" (second f) "` is declared more than once"))
-        n (check-one! tenv f ok shadow arities sigs)]
-    [tenv (conj ok n) (conj seen n)]))
+        n (check-one! tenv f {:ok ok :shadow shadow :arities arities :sigs sigs :consts consts})]
+    [tenv (conj ok n) (conj seen n) consts]))
 
 (def ^:dynamic *declared*
   "An atom of the names a book's declare forms promise, while it is checked."
@@ -547,12 +559,12 @@
 (defn- declare-step
   "A declare: its names may be called by the forms after it, before they
   are defined."
-  [[tenv ok seen] f]
+  [[tenv ok seen consts] f]
   (let [names (rest f)]
     (when-not (and (seq names) (every? simple-symbol? names))
       (fail! "`declare` names fns to be defined later, had: " (pr-str f)))
     (when *declared* (swap! *declared* into names))
-    [tenv (into ok names) seen]))
+    [tenv (into ok names) seen consts]))
 
 (defn- book-step
   "Check one top-level form, given [tenv ok seen] from the forms before
@@ -624,7 +636,7 @@
                                 ck/*groups* groups
                                 ck/*group-calls* group-calls]
                         (reduce (fn [st f] (book-step bk st f))
-                                [{} (ns-refers forms) #{}]
+                                [{} (ns-refers forms) #{} {:const-nats #{} :const-ints #{} :const-defs #{}}]
                                 forms))
         _ (when-let [d (first (remove (set (map qname seen)) (sort-by str @declared)))]
             (fail! "`" d "` is declared but never defined"))

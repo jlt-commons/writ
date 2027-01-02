@@ -5,6 +5,7 @@
   that reading the lemma there would prove."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
+            [writ.book :as book]
             [writ.check :as ck]
             [writ.prove :as prover]
             [writ.prove.returns.check :as returns]
@@ -348,3 +349,106 @@
       (is (nil? (:ends (defs 'ends.round2.mutual-recur/g-nat))))
       (is (= '[Int Int] (:ends (defs 'ends.round2.mutual-recur/f-lex))))
       (is (= '[Int] (:ends (defs 'ends.round2.mutual-recur/g-lex)))))))
+
+(deftest round3-descent-and-const-def-regressions
+  (let [check-ok? (fn [form]
+                    (try (binding [ck/*affine* false ck/*descend-all* true]
+                           (ck/check-defn form)
+                           true)
+                         (catch clojure.lang.ExceptionInfo _ false)))
+        book-ok? (fn [forms]
+                   (try (binding [ck/*affine* false ck/*descend-all* true]
+                          (book/check-book forms)
+                          true)
+                        (catch clojure.lang.ExceptionInfo _ false)))]
+    (testing "inexact coerced origin cannot satisfy unchanged earlier-column or climbing-bound checks"
+      (is (not (check-ok? '(defn f [^Int n ^Int k]
+                             (if (pos? n)
+                               (f (dec n) 1)
+                               (if (pos? k)
+                                 (f (if (vector? n) n 1) (dec k))
+                                 0))))))
+      (is (not (check-ok? '(defn f [^Nat i ^Nat b]
+                             (if (< i b)
+                               (f (inc i) (if (vector? b) b (inc b)))
+                               0)))))
+      (let [forms '[(ns ends.round3.coerced)
+                    (defn f [n k]
+                      (if (pos? n)
+                        (f (dec n) 1)
+                        (if (pos? k) (f (if (vector? n) n 1) (dec k)) 0)))
+                    (defn climb-coerced [i b]
+                      (if (< i b) (climb-coerced (inc i) (if (vector? b) b (inc b))) 0))]
+            [defs] (prover/definitions [['ends.round3.coerced forms]])]
+        (is (nil? (:ends (defs 'ends.round3.coerced/f))))
+        (is (nil? (:ends (defs 'ends.round3.coerced/climb-coerced))))))
+    (testing "climbing bounds accept enclosing outer bindings and reject inner loop/let bounds"
+      (is (not (check-ok? '(defn f [^Nat i]
+                             (loop [b (inc i)]
+                               (if (< i b) (f (inc i)) 0))))))
+      (is (not (check-ok? '(defn f [^Nat i]
+                             (let [b (inc i)]
+                               (if (< i b) (f (inc i)) 0))))))
+      (is (not (check-ok? '(defn f []
+                             (loop [i 0]
+                               (loop [b (inc i)]
+                                 (if (< i b) (f) 0)))))))
+      (is (not (check-ok? '(defn f [^Nat i]
+                             (loop [xs (vec (range (inc i)))]
+                               (if (< i (count xs)) (f (inc i)) 0))))))
+      (is (check-ok? '(defn f [^Nat n]
+                        (loop [i 0]
+                          (if (< i n) (recur (inc i)) 0)))))
+      (is (check-ok? '(defn f [^Nat n]
+                        (let [limit n]
+                          (loop [i 0]
+                            (if (< i limit) (recur (inc i)) 0))))))
+      (is (check-ok? '(defn f [^Nat n]
+                        (loop [b n]
+                          (loop [i 0]
+                            (if (< i b) (recur (inc i)) 0))))))
+      (let [forms '[(ns ends.round3.outer)
+                    (defn inner-loop-bound [i]
+                      (loop [b (inc i)]
+                        (if (< i b) (inner-loop-bound (inc i)) 0)))
+                    (defn outer-param-bound [n]
+                      (loop [i 0]
+                        (if (< i n) (recur (inc i)) 0)))]
+            [defs own] (prover/definitions [['ends.round3.outer forms]])
+            ctx {:defs defs :own own :tenv {} :target 'ends.round3.outer :allow-vacuous true}
+            ret? (fn [types form]
+                   (let [g (first (:goals (sc/goal (tr/context own) (vec (keys types)) (list '= 0 form))))]
+                     (returns/goal-returns? (rw/context (assoc ctx :types types :fuel 100000)) #{} g)))]
+        (is (nil? (:ends (defs 'ends.round3.outer/inner-loop-bound))))
+        (is (not (ret? '{i Nat} '(ends.round3.outer/inner-loop-bound i))))
+        (is (ret? '{n Nat} '(ends.round3.outer/outer-param-bound n)))))
+    (testing "variadic = and == (>2 args) do not derive negative nonzero facts"
+      (is (not (check-ok? '(defn f [^Nat n] (if (= n 0 1) 0 (f (dec n)))))))
+      (is (not (check-ok? '(defn f [^Nat n] (if (== n 0 1) 0 (f (dec n)))))))
+      (is (check-ok? '(defn f [^Nat n] (if (= n 0) 0 (f (dec n))))))
+      (is (check-ok? '(defn f [^Nat n] (if (== n 0) 0 (f (dec n))))))
+      (let [forms '[(ns ends.round3.variadic-eq)
+                    (defn eq3 [n] (if (= n 0 1) 0 (eq3 (dec n))))
+                    (defn num-eq3 [n] (if (== n 0 1) 0 (num-eq3 (dec n))))]
+            [defs] (prover/definitions [['ends.round3.variadic-eq forms]])]
+        (is (nil? (:ends (defs 'ends.round3.variadic-eq/eq3))))
+        (is (nil? (:ends (defs 'ends.round3.variadic-eq/num-eq3))))))
+    (testing "top-level non-dynamic constant integer defs work in loop/descent unless shadowed or dynamic"
+      (is (book-ok? '[(def max-digits 11)
+                      (defn encode [n]
+                        (loop [fuel max-digits, x n]
+                          (if (and (pos? fuel) (pos? x))
+                            (recur (dec fuel) (quot x 62))
+                            x)))]))
+      (is (book-ok? '[(def max-digits 11)
+                      (defn climb [^Nat i]
+                        (if (< i max-digits) (climb (inc i)) 0))]))
+      (is (not (book-ok? '[(def k 10)
+                           (defn f [k]
+                             (if (pos? k) (f (dec k)) 0))])))
+      (is (not (book-ok? '[(def ^:dynamic *limit* 11)
+                           (defn f [n]
+                             (loop [fuel *limit*, x n]
+                               (if (and (pos? fuel) (pos? x))
+                                 (recur (dec fuel) (quot x 62))
+                                 x)))]))))))

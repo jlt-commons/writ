@@ -439,11 +439,11 @@
       nil
 
       :else
-      (check-descent! nm (:args ast) names facts info
-                      (if (and (seq names) (every? gensym? names))
-                        (str "a macro's loop in `" nm "`, such as a `doseq`,")
-                        (str "`recur` in `" nm "`"))
-                      (if (:loop? fr) "`loop` bindings" "parameters")))))
+      (check-descent! {:nm nm :args (:args ast) :names names :facts facts :info info :outer (or (:outer fr) #{})
+                       :what (if (and (seq names) (every? gensym? names))
+                               (str "a macro's loop in `" nm "`, such as a `doseq`,")
+                               (str "`recur` in `" nm "`"))
+                       :where (if (:loop? fr) "`loop` bindings" "parameters")}))))
 
 (def ^:dynamic *groups*
   "name -> the names of the fns it is mutually recursive with, itself
@@ -474,7 +474,8 @@
       (fail! "`" self "` and `" callee "` call each other: mark them ^{:writ/descend true} so "
              "every call between them is checked to descend"))
     (swap! *group-calls* conj
-           (group-call-entry self callee (vec (filter some? self-params)) (vec args) facts info))))
+           (group-call-entry {:self self :callee callee :params (vec (filter some? self-params))
+                              :args (vec args) :facts facts :info info}))))
 
 (defn check-groups!
   "Each mutually recursive group of a book terminates: some choice of one
@@ -505,20 +506,22 @@
              "call is checked to descend"))
     (if (:measures ctx)
       (check-measured! ctx self (:args ast) false)
-      (check-descent! self (:args ast) (mapv qname-of (filter some? self-params))
-                      facts info))))
+      (check-descent! {:nm self :args (:args ast) :names (mapv qname-of (filter some? self-params))
+                       :facts facts :info info :outer (or (:self-outer ctx) #{})}))))
 
 (defn- inner-loops
-  "The loop frames under ast: a loop or fn pushes its own recur frame."
+  "The loop frames under ast: a loop or fn pushes its own recur frame,
+  recording :outer as the bindings strictly outside that frame."
   [ast loops ctx tries]
-  (case (:op ast)
-    :loop (conj loops (assoc (frame (map first (:bindings ast)))
-                             :tries tries :loop? true
-                             :loop-spec? (or (identical? ast (:loop-spec-ast ctx))
-                                             (contains? *bounded-fns* (:nm ctx)))))
-    :fn   (conj loops (assoc (frame (filter some? (:params ast)))
-                             :tries tries))
-    loops))
+  (let [outer (or (:in-scope ctx) #{})]
+    (case (:op ast)
+      :loop (conj loops (assoc (frame (map first (:bindings ast)))
+                               :tries tries :loop? true :outer outer
+                               :loop-spec? (or (identical? ast (:loop-spec-ast ctx))
+                                               (contains? *bounded-fns* (:nm ctx)))))
+      :fn   (conj loops (assoc (frame (filter some? (:params ast)))
+                               :tries tries :outer outer))
+      loops)))
 
 (defn- case-default-condition
   "The path condition of a case's default: no clause's constant matched."
@@ -539,34 +542,39 @@
       (conj (:path ctx) [(case-default-condition ast) true])))
 
 (defn- walk-term-children
-  "Walk ast's children, each with the frames, facts and path condition its
-  position gives it."
+  "Walk ast's children, each with the frames, facts, path condition and
+  enclosing scope its position gives it."
   [ast loops ctx tail? tries facts self?]
   (let [info (:info ctx)
-        stop (into (set (map qname-of (filter some? (:self-params ctx))))
-                   (mapcat :names) loops)
+        stop (into (set (map qname-of (filter some? (:self-params ctx)))) (mapcat :names) loops)
         [ft fe] (when (= :if (:op ast)) (test-facts (:test ast) info stop))
         loops-t (inner-loops ast loops ctx tries)
         tries* (if (:writ/try? ast) (inc tries) tries)
         go (fn go
-             ([c ls tail? fs] (go c ls tail? fs (:path ctx)))
-             ([c ls tail? fs path]
-              (when (map? c) (walk-term c ls (assoc ctx :path path) tail? tries* fs))))]
+             ([c ls tail? fs] (go c ls tail? fs (:path ctx) (:in-scope ctx)))
+             ([c ls tail? fs path] (go c ls tail? fs path (:in-scope ctx)))
+             ([c ls tail? fs path scope]
+              (when (map? c) (walk-term c ls (assoc ctx :path path :in-scope scope) tail? tries* fs))))]
     (case (:op ast)
-      :case (walk-case ast ctx {:loops loops :loops-t loops-t :tail? tail?
-                                :facts facts :stop stop :go go})
+      :case (walk-case ast ctx {:loops loops :loops-t loops-t :tail? tail? :facts facts :stop stop :go go})
       :if (do (go (:test ast) loops false facts)
               (go (:then ast) loops-t tail? (into facts ft) (conj (:path ctx) [(:test ast) true]))
               (go (:else ast) loops-t tail? (into facts fe) (conj (:path ctx) [(:test ast) false])))
-      ;; the head of a self-call is the call, not an escaping value
+      (:let :loop)
+      (let [sc (reduce (fn [s [b init]] (go init loops false facts (:path ctx) s)
+                         (into s (map qname-of (l/binding-names b))))
+                       (or (:in-scope ctx) #{}) (:bindings ast))]
+        (go (:body ast) loops-t (if (= :loop (:op ast)) true tail?) facts (:path ctx) sc))
+      :fn (let [sc (cond-> (into (or (:in-scope ctx) #{}) (map qname-of (filter some? (:params ast))))
+                     (:name ast) (conj (qname-of (:name ast))))]
+            (when (and (:name ast) (:named-fn-outers ctx))
+              (swap! (:named-fn-outers ctx) assoc ast (or (:in-scope ctx) #{})))
+            (go (:body ast) loops-t true facts (:path ctx) sc))
       :invoke (do (when-not (self? (:fn ast)) (go (:fn ast) loops false facts))
                   (doseq [a (:args ast)] (go a loops false facts)))
       (let [[nt t] (ast-tail-bags ast)]
         (doseq [c (distinct (remove nil? nt))] (go c loops false facts))
-        ;; an fn and a loop each open their own recur frame, so their body
-        ;; is in tail position whatever position the fn or loop is in
-        (doseq [c (distinct (remove nil? t))]
-          (go c loops-t (if (#{:fn :loop} (:op ast)) true tail?) facts))))))
+        (doseq [c (distinct (remove nil? t))] (go c loops-t tail? facts))))))
 
 (defn- walk-term
   "Walk a body under its loop frames and the facts its branch tests prove.
@@ -647,33 +655,31 @@
     (check-termination* nm params body-ast opts)))
 
 (defn- check-termination*
-  [nm params body-ast {:keys [marked? shadow tenv measures requires]}]
-  (let [info (assoc (term-info params body-ast shadow tenv)
+  [nm params body-ast {:keys [marked? shadow measures requires] :as opts}]
+  (let [info (assoc (term-info params body-ast shadow opts)
                     :nat-used (atom #{}) :int-used (atom #{}) :nat-calls (atom []))
-        ;; a measure outside the linear fragment becomes proof-required
-        ;; laws when a spec is there to prove them
+        top-outer (:const-defs info)
+        named-outers (atom {})
         via? (or (contains? *decreases-via* nm)
                  (and measures *decreases-obligations*
                       (not (linear-measures? measures (filter some? params) info))))]
     (when (and measures (not via?))
       (measure/validate! measures (filter some? params) info))
-    ;; the defn body is itself an implicit loop: a tail recur there rebinds
-    ;; the defn's own params, so the loop stack is seeded with them
-    (walk-term body-ast [(assoc (frame (filter some? params)) :tries 0 :defn? true)]
+    (walk-term body-ast [(assoc (frame (filter some? params)) :tries 0 :defn? true :outer top-outer)]
                {:nm nm :self nm :self-params params :marked? marked? :info info
-                :measures measures :requires requires :path [] :decreases-via? via?
-                :loop-spec-ast (when (contains? *loop-spec-fns* nm) body-ast)}
+                :self-outer top-outer :in-scope (into top-outer (map qname-of (filter some? params)))
+                :named-fn-outers named-outers :measures measures :requires requires :path []
+                :decreases-via? via? :loop-spec-ast (when (contains? *loop-spec-fns* nm) body-ast)}
                true 0 #{})
     (check-nat-preservation! info)
-    ;; a named local fn owns its recursion the same way: BendTT 2.5 runs the
-    ;; descent test at every self-reference, and an fn carries no marker to
-    ;; opt out, so its self-calls must descend unconditionally
     (doseq [f (named-fns body-ast)]
-      (let [finfo (assoc (term-info (:params f) (:body f) shadow tenv)
+      (let [fps (map qname-of (filter some? (:params f)))
+            fouter (reduce disj (get @named-outers f top-outer) fps)
+            finfo (assoc (term-info (:params f) (:body f) shadow opts)
                          :nat-used (atom #{}) :int-used (atom #{}) :nat-calls (atom []))]
-        (walk-term (:body f) [(assoc (frame (filter some? (:params f))) :tries 0)]
+        (walk-term (:body f) [(assoc (frame (filter some? (:params f))) :tries 0 :outer fouter)]
                    {:nm (qname-of (:name f)) :self (:name f) :self-params (:params f)
-                    :marked? true :info finfo}
+                    :self-outer fouter :in-scope (into fouter fps) :marked? true :info finfo}
                    true 0 #{})
         (check-nat-preservation! finfo)))))
 
@@ -1368,9 +1374,9 @@
      (check-lookup-calls nm raw-ast)
      (check-local-cycles nm raw-ast)
      (check-termination nm params body-ast
-                        {:marked? marked? :shadow shadow :tenv (:tenv ctx)
-                         :measures (:writ/decreases attrs)
-                         :requires (:writ/requires attrs)})
+                        (assoc (select-keys ctx [:tenv :const-nats :const-ints :const-defs])
+                               :marked? marked? :shadow shadow
+                               :measures (:writ/decreases attrs) :requires (:writ/requires attrs)))
      (check-local-arities nm raw-ast)
      (when *affine* (check-fn-reuse nm params body-ast))
      (check-names nm params body-ast ok shadow arities)
