@@ -37,7 +37,8 @@
             [writ.check.descent :refer [test-facts case-clause-facts
                                         check-descent! term-info
                                         group-call-entry group-terminates?
-                                        check-nat-preservation!]]))
+                                        check-nat-preservation!]]
+            [writ.check.names :as names :refer [own-ns-ref?]]))
 
 (def ^:dynamic *affine*
   "When false, the quantity rules (affinity, erasure, reuse, captures and
@@ -82,29 +83,11 @@
 
 (def core-names
   "Names resolvable in clojure.core; invoking them is always in scope."
-  (into #{} (map key) (ns-publics 'clojure.core)))
+  names/core-names)
 
 (def core-arities
-  "name -> {:min :max} for non-macro clojure.core publics, derived from the
-  host's own :arglists at load time (typedclojure checks core call arity
-  from its annotations of clojure.core; writ's port reads the host's own
-  declarations instead of keeping a hand-rolled table).  A nil :max means
-  some arglist is variadic."
-  (into {}
-        (keep (fn [[k v]]
-                (let [m (meta v)]
-                  (when (and (:arglists m) (not (:macro m)))
-                    (let [forms (map (fn [al]
-                                       (let [ri (first (keep-indexed
-                                                         (fn [i s] (when (= '& s) i))
-                                                         al))]
-                                         [(if ri ri (count al)) (boolean ri)]))
-                                     (:arglists m))]
-                      [(symbol (clojure.core/name k))
-                       {:min (apply min (map first forms))
-                        :max (when-not (some second forms)
-                               (apply max (map first forms)))}])))))
-        (ns-publics 'clojure.core)))
+  "name -> {:min :max} for non-macro clojure.core publics."
+  names/core-arities)
 
 (defn- required? [observed declared]
   (case declared
@@ -190,7 +173,9 @@
     (walk-ast raw-ast
       (fn [n]
         (doseq [[init why] (:writ/overlaps n)]
-          (when-not (and (symbol? init) (= :w (get declared (qname-of init))))
+          (when-not (and (symbol? init)
+                         (nil? (namespace init))
+                         (= :w (get declared (qname-of init))))
             (fail! "`" (pr-str init) "` in `" nm "` is destructured into "
                    "overlapping binders (" why "); that copies it -- only a "
                    "reusable (^:many) binder may be copied")))))))
@@ -288,41 +273,23 @@
    :aliases (into {} (map (fn [[a n]] [(name a) (name (ns-name n))])) (ns-aliases *ns*))})
 
 (defn normalize-names
-  "Resolve qualified names the way the book's ns would: a name qualified
-  with the book's own ns (or an alias of it) is a book-local name, so the
-  ordering rule sees it; any other alias resolves to its target ns, so
-  c/eval under [clojure.core :as c] is clojure.core/eval.  Quoted data is
-  left alone.  The book reads its forms so, and so does a defn checked
-  outside one, against the ns it is checked in (current-ns-names): the
-  checker takes a qualified name for another namespace's."
-  [form {:keys [name aliases]}]
-  (letfn [(fix [s]
-            (let [ns (namespace s)
-                  target (get aliases ns ns)]
-              (cond
-                (nil? ns) s
-                (= target name) (with-meta (symbol (clojure.core/name s)) (meta s))
-                (not= target ns) (with-meta (symbol target (clojure.core/name s)) (meta s))
-                :else (with-meta (l/host-name s) (meta s)))))
-          (walk [f]
-            (cond
-              (symbol? f) (fix f)
-              (and (seq? f) (= 'quote (first f))) f
-              (seq? f) (with-meta (apply list (map walk f)) (meta f))
-              (vector? f) (with-meta (mapv walk f) (meta f))
-              (map? f) (into (empty f) (map (fn [[k v]] [(walk k) (walk v)])) f)
-              (set? f) (into (empty f) (map walk) f)
-              :else f))]
-    (walk form)))
+  "Resolve qualified names the way the book's ns would: see
+  writ.check.names/normalize-names."
+  [form ns-info]
+  (names/normalize-names form ns-info))
 
 ;; --- termination ---------------------------------------------------------
 
 (defn- names?
-  "Is t a reference to the defn or local fn nm?  A qualified name is another
-  namespace's: the book, writ.defn and check-standalone read the defn's own
-  ns, or an alias of it, unqualified first (normalize-names)."
-  [nm t]
-  (and (ref? t) (nil? (namespace (:name t))) (= (qname-of (:name t)) (qname-of nm))))
+  "Is t a reference to the defn or local fn nm?  Matches unqualified nm (when
+  not shadowed by a local binder under `ns-name`), and for a top-level defn in
+  `ns-name`, also same-namespace qualified `ns/nm` kept by normalize-names."
+  ([nm t] (names? nm nil false t))
+  ([nm ns-name shadowed? t]
+   (and (ref? t)
+        (= (qname-of (:name t)) (qname-of nm))
+        (or (own-ns-ref? ns-name (:name t))
+            (and (nil? (namespace (:name t))) (not shadowed?))))))
 
 (defn- self-escape! [nm]
   (fail! "`" nm "` refers to itself as a value; a self-reference must be the "
@@ -461,9 +428,16 @@
 (defn- group-member?
   "Is t a reference to a fn in self's mutually recursive group, other
   than self?"
-  [self t]
-  (and (ref? t) (nil? (namespace (:name t))) (not= (qname-of (:name t)) (qname-of self))
-       (contains? (get *groups* (qname-of self)) (qname-of (:name t)))))
+  ([self t] (group-member? self nil #{} t))
+  ([self ns-name local-binders t]
+   (and (ref? t)
+        (let [s (:name t)
+              q (qname-of s)]
+          (and (not= q (qname-of self))
+               (contains? (get *groups* (qname-of self)) q)
+               (or (own-ns-ref? ns-name s)
+                   (and (nil? (namespace s))
+                        (not (and ns-name (contains? local-binders q))))))))))
 
 (defn- note-group-call!
   "Note a call or defn-level recur from self to callee (self or another member
@@ -585,8 +559,10 @@
   against `self-params`; `self` anywhere else is an escaping value."
   [ast ctx {:keys [loops facts] :as st}]
   (let [self (:self ctx)
-        self? #(names? self %)
-        member? #(group-member? self %)]
+        local-binders (or (:local-binders ctx) #{})
+        self-shadowed? (boolean (and (:self-ns ctx) (contains? local-binders (qname-of self))))
+        self? #(names? self (:self-ns ctx) self-shadowed? %)
+        member? #(group-member? self (:ns-name ctx) local-binders %)]
     (when (and (self? ast)) (self-escape! self))
     ;; a fn of the group passed as a value may be called back where no
     ;; call is seen: the group's calls are checked only where they are
@@ -661,7 +637,7 @@
           opts [:const-nats :const-ints :const-defs]))
 
 (defn- check-termination*
-  [nm params body-ast {:keys [marked? shadow measures requires] :as opts}]
+  [nm params body-ast {:keys [marked? shadow measures requires ns-name] :as opts}]
   (let [info (assoc (term-info params body-ast shadow opts)
                     :nat-used (atom #{}) :int-used (atom #{}) :finite-used (atom #{}) :nat-calls (atom []))
         top-outer (:const-defs info)
@@ -671,7 +647,7 @@
                  (and measures *decreases-obligations* (not (linear-measures? measures (filter some? params) info))))]
     (when (and measures (not via?)) (measure/validate! measures (filter some? params) info))
     (walk-term body-ast
-               {:nm nm :self nm :self-params params :marked? marked? :info info
+               {:nm nm :self nm :self-ns ns-name :ns-name ns-name :self-params params :marked? marked? :info info
                 :self-outer top-outer :in-scope (into top-outer top-locals) :local-binders top-locals
                 :named-fn-envs named-envs :measures measures :requires requires :path []
                 :decreases-via? via? :loop-spec-ast (when (contains? *loop-spec-fns* nm) body-ast)}
@@ -686,7 +662,7 @@
             finfo (assoc (term-info (:params f) (:body f) (into (set shadow) flocals) (filter-const-opts opts flocals))
                          :nat-used (atom #{}) :int-used (atom #{}) :finite-used (atom #{}) :nat-calls (atom []))]
         (walk-term (:body f)
-                   {:nm fname :self (:name f) :self-params (:params f) :self-outer fouter
+                   {:nm fname :self (:name f) :self-ns nil :ns-name ns-name :self-params (:params f) :self-outer fouter
                     :in-scope (into fouter fps) :local-binders (into flocals fps) :marked? true :info finfo}
                    {:loops [(assoc (frame (filter some? (:params f))) :tries 0 :outer fouter)] :tail? true :tries 0 :facts #{}})
         (check-nat-preservation! finfo)))))
@@ -731,14 +707,18 @@
 (defn- invoked-names
   "Node names invoked anywhere in `ast`, fn boundaries included: a nested
   closure's calls belong to the enclosing binder's call graph."
-  [nodes ast]
+  [nodes ast nm* ns-name]
   (let [acc (atom #{})]
     (letfn [(walk [a]
               (when (map? a)
                 (when (and (= :invoke (:op a))
-                           (= :ref (:op (:fn a)))
-                           (contains? nodes (qname-of (:name (:fn a)))))
-                  (swap! acc conj (qname-of (:name (:fn a)))))
+                           (= :ref (:op (:fn a))))
+                  (let [s (:name (:fn a))
+                        t (qname-of s)]
+                    (when (and (contains? nodes t)
+                               (or (nil? (namespace s))
+                                   (and (= t nm*) (own-ns-ref? ns-name s))))
+                      (swap! acc conj t))))
                 (doseq [c (ast-children a)] (walk c))))]
       (walk ast)
       @acc)))
@@ -749,12 +729,12 @@
   whose only loops are self-recursions (those run the descent rule).  Runs
   on the raw AST: uniquify renames binders but not the raw cross-fn
   references inside fn bodies, so keys must be the names as written."
-  [nm raw-ast]
+  [nm raw-ast ns-name]
   (let [nm* (qname-of nm)
         entries (fn-node-entries raw-ast)
         nodes (into #{nm*} (map first) entries)
-        edges (into {nm* (invoked-names nodes raw-ast)}
-                    (map (fn [[b init]] [b (invoked-names nodes init)]))
+        edges (into {nm* (invoked-names nodes raw-ast nm* ns-name)}
+                    (map (fn [[b init]] [b (invoked-names nodes init nm* ns-name)]))
                     entries)
         on-path (atom #{})
         visit (fn visit [n]
@@ -786,7 +766,7 @@
         (= :fn (:op init))
         (swap! fn-locals into bs)
 
-        (ref? init)
+        (and (ref? init) (nil? (namespace (:name init))))
         (let [src (qname-of (:name init))]
           (when (or (contains? @fn-locals src)
                     (contains? base src))
@@ -822,7 +802,8 @@
              "function, and a function type cannot be reused"))))
 
 (defn- check-applied-reusable! [nm pq fn-locals n]
-  (let [callee (when (ref? (:fn n)) (qname-of (:name (:fn n))))
+  (let [callee (when (and (ref? (:fn n)) (nil? (namespace (:name (:fn n)))))
+                 (qname-of (:name (:fn n))))
         info (get pq callee)]
     (cond
       ;; an applied untyped parameter is a function; a typed one
@@ -860,13 +841,6 @@
           nil)))))
 
 ;; --- ordering ------------------------------------------------------------
-
-(def ^:private nested-def-heads
-  "Heads that bind a top-level name. Inside a body they would escape the
-  book: a book is never evaluated, so there is no var to create and the
-  name would slip past every rule (order, quantity, termination)."
-  #{"def" "defn" "defn-" "declare" "defonce" "defmulti" "defmethod" "defmacro"
-    "defprotocol" "defrecord" "deftype" "defstruct" "definline" "definterface"})
 
 (defn- case-test-consts
   "The constants one case clause matches: a plain literal, itself; a group
@@ -985,218 +959,11 @@
             (effect! (:name n))))))))
 
 (def pair-tails
-  "Core fns whose variadic tail is key/value pairs, ported from typedclojure's
-  clojure.core annotations, which type the tail as `(t/cat k v) :*`: name
-  -> the fixed arguments before the pairs.  Both hosts throw on an odd
-  tail."
-  '{hash-map 0, array-map 0, sorted-map 0, sorted-map-by 1, assoc 1})
+  "Core fns whose variadic tail is key/value pairs."
+  names/pair-tails)
 
-(defn- check-arity! [target ar n*]
-  (when (or (< n* (:min ar))
-            (and (some? (:max ar)) (> n* (:max ar))))
-    (cond
-      (nil? (:max ar))
-      (fail! "`" target "` takes at least " (:min ar)
-             " argument(s) but is passed " n*)
-      (= (:min ar) (:max ar))
-      (fail! "`" target "` takes " (:max ar)
-             " argument(s) but is passed " n*)
-      :else
-      (fail! "`" target "` takes between " (:min ar) " and "
-             (:max ar) " argument(s) but is passed " n*))))
-
-(defn- check-pairs! [nm target n*]
-  (when-let [fixed (get pair-tails target)]
-    (let [tail (- n* fixed)]
-      (when (and (pos? tail) (odd? tail))
-        (if (= 'assoc target)
-          (fail! "`assoc` in `" nm "` takes an even number of key/vals after "
-                 "the map but is passed " tail)
-          (fail! "`" target "` in `" nm "` is passed an odd number of map "
-                 "entries; keys and values come in pairs"))))))
-
-(defn- type-used! [c nm]
-  (fail! "`" c "` in `" nm "` is a type; a type name is not a value or a fn"))
-
-(defn- ctor-built! [c nm]
-  (fail! "`" c "` in `" nm "` is a constructor; a constructor appears only in a "
-         "`match` pattern -- w/data declares a type for the checker, and a book "
-         "takes data apart, it does not build it"))
-
-;; check-names walks a body with a context map cx: :nm, :ok, :shadow and
-;; :arities as passed in, :core (clojure.core less the book's names), :pset
-;; (params and local binders), :self-ar (the defn's own arity) and
-;; :local-fns (named local fns).
-
-(defn- check-core-call!
-  "clojure.core/x is the core fn whatever the book binds."
-  [{:keys [nm]} n]
-  (let [target (qname-of (:name (:fn n)))
-        n* (count (:args n))]
-    (when-let [ar (get core-arities target)]
-      (check-arity! (:name (:fn n)) ar n*))
-    (check-pairs! nm target n*)))
-
-(defn- check-var-call! [n]
-  (when-not (= 1 (count (:args n)))
-    (fail! "Wrong number of args to var, had: "
-           (count (:args n))))
-  (let [a (first (:args n))]
-    (when-not (and (map? a) (= :ref (:op a))
-                   (symbol? (:name a)))
-      (fail! "The argument to `var` must be a symbol"))))
-
-(defn- check-special-head!
-  "Heads that are never book code: set!, a nested definition, a malformed
-  var, and the JVM special forms typed.clj.analyzer parses."
-  [target n]
-  (cond
-    (= target 'set!)
-    (fail! "`set!` mutates a var; writ checks pure code, "
-           "and an affine value cannot be mutated")
-
-    (contains? nested-def-heads (name target))
-    (fail! "`" target "` inside a body is not supported: "
-           "a book defines names at the top level only, in book order")
-
-    (= target 'var)
-    (check-var-call! n)
-
-    (or (contains? '#{throw new monitor-enter monitor-exit
-                    reify* deftype* case* import*} target)
-        (.startsWith (name target) "."))
-    (fail! "`" target "` is host interop or effect code; "
-           "writ checks pure data-and-functions code only")))
-
-(defn- check-book-value!
-  "w/data declares types for the checker only; a book takes data apart,
-  it never builds it, and a type name is not a value or a fn."
-  [{:keys [nm arities pset]} target]
-  (when (and (not (contains? pset target)) arities
-             (:ctor (get arities target)))
-    (ctor-built! target nm))
-  (when (and (not (contains? pset target)) arities
-             (:type (get arities target)))
-    (type-used! target nm)))
-
-(defn- call-arity
-  "The arity a call to target must match: book fns and ctors first, then
-  the defn's own, then the core table for names the book does not bind;
-  nil when a local binder or local fn shadows them."
-  [{:keys [nm arities shadow pset local-fns self-ar]} target]
-  (and (not (contains? pset target))
-       (not (contains? local-fns target))
-       (or (and arities (get arities target))
-           (when (= target (qname-of nm)) self-ar)
-           (when-not (and shadow
-                          (contains? shadow target))
-             (get core-arities target)))))
-
-(defn- check-call-arity!
-  "A book is never evaluated, so writ owns the arity contract the host
-  would enforce with a runtime ArityException.  A book-bound non-fn name
-  is the book's value, never the core one."
-  [{:keys [nm ok] :as cx} target n]
-  (when-let [ar (call-arity cx target)]
-    (if (= ar :not-fn)
-      ;; a constant bound by an EARLIER def is not
-      ;; callable at any arity; a forward reference stays
-      ;; an ordering error, reported by the ok-gate below
-      (when (and (some? ok) (contains? ok target))
-        (fail! "`" target "` in `" nm "` is not a function; "
-               "a constant defined in this book cannot be called"))
-      (check-arity! target ar (count (:args n))))))
-
-(defn- core-pairs-target?
-  "Whether a call to target reaches the core fn, so its key/value pair
-  tail is checked: no param, local, local fn, book name or self binds it."
-  [{:keys [nm arities shadow pset local-fns]} target]
-  (and (not (contains? pset target))
-       (not (contains? local-fns target))
-       (not (and arities (get arities target)))
-       (not= target (qname-of nm))
-       (not (and shadow (contains? shadow target)))))
-
-(defn- unknown-name?
-  "Whether target is bound by nothing the defn can see: not a param,
-  local, local fn, core fn, earlier book name or the defn itself."
-  [{:keys [nm ok core pset local-fns]} target]
-  (and (not (contains? pset target))
-       (not (contains? local-fns target))
-       (not (contains? core target))
-       (not (contains? ok target))
-       (not= target (qname-of nm))))
-
-(defn- order-fail! [nm target]
-  (fail! "`" target "` is used in `" nm
-         "` but is defined later or is not a known name; "
-         "Bend's defs reference earlier names only, or a name a `(declare " target
-         ")` above them introduces"))
-
-(defn- check-unqualified-call!
-  "A call whose head is an unqualified name: special heads, book values,
-  arity, pair tails, and with `ok` the ordering rule."
-  [{:keys [nm ok] :as cx} n]
-  (let [target (qname-of (:name (:fn n)))]
-    (check-special-head! target n)
-    (check-book-value! cx target)
-    (check-call-arity! cx target n)
-    ;; key/value pair tails of core fns the book does not bind
-    (when (core-pairs-target? cx target)
-      (check-pairs! nm target (count (:args n))))
-    ;; (var x) reads a value, so x itself is checked as a reference
-    (when (and (some? ok) (not= target 'var) (unknown-name? cx target))
-      (order-fail! nm target))))
-
-(defn- check-invoke-names!
-  "The ordering rule governs book-local names only: qualified symbols
-  (wc/check-files, w/check) are host API, not book defs.  The host, effect
-  and nested-definition gates are not ordering rules, so they run
-  standalone too."
-  [cx n]
-  (when (and (= :ref (:op (:fn n)))
-             (= "clojure.core" (namespace (:name (:fn n)))))
-    (check-core-call! cx n))
-  (when (and (= :ref (:op (:fn n)))
-             (nil? (namespace (:name (:fn n)))))
-    (check-unqualified-call! cx n)))
-
-(defn- check-ref-names!
-  "A value position is a use like a call: a forward def reference must
-  not slip through just because it is never invoked."
-  [{:keys [nm ok] :as cx} n]
-  (let [target (qname-of (:name n))]
-    (when (nil? (namespace (:name n)))
-      (check-book-value! cx target))
-    (when (and (some? ok)
-               (nil? (namespace (:name n)))
-               ;; var is a special form, not a core fn; (var x) is checked as a call
-               (not (contains? '#{nil true false & var} target))
-               (unknown-name? cx target))
-      (order-fail! nm target))))
-
-(defn- check-names [nm params body-ast ok shadow arities]
-  ;; a book is one namespace: a name it binds shadows clojure.core for the
-  ;; whole book, so core is disjoined by the book's own names and a forward
-  ;; reference reads as the ordering error it is
-  (let [cx {:nm nm :ok ok :shadow shadow :arities arities
-            :core (if (seq shadow) (reduce disj core-names shadow) core-names)
-            :pset (into #{} (comp (map qname-of) (remove nil?))
-                        (concat params (binder-syms body-ast)))
-            ;; the defn's own signature is a known arity even outside a book
-            ;; (w/defn checks through here with arities nil): a self-call must
-            ;; match its own parameter vector, not the same-named core fn
-            :self-ar (let [ri (first (keep-indexed (fn [i p] (when (= '& p) i)) params))]
-                       (if (some? ri)
-                         {:min ri :max nil}
-                         {:min (count params) :max (count params)}))
-            :local-fns (into #{} (map (fn [f] (qname-of (:name f)))) (named-fns body-ast))}]
-    (walk-ast body-ast
-              (fn [n]
-                (case (:op n)
-                  :invoke (check-invoke-names! cx n)
-                  :ref (check-ref-names! cx n)
-                  nil)))))
+(defn- check-names [nm params body-ast opts]
+  (names/check-names nm params body-ast (assoc opts :binders (binder-syms body-ast))))
 
 ;; --- law terms -----------------------------------------------------------
 
@@ -1233,7 +1000,7 @@
     (check-effects label vars raw shadow)
     (check-case-constants label raw)
     (check-lookup-calls label raw)
-    (check-names label vars (l/uniquify raw) ok shadow arities)))
+    (check-names label vars (l/uniquify raw) {:ok ok :shadow shadow :arities arities})))
 
 ;; --- entry ---------------------------------------------------------------
 
@@ -1380,13 +1147,13 @@
        (check-captures nm params body-ast shadow))
      (check-case-constants nm raw-ast)
      (check-lookup-calls nm raw-ast)
-     (check-local-cycles nm raw-ast)
+     (check-local-cycles nm raw-ast (:ns-name ctx))
      (check-termination nm params body-ast
-                        (assoc (select-keys ctx [:tenv :const-nats :const-ints :const-defs])
+                        (assoc (select-keys ctx [:tenv :const-nats :const-ints :const-defs :ns-name])
                                :marked? marked? :shadow shadow
                                :measures (:writ/decreases attrs) :requires (:writ/requires attrs)))
      (check-local-arities nm raw-ast)
      (when *affine* (check-fn-reuse nm params body-ast))
-     (check-names nm params body-ast ok shadow arities)
+     (check-names nm params body-ast {:ok ok :shadow shadow :arities arities :ns-name (:ns-name ctx)})
      (check-self-types nm params body-ast shadow ctx)
      {:ok true})))

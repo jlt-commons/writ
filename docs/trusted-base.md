@@ -1621,7 +1621,27 @@ The manifest covers these parts of an end-to-end code claim:
   `finite-call-rules`, since its callback can return infinite collections) and
   unary `min`/`max` require a deep-finite operand (since 1-arg `min`/`max`
   return their argument unchanged in Clojure/Jolt rather than coercing to a
-  number).
+  number). Round 7b hardening further ensures: (r) `if-origin` in
+  `writ.check.descent` computes `:nonnil-safe?` and `:nonempty-safe?` by
+  requiring `lift-place-fact` to succeed on both branch suffixes from
+  non-rebuilt, non-coerced zero-net origins, letting `nonnil-place-of` and
+  `nonempty-place-of` soundly propagate `:nonnil`/`:nonempty` across tag-read
+  merges like `(if (vector? g) (first g) g)` while keeping `exact-origin?`
+  strictly for `:int`, `:nat`, `:pos`, `:nonzero`, `:eq`, `:at-least`,
+  `:below`, unchanged columns, and climbing bounds (and still rejecting
+  `rest`-merged `:nonnil` tests); (s) `deep-ref?`, `finite-expr?`, and
+  `group-call-entry` in `writ.check.descent` (and overlap/cycle/fn-reuse
+  checks in `writ.check`) never strip external namespaces with `qname-of`
+  when matching local parameters or binders; and (t) `writ.check/normalize-names`
+  (implemented in pinned `writ.check.names`) tracks lexical bindings (`defn`,
+  `fn`, `let`, `loop`, `if-let`, `when-let`, `if-some`, `when-some`,
+  `when-first`, `with-open`, `for`, `doseq`, `dotimes`, `letfn`, `catch`,
+  `match`, `forall`, `exists`, with destructuring) so a same-namespace
+  qualified symbol whose simple name is shadowed by an enclosing local stays
+  qualified (`ns/x`, not `x`), while `writ.book`, `writ.defn`, `writ.check`
+  (`names?`, `group-member?`, `check-names`, `check-local-cycles`), and
+  `writ.types` (`sig-of`) recognize kept same-ns qualified globals and
+  self-calls via `:ns-name`.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

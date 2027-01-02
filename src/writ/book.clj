@@ -156,21 +156,23 @@
   a value (tests/halt/type_level_recursion).  Quote subtrees only store the
   symbol; inside a fn body a self-reference is recursion, and there it
   must be a call head, checked for descent with the def's other rules."
-  [nm form]
-  (cond
-    (= nm form)
-    (fail! "def `" nm "` refers to itself in its own value; a name is unbound "
-           "during its own init -- Bend's defs reference earlier names only")
+  ([nm form] (walk-self-refs nm nil form))
+  ([nm ns-name form]
+   (cond
+     (or (= nm form)
+         (and ns-name (symbol? form) (= ns-name (namespace form)) (= (name nm) (name form))))
+     (fail! "def `" nm "` refers to itself in its own value; a name is unbound "
+            "during its own init -- Bend's defs reference earlier names only")
 
-    (seq? form)
-    (when-not (and (symbol? (first form))
-                   (contains? #{"fn" "fn*" "quote" "clojure.core/fn"
-                                "clojure.core/fn*"} (str (first form))))
-      (doseq [a form] (walk-self-refs nm a)))
+     (seq? form)
+     (when-not (and (symbol? (first form))
+                    (contains? #{"fn" "fn*" "quote" "clojure.core/fn"
+                                 "clojure.core/fn*"} (str (first form))))
+       (doseq [a form] (walk-self-refs nm ns-name a)))
 
-    (coll? form) (doseq [x form] (walk-self-refs nm x))
+     (coll? form) (doseq [x form] (walk-self-refs nm ns-name x))
 
-    :else nil))
+     :else nil)))
 
 (defn- fn-arity
   "[:min :max] for a parameter vector; a nil max means variadic."
@@ -278,7 +280,7 @@
                        (seq tvars) (assoc :forall tvars))])))))
         forms))
 
-(defn- check-one! [tenv0 f {:keys [ok shadow arities sigs consts]}]
+(defn- check-one! [tenv0 f {:keys [ok shadow arities sigs consts ns-name]}]
   (let [plain (plain-of f)
         sig (d/signature plain)
         tenv (d/forall-tenv (attr-name plain) tenv0)
@@ -299,7 +301,7 @@
       (kind/check-binder-kind (:name sig) p tenv))
     (when ret (kind/check-type ret tenv allowed))
     (ck/check-defn pf ok shadow arities
-                   (merge {:tenv tenv :sigs (typed-sigs sigs tenv)} consts))
+                   (merge {:tenv tenv :sigs (typed-sigs sigs tenv) :ns-name ns-name} consts))
     (:name sig)))
 
 (defn check-standalone
@@ -308,10 +310,11 @@
   declared so far (writ.data/registry); a plain defn goes straight to the
   checker.  No ordering rule applies."
   [form]
-  (let [f (d/annotate-fns (ck/normalize-names form (ck/current-ns-names)))]
+  (let [info (ck/current-ns-names)
+        f (d/annotate-fns (ck/normalize-names form info))]
     (if (and (ck/defn-form? f) (wdefn? f))
-      (do (check-one! @dt/registry f {:sigs {}}) {:ok true})
-      (ck/check-defn f))))
+      (do (check-one! @dt/registry f {:sigs {} :ns-name (:name info)}) {:ok true})
+      (ck/check-defn f nil nil nil {:ns-name (:name info)}))))
 
 (defn- check-law-prop!
   "Walk a law's proposition: quantifier domains are types, and each
@@ -401,6 +404,7 @@
         law-names (mapv (comp :name lw/parse-law) law-forms)
         _ (check-unique-laws! law-names)]
     {:forms forms
+     :ns-name (:name info)
      :shadow shadow
      :arities arities
      :sigs sigs
@@ -494,8 +498,8 @@
 
 (defn- check-def-value!
   "Check def n's value v as the body of a defn."
-  [{:keys [shadow arities sigs]} {:keys [tenv ok consts]} n v]
-  (let [ctx (merge {:tenv tenv :sigs (typed-sigs sigs tenv)} consts)
+  [{:keys [shadow arities sigs ns-name]} {:keys [tenv ok consts]} n v]
+  (let [ctx (merge {:tenv tenv :sigs (typed-sigs sigs tenv) :ns-name ns-name} consts)
         anon-fn? (and (fn-value? v)
                       ;; a NAMED fn owns its own recursion (the
                       ;; named-fn machinery checks descent); an
@@ -524,7 +528,7 @@
         (integer? v) (update :const-ints conj n*)
         (and (integer? v) (>= v 0)) (update :const-nats conj n*)))))
 
-(defn- def-step [{:keys [refers] :as bk} [tenv ok seen consts] f]
+(defn- def-step [{:keys [refers ns-name] :as bk} [tenv ok seen consts] f]
   (let [n (second f)
         _ (check-def-shape! f n)
         v (rewritten-def-value tenv f)]
@@ -536,17 +540,17 @@
     ;; the name is unbound during its own init: outside a fn body
     ;; it may not appear at all; inside one it is recursion,
     ;; checked for descent below
-    (walk-self-refs n v)
+    (walk-self-refs n ns-name v)
     (check-def-value! bk {:tenv tenv :ok ok :consts consts} n v)
     [tenv (conj ok n) (conj seen n) (note-const-def consts n v)]))
 
-(defn- defn-step [{:keys [refers shadow arities sigs]} [tenv ok seen consts] f]
+(defn- defn-step [{:keys [refers shadow arities sigs ns-name]} [tenv ok seen consts] f]
   (let [_ (when (and (symbol? (second f)) (contains? refers (second f)))
             (fail! "`" (second f) "` already refers to a name the ns form "
                    "brings in; a book def cannot redefine it"))
         _ (when (and (symbol? (second f)) (contains? seen (second f)))
             (fail! "defn `" (second f) "` is declared more than once"))
-        n (check-one! tenv f {:ok ok :shadow shadow :arities arities :sigs sigs :consts consts})]
+        n (check-one! tenv f {:ok ok :shadow shadow :arities arities :sigs sigs :consts consts :ns-name ns-name})]
     [tenv (conj ok n) (conj seen n) consts]))
 
 (def ^:dynamic *declared*
@@ -594,7 +598,7 @@
   among forms that call each other, directly or through others.  A call
   of a fn defined below counts only when a declare above the caller names
   it: without one the call is out of order, and reported so."
-  [forms]
+  [forms ns-name]
   (let [indexed (map-indexed vector forms)
         defns (filter ck/defn-form? forms)
         names (set (keep #(when (symbol? (second %)) (qname (second %))) defns))
@@ -612,8 +616,11 @@
                                    in-order? (fn [g] (or (< (defined-at g) at)
                                                          (< (get declared-at g at) at)))]]
                          [nm (disj (set (filter in-order?
-                                                ;; a qualified name is another ns's (normalize-names)
-                                                (keep #(when (and (symbol? %) (nil? (namespace %))) (names %))
+                                                ;; an unqualified name or a kept same-ns qualified global (normalize-names)
+                                                (keep #(when (and (symbol? %)
+                                                                  (or (nil? (namespace %))
+                                                                      (and ns-name (= ns-name (namespace %)))))
+                                                         (names (qname %)))
                                                       (tree-seq coll? seq (drop 2 f)))))
                                    nm)]))
         reach (fn [n] (loop [todo (vec (calls n)), seen #{}]
@@ -628,8 +635,8 @@
 
 (defn- check-book*
   [forms]
-  (let [{:keys [forms shadow sigs laws proofs arities] :as bk} (book-context forms)
-        groups (recursive-groups forms)
+  (let [{:keys [forms ns-name shadow sigs laws proofs arities] :as bk} (book-context forms)
+        groups (recursive-groups forms ns-name)
         declared (atom #{})
         group-calls (atom [])
         [tenv _ seen] (binding [*declared* declared

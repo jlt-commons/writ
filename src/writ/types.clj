@@ -704,10 +704,18 @@
 ;; taking the walk's ctx (:nm, :tenv, :sigs, :shadow) and the env of
 ;; local types.
 
+(defn- sig-of
+  "Signature of `s` in `ctx`: direct lookup, or unqualified book signature
+  when `s` is qualified with `(:ns-name ctx)`."
+  [ctx s]
+  (or (get (:sigs ctx) s)
+      (when (and (:ns-name ctx) (symbol? s) (= (:ns-name ctx) (namespace s)))
+        (get (:sigs ctx) (symbol (name s))))))
+
 (defn- walk-ref [ctx env ast]
   (or (get env (:name ast))
       (when-let [s (and (not (contains? env (:name ast)))
-                        (get (:sigs ctx) (:name ast)))]
+                        (sig-of ctx (:name ast)))]
         ;; a generic fn's type parameters are open here: any type
         (let [any (zipmap (:forall s) (repeat ['Any]))
               t #(if % (subst-type % any) 'Any)]
@@ -924,7 +932,7 @@
     (record-update (symbol (name s)) (first ats) (:args ast) ats)))
 
 (defn- walk-named-call [ctx env ast ats]
-  (let [{:keys [tenv sigs]} ctx
+  (let [{:keys [tenv]} ctx
         s (:name (:fn ast))
         local? (contains? env s)
         lt (get env s)]
@@ -937,7 +945,7 @@
 
       (nat-subtraction? ctx env s ast ats) 'Nat
 
-      (get sigs s) (signature-call tenv s (get sigs s) ats)
+      (sig-of ctx s) (signature-call tenv s (sig-of ctx s) ats)
 
       (tagged-seq-read? ctx env s ast ats)
       (tagged-read ctx env s (first (:args ast)) ast)

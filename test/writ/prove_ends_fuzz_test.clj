@@ -15,12 +15,16 @@
   overflows the stack, or (for goal-returns?) throws fails the test."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
+            [writ.book :as book]
+            [writ.check :as ck]
             [writ.prove :as prover]
             [writ.prove.returns.check :as returns]
             [writ.prove.rewrite :as rw]
             [writ.prove.scheme :as sc]
             [writ.prove.term :as t]
             [writ.prove.translate :as tr]))
+
+(def ^:private external-ns 'writ.prove-ends-fuzz-test.external)
 
 ;; --- step-counted execution ---------------------------------------------------------
 
@@ -1269,32 +1273,76 @@
                      (loop [xs (first [(max (repeat 1))])]
                        (if (seq xs) (recur (rest xs)) 0)))]
           :call {:types {} :form '(f)}
-          :fn 'f :witness [] :expect-nil-ends? false}]]
-    (doseq [{:keys [name forms call fn eval-form witness expect-nil-ends? expect-ends]} traps]
+          :fn 'f :witness [] :expect-nil-ends? false}
+         {:name "external-qualified-xs-finite-trap"
+          :forms [(list 'ns sandbox-ns)
+                  (list 'defn 'f '[n xs]
+                        (list 'if '(pos? n)
+                              (list 'f '(dec n) (symbol (str external-ns) "xs"))
+                              '(if (seq xs) (f n (rest xs)) 0)))]
+          :call {:types {'n 'Nat 'xs '(Vec Nat)} :form '(f n xs)}
+          :fn 'f :witness [1 []] :expect-nil-ends? true
+          :ext-defs {'xs '(repeat 1)}}
+         {:name "mutual-external-qualified-x-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(declare g)
+                  (list 'defn 'f '[x]
+                        (list 'g (symbol (str external-ns) "x")))
+                  '(defn g [x]
+                     (if (pos? x) (f (dec x)) 0))]
+          :call {:types {'x 'Nat} :form '(f x)}
+          :fn 'f :witness [2] :expect-nil-ends? true
+          :ext-defs {'x 2}}
+         {:name "shadowed-same-ns-global-trap"
+          :forms [(list 'ns sandbox-ns)
+                  '(def x 2)
+                  (list 'defn 'f '[x]
+                        (list 'if '(pos? x) (list 'f (list 'dec (symbol (str sandbox-ns) "x"))) 0))]
+          :call {:types {'x 'Nat} :form '(f x)}
+          :fn 'f :witness [2] :expect-nil-ends? true
+          :check-book-reject? true}]]
+    (doseq [{:keys [name forms call fn eval-form witness expect-nil-ends? expect-ends check-book-reject? ext-defs]} traps]
       (testing name
         (let [[defs own] (prover/definitions [[sandbox-ns forms]] {})
               known {:defs defs :own own :tenv {} :target sandbox-ns :allow-vacuous true
                      :return-cache (atom [])}
               vars (vec (keys (:types call)))
               term (term-of own forms vars (:form call))
-              ns-res (eval-sandbox! forms)]
-          (is (:ok ns-res) (pr-str ns-res))
-          (when expect-nil-ends?
-            (is (every? #(nil? (:ends %)) (vals defs))
-                (str name " unexpectedly got :ends: " (pr-str defs))))
-          (when expect-ends
-            (is (= expect-ends (:ends (defs (symbol (str sandbox-ns) (clojure.core/name fn)))))
-                (str name " got unexpected :ends")))
-          (is (some? term) (str name " failed to translate via term-of"))
-          (when term
-            (is (not (returns/goal-returns? (rw/context (assoc known :types (:types call) :fuel 20000)) #{} term))
-                (str name " was unexpectedly accepted by goal-returns?")))
-          (let [callable (if eval-form
-                           (binding [*ns* (:ok ns-res)] (eval (instrument eval-form)))
-                           @(ns-resolve (:ok ns-res) fn))
-                res (run-call callable witness)]
-            (is (= :step-limit (:loop res))
-                (str name " witness " witness " did not hit step budget: " (pr-str res)))))))))
+              ext-ns-obj (when ext-defs
+                           (let [ns-obj (or (find-ns external-ns) (create-ns external-ns))]
+                             (binding [*ns* ns-obj]
+                               (refer 'clojure.core)
+                               (doseq [[k v] ext-defs]
+                                 (eval (list 'def k v))))
+                             ns-obj))]
+          (try
+            (let [ns-res (eval-sandbox! forms)]
+              (is (:ok ns-res) (pr-str ns-res))
+              (when check-book-reject?
+                (is (thrown? clojure.lang.ExceptionInfo
+                             (binding [ck/*affine* false ck/*descend-all* true]
+                               (book/check-book forms)))
+                    (str name " must be rejected by writ.book/check-book")))
+              (when expect-nil-ends?
+                (is (every? #(nil? (:ends %)) (vals defs))
+                    (str name " unexpectedly got :ends: " (pr-str defs))))
+              (when expect-ends
+                (is (= expect-ends (:ends (defs (symbol (str sandbox-ns) (clojure.core/name fn)))))
+                    (str name " got unexpected :ends")))
+              (is (some? term) (str name " failed to translate via term-of"))
+              (when term
+                (is (not (returns/goal-returns? (rw/context (assoc known :types (:types call) :fuel 20000)) #{} term))
+                    (str name " was unexpectedly accepted by goal-returns?")))
+              (let [callable (if eval-form
+                               (binding [*ns* (:ok ns-res)] (eval (instrument eval-form)))
+                               @(ns-resolve (:ok ns-res) fn))
+                    res (run-call callable witness)]
+                (is (= :step-limit (:loop res))
+                    (str name " witness " witness " did not hit step budget: " (pr-str res)))))
+            (finally
+              (when ext-ns-obj
+                (doseq [k (keys ext-defs)]
+                  (ns-unmap ext-ns-obj k))))))))))
 
 (deftest sample-tuples-preserves-full-arity-above-three
   (let [r (java.util.Random. 31399)]

@@ -177,9 +177,11 @@
       (kind/check-binder-kind (:name sig) p tenv))
     (when (:ret sig) (kind/check-type (:ret sig) tenv allowed))
     ;; checked where it is expanded: a name qualified with this ns, or an alias of it, is its own
-    (ck/check-defn (ck/normalize-names form (ck/current-ns-names)) nil nil nil
-                   {:tenv tenv
-                    :sigs (get @sig-registry (ns-name *ns*))})
+    (let [info (ck/current-ns-names)]
+      (ck/check-defn (ck/normalize-names form info) nil nil nil
+                     {:tenv tenv
+                      :ns-name (:name info)
+                      :sigs (get @sig-registry (ns-name *ns*))}))
     (swap! sig-registry assoc-in [(ns-name *ns*) (plain-sym (:name sig))]
            {:params (mapv (fn [p] (some-> (:type p) plain-type))
                           (remove #(= '& (:name %)) (:params sig)))

@@ -654,3 +654,86 @@
           (is (not (ret? '{n Nat xs (Vec Nat)} (list q 'n 'xs))) (str nm " must not return"))))
       (is (= '[Int Any] (:ends (defs 'ends.finite/finite-ok))))
       (is (ret? '{n Nat xs (Vec Nat)} '(ends.finite/finite-ok n xs))))))
+
+(defn- standalone-ok?
+  "Does writ.book/check-standalone accept `form` under full descent checking?"
+  [form]
+  (try (binding [ck/*affine* false ck/*descend-all* true]
+         (book/check-standalone form)
+         true)
+       (catch clojure.lang.ExceptionInfo _ false)))
+
+(deftest inexact-branch-merges-only-propagate-sound-nonnil-and-nonempty-facts
+  (testing "branch merge with rest does not establish :nonnil on column"
+    (is (not (check-ok? '(defn f [x]
+                           (if (some? (if (nil? x) (rest x) x))
+                             (f (first x))
+                             0))))))
+  (testing "pos-int? on tag-read branch merge does not establish :int or :pos on column"
+    (is (not (check-ok? '(defn f [n]
+                           (if (pos-int? (if (vector? n) (first n) n))
+                             (f (dec n))
+                             0))))))
+  (testing "seq on branch merge with rest soundly establishes :nonempty on finite column"
+    (is (check-ok? '(defn f [^{:tag (List Any)} xs]
+                      (if (seq (if (nil? xs) (rest xs) xs))
+                        (f (rest xs))
+                        0))))))
+
+(deftest external-qualified-refs-never-inherit-local-finiteness-or-equality
+  (testing "qualified external other/xs does not inherit local xs finiteness"
+    (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                           (if (pos? n)
+                             (f (dec n) other/xs)
+                             (if (seq xs) (f n (rest xs)) 0))))))
+    (is (not (check-ok? '(defn f [^Nat n ^{:tag (List Any)} xs]
+                           (if (pos? n)
+                             (f (dec n) (first other/xs))
+                             (if (seq xs) (f n (rest xs)) 0)))))))
+  (testing "qualified external other/x is not treated as unchanged param x in mutual recursion"
+    (is (not (book-ok? '[(ns demo.mutual-qual)
+                         (declare g)
+                         (defn ^{:writ/descend true} f [^Nat x]
+                           (g other/x))
+                         (defn ^{:writ/descend true} g [^Nat x]
+                           (if (pos? x) (f (dec x)) 0))])))))
+
+(deftest normalize-names-preserves-shadowed-same-ns-globals
+  (testing "book checks keep shadowed same-ns globals distinct from local params and let binders"
+    (is (not (book-ok? '[(ns demo.shadow)
+                         (def x 2)
+                         (defn ^{:writ/descend true} f [^Nat x]
+                           (if (pos? x) (f (dec demo.shadow/x)) 0))])))
+    (is (not (book-ok? '[(ns demo.shadow-alias
+                           (:require [demo.shadow-alias :as d]))
+                         (def x 2)
+                         (defn ^{:writ/descend true} f [^Nat x]
+                           (if (pos? x) (f (dec d/x)) 0))])))
+    (is (not (book-ok? '[(ns demo.shadow-let)
+                         (def x 2)
+                         (defn ^{:writ/descend true} f [^Nat n]
+                           (let [x n]
+                             (if (pos? x) (f (dec demo.shadow-let/x)) 0)))]))))
+  (testing "book checks still catch self-calls via same-ns qualified name when local shadows fn name"
+    (is (not (book-ok? '[(ns demo.self-shadow)
+                         (defn ^{:writ/descend true} f [f]
+                           (demo.self-shadow/f f))])))
+    (is (not (book-ok? '[(ns demo.self-let-shadow)
+                         (defn ^{:writ/descend true} f [^Nat x]
+                           (let [f 1]
+                             (demo.self-let-shadow/f x)))])))
+    (is (book-ok? '[(ns demo.self-shadow-ok)
+                    (defn ^{:writ/descend true} f [^Nat f]
+                      (if (pos? f) (demo.self-shadow-ok/f (dec f)) 0))])))
+  (testing "standalone checks preserve shadowed same-ns globals and still check self-calls"
+    (let [cur (name (ns-name *ns*))
+          qx (symbol cur "x")
+          qf (symbol cur "f")]
+      (is (not (standalone-ok?
+                (list 'defn 'f '[^Nat x]
+                      (list 'if '(pos? x) (list 'f (list 'dec qx)) 0)))))
+      (is (not (standalone-ok?
+                (list 'defn 'f '[f] (list qf 'f)))))
+      (is (standalone-ok?
+           (list 'defn 'f '[^Nat f]
+                 (list 'if '(pos? f) (list qf '(dec f)) 0)))))))

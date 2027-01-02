@@ -129,6 +129,58 @@
       (contains? (:binds info) n) (origin (get (:binds info) n) info stop)
       :else nil)))
 
+(def ^:private nonnil-implies-nonempty-reads
+  "Structural read heads whose non-nil return value guarantees the parent
+  collection is non-empty (and non-nil).  Excludes rest, drop, and nthrest,
+  which return () -- non-nil -- on nil and empty collections."
+  '#{next nnext nthnext butlast first second last peek ffirst nth get pop subvec})
+
+(def ^:private nonempty-implies-nonempty-reads
+  "Structural read heads whose non-empty return value guarantees the parent
+  collection is non-empty (and non-nil)."
+  (into nonnil-implies-nonempty-reads '#{rest drop nthrest}))
+
+(defn- lift-place-fact
+  "Propagate a :nonnil or :nonempty fact upward through structural read steps
+  from deepest to shallowest; returns the resulting fact kind at the ancestor
+  place, or nil if propagation cannot cross a step."
+  [k steps]
+  (reduce (fn [state step]
+            (let [h (when (seq? step) (first step))]
+              (case state
+                :nonempty (if (contains? nonempty-implies-nonempty-reads h)
+                            :nonempty
+                            (reduced nil))
+                :nonnil (if (contains? nonnil-implies-nonempty-reads h)
+                          :nonempty
+                          (reduced nil))
+                (reduced nil))))
+          k
+          (reverse steps)))
+
+(defn- exact-origin?
+  "Whether origin `o` denotes the exact value at its place (not rebuilt,
+  not a one-sided coercion, and not an inexact branch merge)."
+  [o]
+  (boolean (and o (not (:rebuilt? o)) (not (:coerced? o)) (not (false? (:exact? o))))))
+
+(defn- branch-fact-safe?
+  "Whether a merged `if-origin` of `a` and `b` over suffixes `sa` and `sb`
+  soundly propagates fact kind `fact-k` (:nonnil or :nonempty) to their common
+  ancestor place."
+  [a b fact-k [sa sb]]
+  (let [flag (if (= :nonnil fact-k) :nonnil-safe? :nonempty-safe?)]
+    (boolean
+     (and (zero? (:net a 0))
+          (not (:rebuilt? a))
+          (not (:rebuilt? b))
+          (not (:coerced? a))
+          (not (:coerced? b))
+          (or (exact-origin? a) (flag a))
+          (or (exact-origin? b) (flag b))
+          (some? (lift-place-fact fact-k sa))
+          (some? (lift-place-fact fact-k sb))))))
+
 (defn- if-origin
   "Destructure's map coercion and a match's tag read branch on the
   value's shape; both branches must agree on the column."
@@ -138,11 +190,19 @@
         coercion? (contains? '#{seq? vector? map?} (core-head (:test t) info))]
     (cond
       (and a b (= (:col a) (:col b)) (= (:net a 0) (:net b 0)))
-      (let [pa (:path a) pb (:path b)
-            common (vec (map first (take-while (fn [[x y]] (= x y)) (map vector pa pb))))]
-        {:col (:col a) :net (:net a 0) :strict? (and (:strict? a) (:strict? b))
-         :needs (into (:needs a) (:needs b)) :path common
+      (let [pa (:path a)
+            pb (:path b)
+            common (vec (map first (take-while (fn [[x y]] (= x y)) (map vector pa pb))))
+            sa (subvec (vec pa) (count common))
+            sb (subvec (vec pb) (count common))]
+        {:col (:col a)
+         :net (:net a 0)
+         :strict? (and (:strict? a) (:strict? b))
+         :needs (into (:needs a) (:needs b))
+         :path common
          :exact? (and (:exact? a) (:exact? b) (= pa pb))
+         :nonnil-safe? (branch-fact-safe? a b :nonnil [sa sb])
+         :nonempty-safe? (branch-fact-safe? a b :nonempty [sa sb])
          :rebuilt? (or (:rebuilt? a) (:rebuilt? b))})
       (and coercion? (or a b) (not (and a b)))
       (assoc (or a b) :strict? false :needs #{} :net 0 :exact? false :coerced? true)
@@ -203,11 +263,8 @@
     (= :vec (:op t)) (rebuild-origin t info stop)
     :else nil))
 
-(defn- exact-origin?
-  "Whether origin `o` denotes the exact value at its place (not rebuilt,
-  not a one-sided coercion, and not an inexact branch merge)."
-  [o]
-  (boolean (and o (not (:rebuilt? o)) (not (:coerced? o)) (not (false? (:exact? o))))))
+(defn- origin-place [o]
+  (if (empty? (:path o)) (:col o) [(:col o) (:path o)]))
 
 (defn- unchanged-origin?
   "Whether origin `o` passes column `c` exactly unchanged."
@@ -217,11 +274,20 @@
 
 (defn- place-of
   "The place a fact about `o`'s value is about: its column, or [c path].
-  Requires an exact origin so inexact branch merges never derive :nonnil or
-  :nonempty facts on a column."
+  Requires an exact origin so inexact branch merges never derive numeric or
+  exact-value facts on a column."
   [o]
-  (when (exact-origin? o)
-    (if (empty? (:path o)) (:col o) [(:col o) (:path o)])))
+  (when (exact-origin? o) (origin-place o)))
+
+(defn- nonnil-place-of
+  "The place a :nonnil fact about `o`'s value implies is non-nil."
+  [o]
+  (when (and o (or (exact-origin? o) (:nonnil-safe? o))) (origin-place o)))
+
+(defn- nonempty-place-of
+  "The place a :nonempty fact about `o`'s value implies is non-empty."
+  [o]
+  (when (and o (or (exact-origin? o) (:nonempty-safe? o))) (origin-place o)))
 
 (declare test-facts*)
 
@@ -323,6 +389,10 @@
 
 (defn- col-of [e info stop] (place-of (origin e info stop)))
 
+(defn- nonnil-col-of [e info stop] (nonnil-place-of (origin e info stop)))
+
+(defn- nonempty-col-of [e info stop] (nonempty-place-of (origin e info stop)))
+
 (defn- at-least
   "e >= m: column c is at least (+' k m), so c minus j is positive for
   every j below (+' k m)."
@@ -342,12 +412,12 @@
     (cond
       (nil? e) no-facts
       (= 0 v) [#{} (num-fact :nonzero e info stop)]
-      (integer? v) [(into (one-fact :nonnil (col-of e info stop))
+      (integer? v) [(into (one-fact :nonnil (nonnil-col-of e info stop))
                           (if-let [[c k] (num-place e info stop)]
                             (if (zero? k) #{[:eq c v]} #{})
                             #{}))
                     #{}]
-      (some? v) [(one-fact :nonnil (col-of e info stop)) #{}]
+      (some? v) [(one-fact :nonnil (nonnil-col-of e info stop)) #{}]
       :else no-facts)))
 
 (defn- literal-bound-facts
@@ -378,30 +448,32 @@
   "test-facts for a test that is not an and, an or or a comparison's bound."
   [test info stop]
   (let [col (fn [e] (col-of e info stop))
+        nonnil-col (fn [e] (nonnil-col-of e info stop))
+        nonempty-col (fn [e] (nonempty-col-of e info stop))
         h (core-head test info)
         [a b] (:args test)]
     (case h
       zero? [#{} (num-fact :nonzero a info stop)]
       pos? [(num-fact :pos a info stop) #{}]
       (integer? int? neg-int?)
-      [(into (one-fact :int (col a)) (one-fact :nonnil (col a))) #{}]
+      [(into (one-fact :int (col a)) (one-fact :nonnil (nonnil-col a))) #{}]
       nat-int?
       [(into (one-fact :int (col a))
-             (into (one-fact :nat (col a)) (one-fact :nonnil (col a)))) #{}]
+             (into (one-fact :nat (col a)) (one-fact :nonnil (nonnil-col a)))) #{}]
       pos-int?
       [(into (one-fact :int (col a))
-             (into (num-fact :pos a info stop) (one-fact :nonnil (col a)))) #{}]
+             (into (num-fact :pos a info stop) (one-fact :nonnil (nonnil-col a)))) #{}]
       (= ==) (if (= 2 (count (:args test))) (eq-facts a b info stop) no-facts)
       (< > <= >=) (literal-bound-facts h test info stop)
-      (seq not-empty) [(one-fact :nonempty (col a)) #{}]
-      empty? [#{} (one-fact :nonempty (col a))]
-      nil? [#{} (one-fact :nonnil (col a))]
+      (seq not-empty) [(one-fact :nonempty (nonempty-col a)) #{}]
+      empty? [#{} (one-fact :nonempty (nonempty-col a))]
+      nil? [#{} (one-fact :nonnil (nonnil-col a))]
       (some? coll? map? vector? seq? sequential? list? set? string? contains?)
-      [(one-fact :nonnil (col a)) #{}]
+      [(one-fact :nonnil (nonnil-col a)) #{}]
       not (let [[t e] (test-facts a info stop)] [e t])
       ;; any other test: a truthy value is non-nil
       (if (or (ref? test) (origin test info stop))
-        [(one-fact :nonnil (col test)) #{}]
+        [(one-fact :nonnil (nonnil-col test)) #{}]
         no-facts))))
 
 (defn case-clause-facts
@@ -411,7 +483,7 @@
   [ast clause info stop]
   (let [test (:test clause)
         consts (if (seq? test) test [test])
-        place (place-of (origin (:scrut ast) info stop))]
+        place (nonnil-place-of (origin (:scrut ast) info stop))]
     (if (and place (seq consts) (every? some? consts))
       #{[:nonnil place]}
       #{})))
@@ -420,35 +492,6 @@
 
 (defn- prefix? [p q]
   (and (<= (count p) (count q)) (= (seq p) (seq (take (count p) q)))))
-
-(def ^:private nonnil-implies-nonempty-reads
-  "Structural read heads whose non-nil return value guarantees the parent
-  collection is non-empty (and non-nil).  Excludes rest, drop, and nthrest,
-  which return () -- non-nil -- on nil and empty collections."
-  '#{next nnext nthnext butlast first second last peek ffirst nth get pop subvec})
-
-(def ^:private nonempty-implies-nonempty-reads
-  "Structural read heads whose non-empty return value guarantees the parent
-  collection is non-empty (and non-nil)."
-  (into nonnil-implies-nonempty-reads '#{rest drop nthrest}))
-
-(defn- lift-place-fact
-  "Propagate a :nonnil or :nonempty fact upward through structural read steps
-  from deepest to shallowest; returns the resulting fact kind at the ancestor
-  place, or nil if propagation cannot cross a step."
-  [k steps]
-  (reduce (fn [state step]
-            (let [h (when (seq? step) (first step))]
-              (case state
-                :nonempty (if (contains? nonempty-implies-nonempty-reads h)
-                            :nonempty
-                            (reduced nil))
-                :nonnil (if (contains? nonnil-implies-nonempty-reads h)
-                          :nonempty
-                          (reduced nil))
-                (reduced nil))))
-          k
-          (reverse steps)))
 
 (defn- place-proven?
   "A fact of one of `kinds` at the place [c p], or propagated upward from a
@@ -727,7 +770,7 @@
         false))))
 
 (defn- deep-ref? [t facts info deeps]
-  (let [n (qname-of (:name t))]
+  (let [n (:name t)]
     (or (contains? deeps n)
         (contains? (:int info) n)
         (contains? (:nat info) n)
@@ -782,7 +825,7 @@
   (case (:op t)
     :lit (let [v (:val t)] (or (nil? v) (string? v) (coll? v)))
     (:vec :map :set) true
-    :ref (let [n (qname-of (:name t))]
+    :ref (let [n (:name t)]
            (or (contains? finites n)
                (when-let [init (and (not (contains? (:loops info) n))
                                     (get (:binds info) n))]
@@ -943,8 +986,9 @@
   "Build a *group-calls* entry for a call from `self` to `callee`."
   [{:keys [self callee params args facts info]}]
   (let [entries (for [i (range (count params)), j (range (count args))
-                      :let [a (nth args j), p (nth params i)
-                            k (if (and (ref? a) (= (qname-of (:name a)) (qname-of p)))
+                      :let [a (nth args j)
+                            p (nth params i)
+                            k (if (and (ref? a) (nil? (namespace (:name a))) (= (:name a) (qname-of p)))
                                 :equal
                                 (strict-descent {:nm self :params params :arg a :i i :facts facts :info info}))]
                       :when k]
