@@ -688,62 +688,65 @@
 (defn- map-snd [f xs]
   (mapv (fn [[g w]] [g (f w)]) xs))
 
-(defn- set-has-entry? [f s]
-  (boolean (or (some (comp f second) (:elems s))
-               (some (comp f second) (:closed-elems s))
-               (and (:elem s) (f (:elem s)))
-               (some f (:tmpls s)))))
-
-(defn- has-entry?
-  "Does symbolic value v carry :entry provenance anywhere inside it?"
-  [v]
-  (cond
-    (= :bottom v) false
-    (:entry v) true
-    (:union v) (boolean (some (comp has-entry? second) (:union v)))
-    (:vec v) (boolean (some has-entry? (:vec v)))
-    (:map v) (boolean (some (fn [[_ k w]] (or (has-entry? k) (has-entry? w))) (:map v)))
-    (:set v) (set-has-entry? has-entry? (:set v))
-    (:seqv v) (boolean (or (some has-entry? (:sfx (:seqv v)))
-                           (some #(has-entry? (nth % 2)) (:writes (:seqv v)))))
-    (:amap v) (boolean (some (fn [[_ k _ w]] (or (has-entry? k) (has-entry? w))) (:stores (:amap v))))
-    :else false))
-
-(defn- clear-set-entry [f s]
+(defn- map-set-elems [f s]
   (cond-> s
     (:elems s) (update :elems #(map-snd f %))
     (:closed-elems s) (update :closed-elems #(map-snd f %))
     (:elem s) (update :elem f)
     (:tmpls s) (update :tmpls #(mapv f %))))
 
-(defn- clear-seqv-entry [f s]
+(defn- map-seqv-elems [f s]
   (cond-> s
     (:sfx s) (update :sfx #(mapv f %))
     (:writes s) (update :writes #(mapv (fn [[g k w]] [g k (f w)]) %))))
 
-(defn- clear-amap-entry [f am]
+(defn- map-amap-elems [f am]
   (cond-> am
     (:stores am) (update :stores #(mapv (fn [[g k p w]] [g (f k) p (f w)]) %))))
 
-(defn- clear-entry
-  "Symbolic value v with map-entry provenance (:entry) stripped recursively,
-  including across :union arms."
-  [v]
-  (cond
-    (= :bottom v) :bottom
-    (:union v) {:union (map-snd clear-entry (:union v))}
-    (:vec v) (-> v (dissoc :entry) (update :vec #(mapv clear-entry %)))
-    (:map v) (update v :map #(mapv (fn [[p k w]] [p (clear-entry k) (clear-entry w)]) %))
-    (:set v) (update v :set #(clear-set-entry clear-entry %))
-    (:seqv v) (update v :seqv #(clear-seqv-entry clear-entry %))
-    (:amap v) (update v :amap #(clear-amap-entry clear-entry %))
-    :else v))
+(defn- generalize-seq-kind
+  "Fresh symbolic union over vector vs seq kinds for an unknown-set hit."
+  [st as-vec as-seq]
+  (let [k? (fresh! st :bool)]
+    (union-of st [[k? as-vec] [[:not k?] as-seq]])))
+
+(defn- unknown-set-hit
+  "Conservative symbolic value returned when looking up v in a set whose
+  elements are not enumerated.  Recursively strips map-entry provenance
+  (:entry) and generalizes sequential :kind (:vector vs :seq) so a lookup
+  argument cannot leak :entry or sequential kind onto the stored element,
+  while preserving Clojure value equality (= hit v)."
+  [st v]
+  (let [rec #(unknown-set-hit st %)]
+    (cond
+      (= :bottom v) :bottom
+      (:union v) (union-of st (map-snd rec (:union v)))
+      (:view v) (give-up! "lookup of a sequence view in a set of unknown elements")
+      (contains? v :repeat) (give-up! "lookup of a repeated sequence in a set of unknown elements")
+      (:vec v) (let [v' (-> v (dissoc :entry :kind) (update :vec #(mapv rec %)))]
+                 (generalize-seq-kind st (assoc v' :kind :vector) (assoc v' :kind :seq)))
+      (:seqv v) (let [sv' (map-seqv-elems rec (:seqv v))]
+                  (generalize-seq-kind st {:seqv (assoc sv' :kind :vector)}
+                                          {:seqv (assoc sv' :kind :seq)}))
+      (:map v) (-> v (dissoc :ident)
+                   (update :map #(mapv (fn [[p k w]] [p (rec k) (rec w)]) %)))
+      (:set v) (let [v' (update v :set #(map-set-elems rec %))]
+                 (cond (:clj-set (:set v')) v'
+                       (:ordered (:set v'))
+                       (generalize-seq-kind st (assoc-in v' [:set :kind] :vector)
+                                               (update v' :set dissoc :kind))
+                       :else (give-up! "lookup of a sequence drawn from a set in a set of unknown elements")))
+      (:amap v) (update v :amap #(map-amap-elems rec %))
+      (and (contains? v :opaque) (:seq v)) (-> v (dissoc :seq) (assoc :seqable true))
+      :else v)))
 
 (defn- set-lookup
   "Lookup of x in Clojure set s, returning the matching stored element when
-  present or dflt otherwise.  When stored elements are unknown (e.g., an
-  opaque or computed set), returns x with :entry provenance stripped so a
-  lookup argument cannot leak :entry onto a plain vector stored in s."
+  present or dflt otherwise.  When stored elements are known (:elems),
+  duplicate matching elements are always merged nondeterministically so all
+  representatives stay reachable.  When stored elements are unknown (e.g., an
+  opaque or computed set), returns (unknown-set-hit st x) so a lookup argument
+  cannot leak :entry or sequential :kind onto the stored element."
   [st s x dflt]
   (if-let [es (:elems s)]
     (let [[found val]
@@ -751,10 +754,7 @@
                     (let [m (define! st :bool (conj-f g (same-key st x v)))]
                       (if (false? m)
                         [found acc]
-                        (let [ambig? (and (not (false? found)) (not= :bottom acc)
-                                          (or (has-entry? acc) (has-entry? v)
-                                              (not= (:kind acc) (:kind v))))
-                              picked (if ambig?
+                        (let [picked (if (and (not (false? found)) (not= :bottom acc))
                                        (merge-values st (define! st :bool [:and found (fresh! st :bool)]) acc v)
                                        v)]
                           [(define! st :bool [:or found m])
@@ -765,7 +765,7 @@
                   es)]
       (merge-values st found val dflt))
     (let [in (define! st :bool ((:mem s) x))]
-      (merge-values st in (clear-entry x) dflt))))
+      (merge-values st in (unknown-set-hit st x) dflt))))
 
 (defn- get-value
   "(get x i dflt)."

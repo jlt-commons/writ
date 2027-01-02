@@ -393,6 +393,64 @@
       (is (not (ok? '(contains? rec :a))) "record param may be a sorted-map")
       (is (not (ok? '(contains? x :a))))
       (is (not (ok? '(contains? v 0)))))
+    (testing "assoc, dissoc, and merge require unsorted mappings"
+      (is (ok? '(assoc {} :a 1)))
+      (is (ok? '(assoc {:a 1} :b 2)))
+      (is (ok? '(assoc (hash-map :a 1) :b 2 :c 3)))
+      (is (ok? '(assoc (zipmap ks v) :a 1)))
+      (is (ok? '(assoc nil :a 1)))
+      (is (ok? '(assoc (if x {:a 1} nil) :b 2)))
+      (is (ok? '(map-indexed (fn [i m] (assoc m :a 1)) [{}])))
+      (is (ok? '(map-indexed (fn [i m] (assoc m :a 1)) [{:b 2}])))
+      (is (not (ok? '(assoc ma :a 1))) "bare Map may be a sorted-map")
+      (is (not (ok? '(assoc m :a 1))) "bare Map may be a sorted-map")
+      (is (not (ok? '(assoc rec :a 1))) "record param may be a sorted-map")
+      (is (not (ok? '(assoc x :a 1))))
+      (is (not (ok? '(assoc v 0 1))))
+      (is (not (ok? '(assoc {:a 1}))))
+      (is (not (ok? '(assoc {:a 1} :b))))
+      (is (not (ok? '(map-indexed (fn [i m] (assoc m :a 1)) [ma]))) "callback assoc on bare Map")
+      (is (not (ok? '(map-indexed (fn [i m] (assoc m :a 1)) [m]))) "callback assoc on bare Map")
+      (is (ok? '(dissoc {} :a)))
+      (is (ok? '(dissoc {:a 1} :a)))
+      (is (ok? '(dissoc (hash-map :a 1) :a :b)))
+      (is (ok? '(dissoc (zipmap ks v) :a)))
+      (is (ok? '(dissoc nil :a)))
+      (is (ok? '(dissoc (if x {:a 1} nil) :a)))
+      (is (ok? '(dissoc ma)) "1-arg dissoc returns its argument without invoking comparator")
+      (is (ok? '(dissoc m)))
+      (is (ok? '(dissoc n)))
+      (is (ok? '(map-indexed (fn [i m] (dissoc m :a)) [{}])))
+      (is (ok? '(map-indexed (fn [i m] (dissoc m :a)) [{:a 1}])))
+      (is (not (ok? '(dissoc ma :a))) "bare Map may be a sorted-map")
+      (is (not (ok? '(dissoc m :a))) "bare Map may be a sorted-map")
+      (is (not (ok? '(dissoc rec :a))) "record param may be a sorted-map")
+      (is (not (ok? '(dissoc x :a))))
+      (is (not (ok? '(dissoc v 0))))
+      (is (not (ok? '(dissoc))))
+      (is (not (ok? '(map-indexed (fn [i m] (dissoc m :a)) [ma]))) "callback dissoc on bare Map")
+      (is (not (ok? '(map-indexed (fn [i m] (dissoc m :a)) [m]))) "callback dissoc on bare Map")
+      (is (ok? '(merge)))
+      (is (ok? '(merge ma)) "1-arg merge returns its argument without invoking comparator")
+      (is (ok? '(merge m)))
+      (is (ok? '(merge n)))
+      (is (ok? '(merge {} {:a 1})))
+      (is (ok? '(merge {:a 1} {:b 2})))
+      (is (ok? '(merge (hash-map :a 1) (hash-map :b 2))))
+      (is (ok? '(merge nil {:a 1})))
+      (is (ok? '(merge {:a 1} nil {:b 2})))
+      (is (ok? '(merge (if x {:a 1} nil) {:b 2})))
+      (is (ok? '(map-indexed (fn [i m] (merge m {:a 1})) [{}])))
+      (is (ok? '(map-indexed (fn [i m] (merge m {:a 1})) [{:b 2}])))
+      (is (not (ok? '(merge ma {:a 1}))) "bare Map may be a sorted-map")
+      (is (not (ok? '(merge m {:a 1}))) "bare Map may be a sorted-map")
+      (is (not (ok? '(merge {:a 1} ma))) "all merge args >= 2 must be unsorted mappings")
+      (is (not (ok? '(merge nil ma {:a 1}))) "leading nil before bare Map is rejected")
+      (is (not (ok? '(merge rec {:a 1}))) "record param may be a sorted-map")
+      (is (not (ok? '(merge x {:a 1}))))
+      (is (not (ok? '(merge {:a 1} v))))
+      (is (not (ok? '(map-indexed (fn [i m] (merge m {:a 1})) [ma]))) "callback merge on bare Map")
+      (is (not (ok? '(map-indexed (fn [i m] (merge m {:a 1})) [m]))) "callback merge on bare Map"))
     (testing "conj requires a sequence or unsorted set"
       (is (ok? '(conj v 1)))
       (is (ok? '(conj xs 1)))
@@ -642,239 +700,249 @@
       (is (not (ok? '(zipmap [] 5))))
       (is (not (ok? '(zipmap v)))))))
 
+(def ^:private data-totality-tenv
+  '{Alarm {:arity 0 :params [] :ctors {Alarm {:fields [Any Any]}}}
+    Ev {:arity 0 :params [] :ctors {Ping {:fields [Int]} Pong {:fields [String]}}}
+    MaybeInt {:arity 0 :params [] :ctors {Just {:fields [Int]} Nothing {:fields []}}}
+    Item {:arity 0 :params [] :ctors {Item {:fields [Nat]}}}
+    Node {:arity 0 :params [] :ctors {Leaf {:fields [Int]} Branch {:fields [Node Node]}}}})
+
+(defn- prove-data-law
+  [prop & {:keys [total] :or {total true}}]
+  (boolean (:proved (prover/prove-law {:prop prop :defs {} :own {} :tenv data-totality-tenv
+                                       :target 'none :allow-vacuous true :total total}))))
+
 (deftest filterv-over-data-elements-totality
-  (let [tenv '{Alarm {:arity 0 :params [] :ctors {Alarm {:fields [Any Any]}}}
-               Ev {:arity 0 :params [] :ctors {Ping {:fields [Int]} Pong {:fields [String]}}}
-               MaybeInt {:arity 0 :params [] :ctors {Just {:fields [Int]} Nothing {:fields []}}}
-               Item {:arity 0 :params [] :ctors {Item {:fields [Nat]}}}
-               Node {:arity 0 :params [] :ctors {Leaf {:fields [Int]} Branch {:fields [Node Node]}}}}
-        prove-total (fn [prop & {:keys [total] :or {total true}}]
-                      (boolean (:proved (prover/prove-law {:prop prop :defs {} :own {} :tenv tenv
-                                                           :target 'none :allow-vacuous true :total total}))))]
-    (testing "exhaustive case over data elements in filterv is proved total"
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (forall [r Any]
-                            (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k] x] (not= k r)))) t) true)))))
-      (is (prove-total '(forall [t (Vec Ev)]
-                          (or (filterv (fn [x] (case (first x)
-                                                 :Ping (pos? (second x))
-                                                 :Pong (string? (second x)))) t) true))))
-      (is (prove-total '(forall [t (Vec MaybeInt)]
-                          (or (filterv (fn [x] (case (first x)
-                                                 :Just (pos? (second x))
-                                                 :Nothing false)) t) true)))))
-    (testing "throwing callbacks, non-exhaustive cases, and bad field uses stay refused"
-      (is (not (prove-total '(forall [t (Vec Alarm)]
-                               (or (filterv (fn [x] (nth [] 0)) t) true))))
-          "throwing callback in filterv")
-      (is (not (prove-total '(forall [t (Vec Ev)]
-                               (or (filterv (fn [x] (case (first x) :Ping (pos? (second x)))) t) true))))
-          "non-exhaustive case missing :Pong")
-      (is (not (prove-total '(forall [t (Vec Alarm)]
-                               (or (filterv (fn [x] (case (first x) :Other true)) t) true))))
-          "wrong constructor tag")
-      (is (not (prove-total '(forall [t (Vec Alarm)]
-                               (or (filterv (fn [x] (case (first x) :Alarm (pos? (second x)))) t) true))))
-          "Any field may not be an integer")
-      (is (not (prove-total '(forall [t (Vec Alarm)]
-                               (=> (pos? (count t))
-                                   (or (filterv (fn [x] (case (first x) :Alarm true)) (assoc t 0 42)) true)))))
-          "assoc of non-Alarm value into (Vec Alarm)")
-      (is (not (prove-total '(forall [t (Vec Item)]
-                               (=> (pos? (count t))
-                                   (<= 0 (second (nth (assoc t 0 [:Item -5]) 0)))))
-                            :total false))
-          "assoc of negative field into (Vec Item) with Nat field")
-      (is (not (prove-total '(forall [t (Vec Node)]
-                               (or (filterv (fn [x] (case (first x) :Leaf true :Branch false)) t) true))))
-          "recursive data type gives up cleanly"))
-    (testing "equal-arity constructor round-trip and symbolic-tag assoc"
-      (is (prove-total '(forall [t (Vec Ev)]
-                          (=> (pos? (count t))
-                              (or (filterv (fn [x] (case (first x)
-                                                     :Ping (pos? (second x))
-                                                     :Pong (string? (second x))))
-                                           (assoc t 0 (nth t 0)))
-                                  true))))
-          "round-trip (assoc t 0 (nth t 0)) over equal-arity constructors")
-      (is (prove-total '(forall [t (Vec Ev)]
-                          (=> (pos? (count t))
-                              (= (nth (assoc t 0 (nth t 0)) 0) (nth t 0))))
-                       :total false)
-          "round-trip equality after assoc over equal-arity constructors")
-      (is (prove-total '(forall [t (Vec Ev)]
-                          (forall [c Bool]
-                            (=> (pos? (count t))
-                                (or (filterv (fn [x] (case (first x)
-                                                       :Ping (pos? (second x))
-                                                       :Pong (string? (second x))))
-                                             (assoc t 0 (if c [:Ping 1] [:Pong "a"])))
+  (testing "exhaustive case over data elements in filterv is proved total"
+    (is (prove-data-law '(forall [t (Vec Alarm)]
+                           (forall [r Any]
+                             (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k] x] (not= k r)))) t) true)))))
+    (is (prove-data-law '(forall [t (Vec Ev)]
+                           (or (filterv (fn [x] (case (first x)
+                                                  :Ping (pos? (second x))
+                                                  :Pong (string? (second x)))) t) true))))
+    (is (prove-data-law '(forall [t (Vec MaybeInt)]
+                           (or (filterv (fn [x] (case (first x)
+                                                  :Just (pos? (second x))
+                                                  :Nothing false)) t) true)))))
+  (testing "throwing callbacks, non-exhaustive cases, and bad field uses stay refused"
+    (is (not (prove-data-law '(forall [t (Vec Alarm)]
+                                (or (filterv (fn [x] (nth [] 0)) t) true))))
+        "throwing callback in filterv")
+    (is (not (prove-data-law '(forall [t (Vec Ev)]
+                                (or (filterv (fn [x] (case (first x) :Ping (pos? (second x)))) t) true))))
+        "non-exhaustive case missing :Pong")
+    (is (not (prove-data-law '(forall [t (Vec Alarm)]
+                                (or (filterv (fn [x] (case (first x) :Other true)) t) true))))
+        "wrong constructor tag")
+    (is (not (prove-data-law '(forall [t (Vec Alarm)]
+                                (or (filterv (fn [x] (case (first x) :Alarm (pos? (second x)))) t) true))))
+        "Any field may not be an integer")
+    (is (not (prove-data-law '(forall [t (Vec Alarm)]
+                                (=> (pos? (count t))
+                                    (or (filterv (fn [x] (case (first x) :Alarm true)) (assoc t 0 42)) true)))))
+        "assoc of non-Alarm value into (Vec Alarm)")
+    (is (not (prove-data-law '(forall [t (Vec Item)]
+                                (=> (pos? (count t))
+                                    (<= 0 (second (nth (assoc t 0 [:Item -5]) 0)))))
+                             :total false))
+        "assoc of negative field into (Vec Item) with Nat field")
+    (is (not (prove-data-law '(forall [t (Vec Node)]
+                                (or (filterv (fn [x] (case (first x) :Leaf true :Branch false)) t) true))))
+        "recursive data type gives up cleanly")))
+
+(deftest equal-arity-constructor-assoc-round-trip
+  (is (prove-data-law '(forall [t (Vec Ev)]
+                         (=> (pos? (count t))
+                             (or (filterv (fn [x] (case (first x)
+                                                    :Ping (pos? (second x))
+                                                    :Pong (string? (second x))))
+                                          (assoc t 0 (nth t 0)))
+                                 true))))
+      "round-trip (assoc t 0 (nth t 0)) over equal-arity constructors")
+  (is (prove-data-law '(forall [t (Vec Ev)]
+                         (=> (pos? (count t))
+                             (= (nth (assoc t 0 (nth t 0)) 0) (nth t 0))))
+                      :total false)
+      "round-trip equality after assoc over equal-arity constructors")
+  (is (prove-data-law '(forall [t (Vec Ev)]
+                         (forall [c Bool]
+                           (=> (pos? (count t))
+                               (or (filterv (fn [x] (case (first x)
+                                                      :Ping (pos? (second x))
+                                                      :Pong (string? (second x))))
+                                            (assoc t 0 (if c [:Ping 1] [:Pong "a"])))
+                                   true)))))
+      "assoc of conditional equal-arity constructors")
+  (is (prove-data-law '(forall [t (Vec Ev)]
+                         (=> (pos? (count t))
+                             (let [e (nth t 0)]
+                               (or (filterv (fn [x] (case (first x)
+                                                      :Ping (pos? (second x))
+                                                      :Pong (string? (second x))))
+                                            (assoc t 0 [(first e) (second e)]))
+                                   true)))))
+      "assoc with reconstructed symbolic tag and guarded field")
+  (is (not (prove-data-law '(forall [t (Vec Ev)]
+                              (forall [c Bool]
+                                (=> (pos? (count t))
+                                    (or (filterv (fn [x] (case (first x)
+                                                           :Ping (pos? (second x))
+                                                           :Pong (string? (second x))))
+                                                 (assoc t 0 [(if c :Ping :Pong) 1]))
+                                        true))))))
+      "symbolic tag with wrong field type for one branch stays refused"))
+
+(deftest concrete-collection-writes-into-any-fields
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (=> (pos? (count t))
+                             (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k] x] (not= k 0))))
+                                          (assoc t 0 [:Alarm {:id 1} nil]))
+                                 true))))
+      "assoc with map in Any field")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (=> (pos? (count t))
+                             (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k v] x] (and (not= k 0) (some? v)))))
+                                          (assoc t 0 [:Alarm [1 {:a 2}] #{:k}]))
+                                 true))))
+      "assoc with nested vector/map/set in Any fields")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (=> (pos? (count t))
+                             (not= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0)) 42)))
+                      :total false)
+      "collection written to Any field is distinct from scalar")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (=> (pos? (count t))
+                             (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k] x] (not= k 0))))
+                                          (assoc (conj t [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]))
+                                 true))))
+      "assoc after conj with collection in Any field")
+  (is (not (prove-data-law '(forall [t (Vec Alarm)]
+                              (=> (pos? (count t))
+                                  (or (pos? (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0))) true)))))
+      "numeric test on collection written to Any field stays refused under :total")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (=> (pos? (count t))
+                             (= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0)) {:id 1})))
+                      :total false)
+      "round-trip equality for direct concrete collection write into Any field")
+  (is (not (prove-data-law '(forall [t (Vec Alarm)]
+                              (=> (pos? (count t))
+                                  (= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0)) {:id 2})))
+                           :total false))
+      "distinct concrete collection does not equal written collection")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (forall [i Nat]
+                           (=> (and (pos? (count t)) (= i 0))
+                               (= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) i)) {:id 1}))))
+                      :total false)
+      "round-trip equality through guarded symbolic index read")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (forall [c Bool]
+                           (=> (pos? (count t))
+                               (= (second (nth (assoc t 0 (if c [:Alarm {:id 1} nil] [:Alarm {:id 2} nil])) 0))
+                                  (if c {:id 1} {:id 2})))))
+                      :total false)
+      "round-trip equality for conditional concrete collection write")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (=> (pos? (count t))
+                             (= (second (nth (assoc (assoc t 0 [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]) 0)) 5)))
+                      :total false)
+      "later write overwrites earlier concrete collection write")
+  (is (not (prove-data-law '(forall [t (Vec Alarm)]
+                              (=> (pos? (count t))
+                                  (= (second (nth (assoc (assoc t 0 [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]) 0)) {:id 1})))
+                           :total false))
+      "overwritten concrete collection is no longer read back")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (=> (pos? (count t))
+                             (= (second (nth (assoc (conj t [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]) (count t))) {:id 1})))
+                      :total false)
+      "round-trip equality for untouched suffix element with concrete collection")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (= (second (nth (assoc (conj t [:Alarm 0 nil]) (count t) [:Alarm {:id 1} nil]) (count t))) {:id 1}))
+                      :total false)
+      "round-trip equality for direct write to suffix element with concrete collection"))
+
+(deftest literal-false-record-field-vector-assoc
+  (is (not (prove-data-law '(forall [t (Vec {:flag false})]
+                              (=> (pos? (count t))
+                                  (= false (:flag (nth (assoc t 0 {:flag true}) 0)))))
+                           :total false))
+      "writing {:flag true} into (Vec {:flag false}) must not force false on read")
+  (is (not (prove-data-law '(forall [t (Vec {:flag false})]
+                              (=> (pos? (count t))
+                                  (if (:flag (nth (assoc t 0 {:flag true}) 0))
+                                    (nth [] 0)
                                     true)))))
-          "assoc of conditional equal-arity constructors")
-      (is (prove-total '(forall [t (Vec Ev)]
-                          (=> (pos? (count t))
-                              (let [e (nth t 0)]
-                                (or (filterv (fn [x] (case (first x)
-                                                       :Ping (pos? (second x))
-                                                       :Pong (string? (second x))))
-                                             (assoc t 0 [(first e) (second e)]))
-                                    true)))))
-          "assoc with reconstructed symbolic tag and guarded field")
-      (is (not (prove-total '(forall [t (Vec Ev)]
-                               (forall [c Bool]
-                                 (=> (pos? (count t))
-                                     (or (filterv (fn [x] (case (first x)
-                                                            :Ping (pos? (second x))
-                                                            :Pong (string? (second x))))
-                                                  (assoc t 0 [(if c :Ping :Pong) 1]))
-                                         true))))))
-          "symbolic tag with wrong field type for one branch stays refused"))
-    (testing "concrete collection writes into Any fields"
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (=> (pos? (count t))
-                              (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k] x] (not= k 0))))
-                                           (assoc t 0 [:Alarm {:id 1} nil]))
-                                  true))))
-          "assoc with map in Any field")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (=> (pos? (count t))
-                              (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k v] x] (and (not= k 0) (some? v)))))
-                                           (assoc t 0 [:Alarm [1 {:a 2}] #{:k}]))
-                                  true))))
-          "assoc with nested vector/map/set in Any fields")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (=> (pos? (count t))
-                              (not= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0)) 42)))
-                       :total false)
-          "collection written to Any field is distinct from scalar")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (=> (pos? (count t))
-                              (or (filterv (fn [x] (case (first x) :Alarm (let [[_ k] x] (not= k 0))))
-                                           (assoc (conj t [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]))
-                                  true))))
-          "assoc after conj with collection in Any field")
-      (is (not (prove-total '(forall [t (Vec Alarm)]
-                               (=> (pos? (count t))
-                                   (or (pos? (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0))) true)))))
-          "numeric test on collection written to Any field stays refused under :total")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (=> (pos? (count t))
-                              (= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0)) {:id 1})))
-                       :total false)
-          "round-trip equality for direct concrete collection write into Any field")
-      (is (not (prove-total '(forall [t (Vec Alarm)]
-                               (=> (pos? (count t))
-                                   (= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) 0)) {:id 2})))
-                            :total false))
-          "distinct concrete collection does not equal written collection")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (forall [i Nat]
-                            (=> (and (pos? (count t)) (= i 0))
-                                (= (second (nth (assoc t 0 [:Alarm {:id 1} nil]) i)) {:id 1}))))
-                       :total false)
-          "round-trip equality through guarded symbolic index read")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (forall [c Bool]
-                            (=> (pos? (count t))
-                                (= (second (nth (assoc t 0 (if c [:Alarm {:id 1} nil] [:Alarm {:id 2} nil])) 0))
-                                   (if c {:id 1} {:id 2})))))
-                       :total false)
-          "round-trip equality for conditional concrete collection write")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (=> (pos? (count t))
-                              (= (second (nth (assoc (assoc t 0 [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]) 0)) 5)))
-                       :total false)
-          "later write overwrites earlier concrete collection write")
-      (is (not (prove-total '(forall [t (Vec Alarm)]
-                               (=> (pos? (count t))
-                                   (= (second (nth (assoc (assoc t 0 [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]) 0)) {:id 1})))
-                            :total false))
-          "overwritten concrete collection is no longer read back")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (=> (pos? (count t))
-                              (= (second (nth (assoc (conj t [:Alarm {:id 1} nil]) 0 [:Alarm 5 nil]) (count t))) {:id 1})))
-                       :total false)
-          "round-trip equality for untouched suffix element with concrete collection")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (= (second (nth (assoc (conj t [:Alarm 0 nil]) (count t) [:Alarm {:id 1} nil]) (count t))) {:id 1}))
-                       :total false)
-          "round-trip equality for direct write to suffix element with concrete collection"))
-    (testing "literal false record field is validated on vector assoc"
-      (is (not (prove-total '(forall [t (Vec {:flag false})]
-                               (=> (pos? (count t))
-                                   (= false (:flag (nth (assoc t 0 {:flag true}) 0)))))
-                            :total false))
-          "writing {:flag true} into (Vec {:flag false}) must not force false on read")
-      (is (not (prove-total '(forall [t (Vec {:flag false})]
-                               (=> (pos? (count t))
-                                   (if (:flag (nth (assoc t 0 {:flag true}) 0))
-                                     (nth [] 0)
-                                     true)))))
-          "writing {:flag true} into (Vec {:flag false}) must not hide throw under :total"))
-    (testing "opaque sequence operations on Any fields require proven seq compatibility under :total"
-      (doseq [op '[count first rest seq empty? second next]]
-        (is (not (prove-total (list 'forall ['t '(Vec Alarm)]
-                                    (list 'or
-                                          (list 'filterv
-                                                (list 'fn ['x]
-                                                      (list 'case '(first x)
-                                                            :Alarm (list 'let '[[_ k] x]
-                                                                         (list 'if '(or (integer? k) (keyword? k)
-                                                                                        (symbol? k) (char? k) (boolean? k))
-                                                                               false
-                                                                               (list 'some? (list op 'k))))))
-                                                't)
-                                          true))))
-            (str op " on Any field after excluding scalars still risks non-int numbers like 1.5")))
-      (doseq [op '[count first rest seq empty? second next]]
-        (is (prove-total (list 'forall ['t '(Vec Alarm)]
-                               (list 'or
-                                     (list 'filterv
-                                           (list 'fn ['x]
-                                                 (list 'case '(first x)
-                                                       :Alarm (list 'let '[[_ k] x]
-                                                                    (list 'if '(or (sequential? k) (map? k) (set? k)
-                                                                                   (string? k) (nil? k))
-                                                                          (list 'some? (list op 'k))
-                                                                          false))))
-                                           't)
-                                     true)))
-            (str op " on Any field succeeds under :total when seq compatibility is proved"))))
-    (testing "sort-by with integer key over updated Vec Any and Vec Alarm preserves element type"
-      (is (prove-total '(forall [t (Vec Any)]
-                          (=> (pos? (count t))
-                              (= (count (sort-by (fn [x] (if (integer? x) (+ x 0) 0))
-                                                 (assoc t 0 {:id 1})))
-                                 (count t)))))
-          "sort-by over updated Vec Any with concrete collection write")
-      (is (prove-total '(forall [t (Vec Alarm)]
-                          (=> (pos? (count t))
-                              (= (count (sort-by (fn [x] (case (first x)
-                                                           :Alarm (let [[_ _ e] x] (if (integer? e) (+ e 0) 0))))
-                                                 (assoc t 0 [:Alarm {:id 1} 5])))
-                                 (count t)))))
-          "sort-by over updated Vec Alarm with concrete collection in Any field"))
-    (testing "record-preserving reduce validates guarded and sliced writes on Any and data slots"
-      (is (prove-total '(forall [xs (Vec Int)]
-                          (forall [t (Vec Any)]
-                            (=> (pos? (count t))
-                                (= (:k (reduce (fn [acc _]
-                                                 (assoc acc :v (assoc (:v acc) 0 {:id 1})))
-                                               {:k 1 :v t}
-                                               xs))
-                                   1))))
-                       :total false)
-          "record-preserving reduce accepts concrete collection write into Vec Any field")
-      (is (prove-total '(forall [xs (Vec Int)]
-                          (forall [t (Vec Alarm)]
-                            (=> (pos? (count t))
-                                (= (:k (reduce (fn [acc _]
-                                                 (assoc acc :v (assoc (:v acc) 0 [:Alarm {:id 1} 5])))
-                                               {:k 1 :v t}
-                                               xs))
-                                   1))))
-                       :total false)
-          "record-preserving reduce accepts data element write into Vec Alarm field"))))
+      "writing {:flag true} into (Vec {:flag false}) must not hide throw under :total"))
+
+(deftest opaque-sequence-ops-on-any-fields-require-seq-proof
+  (doseq [op '[count first rest seq empty? second next]]
+    (is (not (prove-data-law (list 'forall ['t '(Vec Alarm)]
+                                   (list 'or
+                                         (list 'filterv
+                                               (list 'fn ['x]
+                                                     (list 'case '(first x)
+                                                           :Alarm (list 'let '[[_ k] x]
+                                                                        (list 'if '(or (integer? k) (keyword? k)
+                                                                                       (symbol? k) (char? k) (boolean? k))
+                                                                              false
+                                                                              (list 'some? (list op 'k))))))
+                                               't)
+                                         true))))
+        (str op " on Any field after excluding scalars still risks non-int numbers like 1.5")))
+  (doseq [op '[count first rest seq empty? second next]]
+    (is (prove-data-law (list 'forall ['t '(Vec Alarm)]
+                              (list 'or
+                                    (list 'filterv
+                                          (list 'fn ['x]
+                                                (list 'case '(first x)
+                                                      :Alarm (list 'let '[[_ k] x]
+                                                                   (list 'if '(or (sequential? k) (map? k) (set? k)
+                                                                                  (string? k) (nil? k))
+                                                                         (list 'some? (list op 'k))
+                                                                         false))))
+                                          't)
+                                    true)))
+        (str op " on Any field succeeds under :total when seq compatibility is proved"))))
+
+(deftest sort-by-over-updated-vec-preserves-element-type
+  (is (prove-data-law '(forall [t (Vec Any)]
+                         (=> (pos? (count t))
+                             (= (count (sort-by (fn [x] (if (integer? x) (+ x 0) 0))
+                                                (assoc t 0 {:id 1})))
+                                (count t)))))
+      "sort-by over updated Vec Any with concrete collection write")
+  (is (prove-data-law '(forall [t (Vec Alarm)]
+                         (=> (pos? (count t))
+                             (= (count (sort-by (fn [x] (case (first x)
+                                                          :Alarm (let [[_ _ e] x] (if (integer? e) (+ e 0) 0))))
+                                                (assoc t 0 [:Alarm {:id 1} 5])))
+                                (count t)))))
+      "sort-by over updated Vec Alarm with concrete collection in Any field"))
+
+(deftest record-preserving-reduce-validates-any-and-data-writes
+  (is (prove-data-law '(forall [xs (Vec Int)]
+                         (forall [t (Vec Any)]
+                           (=> (pos? (count t))
+                               (= (:k (reduce (fn [acc _]
+                                                (assoc acc :v (assoc (:v acc) 0 {:id 1})))
+                                              {:k 1 :v t}
+                                              xs))
+                                  1))))
+                      :total false)
+      "record-preserving reduce accepts concrete collection write into Vec Any field")
+  (is (prove-data-law '(forall [xs (Vec Int)]
+                         (forall [t (Vec Alarm)]
+                           (=> (pos? (count t))
+                               (= (:k (reduce (fn [acc _]
+                                                (assoc acc :v (assoc (:v acc) 0 [:Alarm {:id 1} 5])))
+                                              {:k 1 :v t}
+                                              xs))
+                                  1))))
+                      :total false)
+      "record-preserving reduce accepts data element write into Vec Alarm field"))
 
 (deftest vector-specialized-helper-bodies-require-vector-arguments
   (let [forms '[(ns h.ns)

@@ -352,3 +352,44 @@
     (doseq [fname '[fold-comp-zero fold-nested-comp-zero]]
       (let [[res] (prove-total-fn env fname {'xs '(List Nat)})]
         (is (not (:proved res)) (str fname ": " (pr-str res)))))))
+
+(deftest set-lookup-preserves-stored-kind-and-duplicate-elements
+  (let [[defs own]
+        (prover/definitions
+         [['writ.total-test.set-kind
+           '[(ns writ.total-test.set-kind)
+             (defn opaque-get-list-assumes-non-vector [s]
+               (if (vector? (get s (list 1 2))) (nth [] 0) true))
+             (defn opaque-invoke-list-assumes-non-vector [s]
+               (if (vector? (s (list 1 2))) (nth [] 0) true))
+             (defn opaque-get-equals-arg [s]
+               (if (contains? s (list 1 2))
+                 (if (= (get s (list 1 2)) (list 1 2)) true (nth [] 0))
+                 true))
+             (defn dup-nested-kind-get [_]
+               (let [s (conj (hash-set [[1]]) [(list 1)])]
+                 (if (vector? (first (get s [[1]]))) (nth [] 0) true)))
+             (defn dup-nested-kind-invoke [_]
+               (let [s (conj (hash-set [[1]]) [(list 1)])]
+                 (if (vector? (first (s [[1]]))) (nth [] 0) true)))]]])
+        env {:defs defs :own own :tenv {} :target 'writ.total-test.set-kind}
+        set-types {'s '(Set (Tuple Int Int))}
+        [res-eq g-eq] (prove-total-fn env 'opaque-get-equals-arg set-types)
+        cert (get-in (:trace res-eq) [:proofs 0 :certificate])
+        forged {:by :cases :proofs [{:by :symbolic :certificate cert}]}]
+    (testing "unknown-set lookup still preserves Clojure value equality with the lookup key"
+      (is (:proved res-eq) (pr-str res-eq))
+      (is (some? cert) (pr-str (:trace res-eq)))
+      (is (:ok (check/check-proof {:defs defs :tenv {} :types set-types :total true}
+                                  g-eq (:trace res-eq)))))
+    (testing "unknown-set lookup of a list does not assume the stored element is not a vector"
+      (doseq [fname '[opaque-get-list-assumes-non-vector opaque-invoke-list-assumes-non-vector]]
+        (let [[res g] (prove-total-fn env fname set-types)]
+          (is (not (:proved res)) (str fname ": " (pr-str res)))
+          (is (not (:ok (check/check-proof {:defs defs :tenv {} :types set-types :total true}
+                                           g forged)))
+              (str fname " forged replay must fail")))))
+    (testing "duplicate equal elements differing in nested :kind keep all representatives reachable"
+      (doseq [fname '[dup-nested-kind-get dup-nested-kind-invoke]]
+        (let [[res] (prove-total-fn env fname {'_ 'Int})]
+          (is (not (:proved res)) (str fname ": " (pr-str res))))))))
