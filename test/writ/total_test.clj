@@ -371,9 +371,24 @@
                  (if (vector? (first (get s [[1]]))) (nth [] 0) true)))
              (defn dup-nested-kind-invoke [_]
                (let [s (conj (hash-set [[1]]) [(list 1)])]
-                 (if (vector? (first (s [[1]]))) (nth [] 0) true)))]]])
+                 (if (vector? (first (s [[1]]))) (nth [] 0) true)))
+             (defn dup-paired-kind-get [_]
+               (let [s (conj (hash-set [[1] (list 1)]) [(list 1) [1]])
+                     r (get s [[1] [1]])]
+                 (if (not= (vector? (first r)) (vector? (second r))) (nth [] 0) true)))
+             (defn dup-paired-kind-invoke [_]
+               (let [s (conj (hash-set [[1] (list 1)]) [(list 1) [1]])
+                     r (s [[1] [1]])]
+                 (if (not= (vector? (first r)) (vector? (second r))) (nth [] 0) true)))
+             (defn seqv-set-get-nested-kind [s xs]
+               (let [r (get (conj s [(list 1)]) xs)]
+                 (if (and r (seq r) (not (vector? (first r)))) (nth [] 0) true)))
+             (defn seqv-set-invoke-nested-kind [s xs]
+               (let [r ((conj s [(list 1)]) xs)]
+                 (if (and r (seq r) (not (vector? (first r)))) (nth [] 0) true)))]]])
         env {:defs defs :own own :tenv {} :target 'writ.total-test.set-kind}
         set-types {'s '(Set (Tuple Int Int))}
+        seqv-set-types {'s '(Set (Vec (Tuple Int))) 'xs '(Vec (Tuple Int))}
         [res-eq g-eq] (prove-total-fn env 'opaque-get-equals-arg set-types)
         cert (get-in (:trace res-eq) [:proofs 0 :certificate])
         forged {:by :cases :proofs [{:by :symbolic :certificate cert}]}]
@@ -392,4 +407,18 @@
     (testing "duplicate equal elements differing in nested :kind keep all representatives reachable"
       (doseq [fname '[dup-nested-kind-get dup-nested-kind-invoke]]
         (let [[res] (prove-total-fn env fname {'_ 'Int})]
-          (is (not (:proved res)) (str fname ": " (pr-str res))))))))
+          (is (not (:proved res)) (str fname ": " (pr-str res))))))
+    (testing "merging equal-length vector and seq arms preserves guarded unions instead of correlating vector?"
+      (doseq [fname '[dup-paired-kind-get dup-paired-kind-invoke]]
+        (let [[res g] (prove-total-fn env fname {'_ 'Int})]
+          (is (not (:proved res)) (str fname ": " (pr-str res)))
+          (is (not (:ok (check/check-proof {:defs defs :tenv {} :types {'_ 'Int} :total true}
+                                           g forged)))
+              (str fname " forged replay must fail")))))
+    (testing "unknown-set lookup of unbounded :seqv does not reconstruct original nested element kinds"
+      (doseq [fname '[seqv-set-get-nested-kind seqv-set-invoke-nested-kind]]
+        (let [[res g] (prove-total-fn env fname seqv-set-types)]
+          (is (not (:proved res)) (str fname ": " (pr-str res)))
+          (is (not (:ok (check/check-proof {:defs defs :tenv {} :types seqv-set-types :total true}
+                                           g forged)))
+              (str fname " forged replay must fail")))))))

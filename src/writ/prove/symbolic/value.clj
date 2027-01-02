@@ -69,9 +69,10 @@
 
 (defn- merge-key
   "What must agree for two values to merge into one: their shape, a
-  constant's kind so the kinds of an Any stay apart, a tagged vector's
-  literal keyword head so equal-arity data constructors stay apart, a
-  map's open tail, and a set's observable collection flags."
+  constant's kind so the kinds of an Any stay apart, a vector's sequential
+  kind, map-entry flag, and literal keyword tag so vector/seq arms, entries,
+  and equal-arity data constructors stay apart, a `:seqv`'s sequential kind,
+  a map's open tail, and a set's observable collection flags."
   [v]
   (cond (contains? v :const) [:const (:ctype v)]
         ;; a record's value and a map that holds no other keys stay apart
@@ -80,7 +81,9 @@
         ;; a seq of chars stays apart from a value of any other kind, so
         ;; what each holds is still asked of the one it is
         (contains? v :opaque) [:opaque (:chars v) (:writ.prove.symbolic/orig (meta v))]
-        (vec-tag v) [:vec (count (:vec v)) (vec-tag v)]
+        (:vec v) [:vec (count (:vec v)) (:kind v) (boolean (:entry v)) (vec-tag v)]
+        (:seqv v) (let [{:keys [base off len sfx kind]} (:seqv v)]
+                    [:seqv base off len (count sfx) kind])
         :else (shape v)))
 
 (def ^:dynamic *same*

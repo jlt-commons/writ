@@ -695,15 +695,6 @@
     (:elem s) (update :elem f)
     (:tmpls s) (update :tmpls #(mapv f %))))
 
-(defn- map-seqv-elems [f s]
-  (cond-> s
-    (:sfx s) (update :sfx #(mapv f %))
-    (:writes s) (update :writes #(mapv (fn [[g k w]] [g k (f w)]) %))))
-
-(defn- map-amap-elems [f am]
-  (cond-> am
-    (:stores am) (update :stores #(mapv (fn [[g k p w]] [g (f k) p (f w)]) %))))
-
 (defn- generalize-seq-kind
   "Fresh symbolic union over vector vs seq kinds for an unknown-set hit."
   [st as-vec as-seq]
@@ -715,7 +706,9 @@
   elements are not enumerated.  Recursively strips map-entry provenance
   (:entry) and generalizes sequential :kind (:vector vs :seq) so a lookup
   argument cannot leak :entry or sequential kind onto the stored element,
-  while preserving Clojure value equality (= hit v)."
+  while preserving Clojure value equality (= hit v).  Gives up on unbounded
+  or computed collections (:seqv, :amap, :mmap, :view, :repeat, unordered
+  set-seqs) whose base reads could reconstruct original nested kinds."
   [st v]
   (let [rec #(unknown-set-hit st %)]
     (cond
@@ -723,21 +716,21 @@
       (:union v) (union-of st (map-snd rec (:union v)))
       (:view v) (give-up! "lookup of a sequence view in a set of unknown elements")
       (contains? v :repeat) (give-up! "lookup of a repeated sequence in a set of unknown elements")
+      (:seqv v) (give-up! "lookup of a vector of unknown length in a set of unknown elements")
+      (:amap v) (give-up! "lookup of a map of unknown size in a set of unknown elements")
+      (:mmap v) (give-up! "lookup of a computed map in a set of unknown elements")
       (:vec v) (let [v' (-> v (dissoc :entry :kind) (update :vec #(mapv rec %)))]
                  (generalize-seq-kind st (assoc v' :kind :vector) (assoc v' :kind :seq)))
-      (:seqv v) (let [sv' (map-seqv-elems rec (:seqv v))]
-                  (generalize-seq-kind st {:seqv (assoc sv' :kind :vector)}
-                                          {:seqv (assoc sv' :kind :seq)}))
       (:map v) (-> v (dissoc :ident)
                    (update :map #(mapv (fn [[p k w]] [p (rec k) (rec w)]) %)))
       (:set v) (let [v' (update v :set #(map-set-elems rec %))]
                  (cond (:clj-set (:set v')) v'
-                       (:ordered (:set v'))
+                       (and (:ordered (:set v')) (:elems (:set v')))
                        (generalize-seq-kind st (assoc-in v' [:set :kind] :vector)
                                                (update v' :set dissoc :kind))
                        :else (give-up! "lookup of a sequence drawn from a set in a set of unknown elements")))
-      (:amap v) (update v :amap #(map-amap-elems rec %))
-      (and (contains? v :opaque) (:seq v)) (-> v (dissoc :seq) (assoc :seqable true))
+      (contains? v :opaque) (cond-> (dissoc v :seq :elem-ty)
+                              (:seq v) (assoc :seqable true))
       :else v)))
 
 (defn- set-lookup

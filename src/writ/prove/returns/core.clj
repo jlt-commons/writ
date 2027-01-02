@@ -44,11 +44,6 @@
   [{:keys [ctx tys]}]
   (readable-type? ctx (first tys)))
 
-(defn- readable-arg
-  "A test that argument i is readable."
-  [i]
-  (fn [{:keys [ctx tys]}] (readable-type? ctx (nth tys i 'Any))))
-
 (defn- bounded-int?
   "Is integer term x of type ty guaranteed to lie in [lo, hi]?"
   [ctx {:keys [x ty lo hi]}]
@@ -192,26 +187,83 @@
                     (contains? '#{Int Nat Bool None} (infer/fn-type ctx cmp [k-ty k-ty]))))))
     false))
 
-(defn comparator-free?
-  "Is a single lookup (get cur k) on a value of ty guaranteed never to
-  invoke a sorted-collection comparator?"
-  [ctx ty]
-  (let [b (ty/bare ty)]
-    (or (ty/unsorted-mapping? b)
-        (ty/unsorted-set? b)
-        (ty/sequence? b)
-        (ty/scalar? b)
-        (ty/data? (:tenv ctx) b))))
+(defn term-eq-safe?
+  "Is term x (of type ty) guaranteed never to throw when compared with =?"
+  ([ctx x] (term-eq-safe? ctx x (type-of ctx x)))
+  ([ctx x ty]
+   (or (ty/eq-safe? (:tenv ctx) ty)
+       (if-let [items (infer/seq-items x)]
+         (every? #(term-eq-safe? ctx %) items)
+         (case (head x)
+           :if (and (term-eq-safe? ctx (nth x 2)) (term-eq-safe? ctx (nth x 3)))
+           :call (let [[_ f & args] x]
+                   (case f
+                     (hash-map array-map) (and (even? (count args)) (every? #(term-eq-safe? ctx %) args))
+                     hash-set (every? #(term-eq-safe? ctx %) args)
+                     false))
+           false)))))
 
-(defn- all-levels-comparator-free?
-  "Is every value reachable by repeated get from ty guaranteed never to
-  be a sorted collection?"
-  [ty]
+(defn- map-keys-eq-safe? [ctx ty]
   (let [b (ty/bare ty)]
+    (or (contains? '#{Nil None} b)
+        (and (ty/hash-map-of? b) (ty/eq-safe? (:tenv ctx) (nth b 1))))))
+
+(defn- set-elems-eq-safe? [ctx ty]
+  (let [b (ty/bare ty)]
+    (or (contains? '#{Nil None} b)
+        (and (ty/hash-set-of? b) (ty/eq-safe? (:tenv ctx) (second b))))))
+
+(defn- elems-eq-safe?
+  "Is every element yielded by iterating a value of ty equality-safe?"
+  [ctx ty]
+  (let [b (ty/bare ty)
+        tenv (:tenv ctx)]
+    (cond (= 'String b) true
+          (ty/data? tenv b) (ty/eq-safe? tenv b)
+          :else (ty/eq-safe? tenv (ty/elem ty)))))
+
+(defn- elems-eq-safe-term? [ctx x ty]
+  (or (elems-eq-safe? ctx ty)
+      (boolean (when-let [items (infer/seq-items x)]
+                 (every? #(term-eq-safe? ctx %) items)))))
+
+(defn lookup-safe?
+  "Is a single lookup (get cur k) on a value of ty with key k (of type k-ty)
+  guaranteed never to invoke a sorted-collection comparator or throw on key
+  equality?"
+  ([ctx ty k-ty] (lookup-safe? ctx ty nil k-ty))
+  ([ctx ty k k-ty]
+   (let [b (ty/bare ty)
+         tenv (:tenv ctx)
+         key-ok? (if k (term-eq-safe? ctx k k-ty) (ty/eq-safe? tenv k-ty))]
+     (cond (or (contains? '#{Nil None} b) (ty/sequence? b) (ty/scalar? b) (ty/data? tenv b)) true
+           (ty/hash-map-of? b) (and (ty/eq-safe? tenv (nth b 1)) key-ok?)
+           (ty/hash-set-of? b) (and (ty/eq-safe? tenv (second b)) key-ok?)
+           :else false))))
+
+(defn- lookup-elem-safe? [ctx ty ks-ty]
+  (let [b (ty/bare ty)
+        tenv (:tenv ctx)]
+    (cond (or (contains? '#{Nil None} b) (ty/sequence? b) (ty/scalar? b) (ty/data? tenv b)) true
+          (ty/hash-map-of? b) (and (ty/eq-safe? tenv (nth b 1)) (elems-eq-safe? ctx ks-ty))
+          (ty/hash-set-of? b) (and (ty/eq-safe? tenv (second b)) (elems-eq-safe? ctx ks-ty))
+          :else false)))
+
+(defn- all-levels-lookup-safe?
+  "Is every value reachable by repeated get from ty with keys drawn from
+  ks-ty guaranteed never to invoke a comparator or throw on key equality?"
+  [ctx ty ks-ty]
+  (let [b (ty/bare ty)
+        tenv (:tenv ctx)]
     (cond (or (contains? '#{Nil None} b) (ty/scalar? b)) true
-          (ty/hash-map-of? b) (all-levels-comparator-free? (nth b 2))
-          (or (ty/hash-set-of? b) (ty/seq-type? b)) (all-levels-comparator-free? (second b))
-          (ty/tuple-type? b) (every? all-levels-comparator-free? (rest b))
+          (ty/hash-map-of? b) (and (ty/eq-safe? tenv (nth b 1))
+                                   (elems-eq-safe? ctx ks-ty)
+                                   (all-levels-lookup-safe? ctx (nth b 2) ks-ty))
+          (ty/hash-set-of? b) (and (ty/eq-safe? tenv (second b))
+                                   (elems-eq-safe? ctx ks-ty)
+                                   (all-levels-lookup-safe? ctx (second b) ks-ty))
+          (ty/seq-type? b) (all-levels-lookup-safe? ctx (second b) ks-ty)
+          (ty/tuple-type? b) (every? #(all-levels-lookup-safe? ctx % ks-ty) (rest b))
           :else false)))
 
 (defn- get-in-next-type
@@ -228,11 +280,11 @@
 
 (defn- get-in-path-safe?
   "Is walking literal path ks with get-in from m-ty guaranteed never to
-  invoke a sorted-collection comparator?"
+  invoke a sorted-collection comparator or throw on key equality?"
   [ctx m-ty ks]
   (loop [ty m-ty, [k & more] ks]
     (cond (nil? k) true
-          (not (comparator-free? ctx ty)) false
+          (not (lookup-safe? ctx ty k (type-of ctx k))) false
           (empty? more) true
           :else (recur (get-in-next-type ty k) more))))
 
@@ -245,8 +297,8 @@
            (or (true-at? ctx [:call 'zero? [:call 'count ks]])
                (true-at? ctx [:call '= [:call 'count ks] [:lit 0]])
                (true-at? ctx [:call 'empty? ks])
-               (all-levels-comparator-free? m-ty)
-               (and (comparator-free? ctx m-ty)
+               (all-levels-lookup-safe? ctx m-ty ks-ty)
+               (and (lookup-elem-safe? ctx m-ty ks-ty)
                     (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]])))))))
 
 (defn- empty-unsorted-mapping? [ty]
@@ -265,12 +317,14 @@
 (defn- path-target
   "Walk literal path ks through unsorted mapping m of type m-ty.  Returns
   [leaf-term leaf-key] when every container along the path is an unsorted
-  mapping, else nil."
-  [m m-ty ks]
+  mapping with equality-safe stored and incoming keys, else nil."
+  [ctx m m-ty ks]
   (if (empty? ks)
-    (when (ty/unsorted-mapping? m-ty) [m t/tnil])
+    (when (and (ty/unsorted-mapping? m-ty) (map-keys-eq-safe? ctx m-ty)) [m t/tnil])
     (loop [term m, ty m-ty, [k & more] ks]
-      (when (ty/unsorted-mapping? ty)
+      (when (and (ty/unsorted-mapping? ty)
+                 (map-keys-eq-safe? ctx ty)
+                 (term-eq-safe? ctx k))
         (if (empty? more)
           [term k]
           (recur [:call 'get term k] (nested-lookup-type ty k) more))))))
@@ -280,14 +334,19 @@
     (and (= 3 (count args))
          (readable-type? ctx ks-ty)
          (if-let [path (infer/seq-items ks)]
-           (some? (path-target m m-ty path))
-           (or (empty-unsorted-mapping? m-ty)
-               (and (ty/unsorted-mapping? m-ty) (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]])))))))
+           (some? (path-target ctx m m-ty path))
+           (and (elems-eq-safe? ctx ks-ty)
+                (or (empty-unsorted-mapping? m-ty)
+                    (and (ty/unsorted-mapping? m-ty)
+                         (map-keys-eq-safe? ctx m-ty)
+                         (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]]))))))))
 
 (defn- update-returns? [{:keys [ctx args tys fn-returns?]}]
-  (let [[m k f] args, [m-ty] tys]
+  (let [[m k f] args, [m-ty k-ty] tys]
     (and (<= 3 (count args))
          (ty/unsorted-mapping? m-ty)
+         (map-keys-eq-safe? ctx m-ty)
+         (term-eq-safe? ctx k k-ty)
          (fn-returns? f (into [(infer/call-type ctx 'get [m k])] (subvec tys 3)) nil))))
 
 (defn- update-in-returns? [{:keys [ctx args tys fn-returns?]}]
@@ -295,11 +354,14 @@
     (and (<= 3 (count args))
          (readable-type? ctx ks-ty)
          (let [leaf-ty (if-let [path (infer/seq-items ks)]
-                         (when-let [[leaf-m leaf-k] (path-target m m-ty path)]
+                         (when-let [[leaf-m leaf-k] (path-target ctx m m-ty path)]
                            (infer/call-type ctx 'get [leaf-m leaf-k]))
-                         (cond (empty-unsorted-mapping? m-ty) 'Nil
-                               (and (ty/unsorted-mapping? m-ty) (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]]))
-                               (if (ty/map-of? (ty/bare m-ty)) (ty/join 'Nil (nth (ty/bare m-ty) 2)) 'Any)))]
+                         (when (elems-eq-safe? ctx ks-ty)
+                           (cond (empty-unsorted-mapping? m-ty) 'Nil
+                                 (and (ty/unsorted-mapping? m-ty)
+                                      (map-keys-eq-safe? ctx m-ty)
+                                      (true-at? ctx [:call '<= [:call 'count ks] [:lit 1]]))
+                                 (if (ty/map-of? (ty/bare m-ty)) (ty/join 'Nil (nth (ty/bare m-ty) 2)) 'Any))))]
            (and (some? leaf-ty)
                 (fn-returns? f (into [leaf-ty] (subvec tys 3)) nil))))))
 
@@ -307,12 +369,21 @@
   (let [[f] args, m-tys (rest tys)]
     (cond (zero? (count args)) false
           (<= (count args) 2) true
-          (not (every? ty/unsorted-mapping? m-tys)) false
+          (not (every? #(and (ty/unsorted-mapping? %) (map-keys-eq-safe? ctx %)) m-tys)) false
           :else (some? (infer/merge-with-val-type ctx f m-tys #(fn-returns? f [%1 %2] nil))))))
 
-(defn- pair-vectors? [x]
-  (when-let [items (infer/seq-items x)]
-    (every? #(and (= :vector (t/sq-kind %)) (= 2 (count (t/elems-list (second %))))) items)))
+(defn- map-input-keys-eq-safe? [ctx from e]
+  (let [eb (ty/bare e)
+        tenv (:tenv ctx)]
+    (cond (ty/entry-type? eb) (or (= 'None eb) (ty/eq-safe? tenv (nth eb 1)))
+          (ty/mapping? e) (or (contains? '#{Nil None} eb)
+                              (and (ty/map-of? eb) (ty/eq-safe? tenv (nth eb 1))))
+          :else (boolean
+                  (when-let [items (when from (infer/seq-items from))]
+                    (every? #(and (= :vector (t/sq-kind %))
+                                  (let [es (t/elems-list (second %))]
+                                    (and (= 2 (count es)) (term-eq-safe? ctx (first es)))))
+                            items))))))
 
 (declare xform-returns)
 
@@ -345,12 +416,12 @@
 
 (defn- xform-returns
   "[ok? out-elem-ty] for transducer xf applied to elements of type e from coll."
-  [{:keys [xf e] :as req}]
+  [{:keys [ctx xf e] :as req}]
   (if-not (= :call (head xf))
     [false 'Any]
     (let [[_ f & args] xf]
       (cond (= 'comp f) (xform-comp (assoc req :args args))
-            (and (= 'distinct f) (empty? args)) [true e]
+            (and (= 'distinct f) (empty? args)) [(ty/eq-safe? (:tenv ctx) e) e]
             (= 1 (count args)) (if-let [h (get xform-handlers f)]
                                  (h (assoc req :args args))
                                  [false 'Any])
@@ -361,31 +432,99 @@
     (0 1) true
     2 (let [[_ from] args, [to-ty from-ty] tys]
         (and (readable-type? ctx from-ty)
-             (or (ty/sequence? to-ty) (ty/unsorted-set? to-ty)
+             (or (ty/sequence? to-ty)
+                 (and (ty/unsorted-set? to-ty)
+                      (set-elems-eq-safe? ctx to-ty)
+                      (elems-eq-safe-term? ctx from from-ty))
                  (and (ty/unsorted-mapping? to-ty)
-                      (let [e (ty/elem from-ty)]
-                        (or (ty/entry-type? (ty/bare e)) (ty/mapping? e) (pair-vectors? from)))))))
+                      (map-keys-eq-safe? ctx to-ty)
+                      (map-input-keys-eq-safe? ctx from (ty/elem from-ty))))))
     3 (let [[_ xf from] args, [to-ty _ from-ty] tys]
         (and (readable-type? ctx from-ty)
              (let [[ok? out-e] (xform-returns {:ctx ctx :fn-returns? fn-returns? :xf xf
                                                :e (ty/elem from-ty) :coll from})]
                (and ok?
-                    (or (ty/sequence? to-ty) (ty/unsorted-set? to-ty)
+                    (or (ty/sequence? to-ty)
+                        (and (ty/unsorted-set? to-ty)
+                             (set-elems-eq-safe? ctx to-ty)
+                             (ty/eq-safe? (:tenv ctx) out-e))
                         (and (ty/unsorted-mapping? to-ty)
-                             (or (ty/entry-type? (ty/bare out-e)) (ty/mapping? out-e))))))))
+                             (map-keys-eq-safe? ctx to-ty)
+                             (map-input-keys-eq-safe? ctx nil out-e)))))))
     false))
 
-(defn- dissoc-returns? [{:keys [args tys]}]
-  (or (= 1 (count args))
-      (and (< 1 (count args)) (ty/unsorted-mapping? (first tys)))))
+(defn- contains?-returns? [{:keys [ctx args tys]}]
+  (and (= 2 (count args))
+       (let [[_ k] args, [t-ty k-ty] tys
+             b (ty/bare t-ty)]
+         (cond (contains? '#{Nil None} b) true
+               (ty/hash-map-of? b) (and (ty/eq-safe? (:tenv ctx) (nth b 1))
+                                        (term-eq-safe? ctx k k-ty))
+               (ty/hash-set-of? b) (and (ty/eq-safe? (:tenv ctx) (second b))
+                                        (term-eq-safe? ctx k k-ty))
+               :else false))))
 
-(defn- disj-returns? [{:keys [args tys]}]
-  (or (= 1 (count args))
-      (and (< 1 (count args)) (ty/unsorted-set? (first tys)))))
+(defn- assoc-returns? [{:keys [ctx args tys]}]
+  (and (odd? (count args))
+       (< 1 (count args))
+       (ty/unsorted-mapping? (first tys))
+       (map-keys-eq-safe? ctx (first tys))
+       (every? true? (map #(term-eq-safe? ctx %1 %2)
+                          (take-nth 2 (rest args))
+                          (take-nth 2 (rest tys))))))
 
-(defn- merge-returns? [{:keys [args tys]}]
+(defn- dissoc-returns? [{:keys [ctx args tys]}]
+  (or (= 1 (count args))
+      (and (< 1 (count args))
+           (ty/unsorted-mapping? (first tys))
+           (map-keys-eq-safe? ctx (first tys))
+           (every? true? (map #(term-eq-safe? ctx %1 %2) (rest args) (rest tys))))))
+
+(defn- disj-returns? [{:keys [ctx args tys]}]
+  (or (= 1 (count args))
+      (and (< 1 (count args))
+           (ty/unsorted-set? (first tys))
+           (set-elems-eq-safe? ctx (first tys))
+           (every? true? (map #(term-eq-safe? ctx %1 %2) (rest args) (rest tys))))))
+
+(defn- conj-returns? [{:keys [ctx args tys]}]
+  (and (pos? (count args))
+       (let [t-ty (first tys)]
+         (or (ty/sequence? t-ty)
+             (and (ty/unsorted-set? t-ty)
+                  (or (= 1 (count args))
+                      (and (set-elems-eq-safe? ctx t-ty)
+                           (every? true? (map #(term-eq-safe? ctx %1 %2) (rest args) (rest tys))))))))))
+
+(defn- merge-returns? [{:keys [ctx args tys]}]
   (or (<= (count args) 1)
-      (every? ty/unsorted-mapping? tys)))
+      (every? #(and (ty/unsorted-mapping? %) (map-keys-eq-safe? ctx %)) tys)))
+
+(defn- map-ctor-returns? [{:keys [ctx args tys]}]
+  (and (even? (count args))
+       (every? true? (map #(term-eq-safe? ctx %1 %2)
+                          (take-nth 2 args)
+                          (take-nth 2 tys)))))
+
+(defn- hash-set-returns? [{:keys [ctx args tys]}]
+  (every? true? (map #(term-eq-safe? ctx %1 %2) args tys)))
+
+(defn- zipmap-returns? [{:keys [ctx args tys]}]
+  (and (= 2 (count args))
+       (readable-type? ctx (first tys))
+       (readable-type? ctx (second tys))
+       (elems-eq-safe-term? ctx (first args) (first tys))))
+
+(defn- set-returns? [{:keys [ctx args tys]}]
+  (and (= 1 (count args))
+       (ty/collection? (first tys))
+       (elems-eq-safe-term? ctx (first args) (first tys))))
+
+(defn- distinct-returns? [{:keys [ctx args tys]}]
+  (or (= 0 (count args))
+      (and (= 1 (count args))
+           (readable-type? ctx (first tys))
+           (elems-eq-safe-term? ctx (first args) (first tys)))))
 
 (defn- keyword-returns? [{:keys [args tys]}]
   (case (count args)
@@ -403,7 +542,7 @@
   "clojure.core fn -> whether a call of it returns, given {:ctx :args :tys
   :fn-returns?}."
   (merge
-    (entries '[str list vector hash-set comp writ.prove.term/strict] any-arguments)
+    (entries '[str list vector comp writ.prove.term/strict] any-arguments)
     (entries '[not nil? some? true? false? boolean boolean? keyword? symbol? string? char? number?
                integer? map? vector? sequential? set? fn? identity complement]
              (arity 1))
@@ -416,14 +555,15 @@
     (entries '[seq first second rest next empty? count last butlast reverse vec] (both (arity 1) readable?))
     (entries '[keys vals] (both (arity 1) (argument 0 ty/mapping?)))
     (entries '[key val] (both (arity 1) (argument 0 ty/entry-type?)))
-    (entries '[hash-map array-map] #(even? (count (:args %))))
+    (entries '[hash-map array-map] map-ctor-returns?)
     (entries '[map filter remove keep]
              (fn [{:keys [args tys] :as call}]
                (or (= 1 (count args))
                    (and (= 2 (count args)) (ty/collection? (second tys)) (over-elements call)))))
     (entries '[mapv filterv every? some not-any?]
              (both (arity 2) (argument 1 ty/collection?) over-elements))
-    {'distinct (fn [{:keys [args] :as call}] (or (= 0 (count args)) (and (= 1 (count args)) (readable? call))))
+    {'hash-set hash-set-returns?
+     'distinct distinct-returns?
      'take (fn [{:keys [args tys]}]
              (or (= 1 (count args))
                  (and (= 2 (count args)) (ty/integer-type? (first tys)) (ty/collection? (second tys)))))
@@ -434,10 +574,11 @@
                       (ty/collection? (second tys)))))
      'nth nth-returns?
      'subvec subvec-returns?
-     'get (fn [{:keys [ctx args tys]}] (and (<= 2 (count args) 3) (comparator-free? ctx (first tys))))
+     'get (fn [{:keys [ctx args tys]}]
+            (and (<= 2 (count args) 3) (lookup-safe? ctx (first tys) (second args) (second tys))))
      'get-in get-in-returns?
-     'contains? (both (arity 2) (argument 0 #(or (ty/unsorted-mapping? %) (ty/unsorted-set? %))))
-     'assoc (both #(odd? (count (:args %))) #(< 1 (count (:args %))) (argument 0 ty/unsorted-mapping?))
+     'contains? contains?-returns?
+     'assoc assoc-returns?
      'assoc-in assoc-in-returns?
      'update update-returns?
      'update-in update-in-returns?
@@ -445,11 +586,11 @@
      'disj disj-returns?
      'merge merge-returns?
      'merge-with merge-with-returns?
-     'zipmap (both (arity 2) (readable-arg 0) (readable-arg 1))
-     'set (both (arity 1) (argument 0 ty/collection?))
+     'zipmap zipmap-returns?
+     'set set-returns?
      'cons (both (arity 2) (argument 1 ty/collection?))
      'concat (fn [{:keys [tys]}] (every? ty/collection? tys))
-     'conj (both some-argument? (argument 0 #(or (ty/sequence? %) (ty/unsorted-set? %))))
+     'conj conj-returns?
      'into into-returns?
      'keyword keyword-returns?
      'name (both (arity 1) (argument 0 #(contains? '#{String Keyword Symbol None} %)))

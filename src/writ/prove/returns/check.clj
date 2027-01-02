@@ -127,10 +127,11 @@
           (= :fn (head f)) (and (= (count (second f)) (count tys))
                                 (whole? ctx calls (t/subst (nth f 2) (zipmap (second f) vars)) depth))
           (= :lit (head f)) (and (keyword? (second f)) (<= 1 (count tys) 2)
-                                 (core/comparator-free? ctx (first tys)))
+                                 (core/lookup-safe? ctx (first tys) 'Keyword))
           (= :call (head f))
           (case (second f)
-            hash-set (and (= 1 (count tys)) (whole? ctx calls f depth))
+            hash-set (and (= 1 (count tys)) (whole? ctx calls f depth)
+                          (ty/eq-safe? (:tenv ctx) (first tys)))
             complement (and (= 3 (count f)) (fn-returns? ctx calls depth (nth f 2) tys coll))
             comp (comp-returns? ctx {:calls calls :depth depth :fs (subvec f 2) :tys tys :coll coll})
             false)
@@ -239,7 +240,7 @@
   to args return?"
   [ctx {:keys [calls f args depth]}]
   (case (second f)
-    hash-set (= 1 (count args))
+    hash-set (and (= 1 (count args)) (core/term-eq-safe? ctx (first args)))
     complement (and (= 3 (count f)) (whole? ctx calls (into [:ap (nth f 2)] args) depth))
     comp (let [fs (subvec f 2)]
            (cond (empty? fs) (= 1 (count args))
@@ -258,7 +259,7 @@
              :fn (and (= (count (second f)) (count args)) (pos? depth)
                       (whole? ctx calls (t/subst (nth f 2) (zipmap (second f) args)) (dec depth)))
              :lit (and (keyword? (second f)) (<= 1 (count args) 2)
-                       (core/comparator-free? ctx (type-of ctx (first args))))
+                       (core/lookup-safe? ctx (type-of ctx (first args)) 'Keyword))
              :call (applied-call-returns? ctx {:calls calls :f f :args args :depth depth})
              false))))
 
