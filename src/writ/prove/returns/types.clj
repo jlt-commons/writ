@@ -4,16 +4,20 @@
   A type is a law's (Nat, Int, Bool, Keyword, String, Symbol, (List T),
   (Vec T), (Set T), (Maybe T), (Map K V), (Tuple A B), a record's map of
   keys to types, a data type's name) or one of the check's own: Nil, nil's;
-  None, of what never returns; Any, of what is not known; (Ne T), nil or a
+  None, of what never returns; Any, of what is not known; (Seq T), any
+  non-nil sequence (vector, list, lazy seq, range, repeat); (Ne T), nil or a
   sequence that has an element, what seq and next give; and (Entry K V), a
-  map entry, what iterating a map yields.  (Vec T) is a sequence of any
-  kind, a vector or not.  A type says what a term's value is where it
-  returns, not that it does.")
+  map entry, what iterating a map yields.  (Vec T) is a Clojure vector
+  (vector?, length <= Integer/MAX_VALUE).  A type says what a term's value
+  is where it returns, not that it does.")
 
 (defn seq-type?
   "Is ty the type of a sequence, or of one or nil?"
   [ty]
-  (and (seq? ty) (contains? '#{List Vec Ne} (first ty))))
+  (and (seq? ty) (contains? '#{List Vec Seq Ne} (first ty))))
+
+(defn vec-type? [ty] (and (seq? ty) (= 'Vec (first ty))))
+(defn- non-nil-seq? [ty] (and (seq? ty) (contains? '#{Vec Seq} (first ty))))
 
 (defn maybe-type? [ty] (and (seq? ty) (= 'Maybe (first ty))))
 (defn map-of? [ty] (and (seq? ty) (= 'Map (first ty))))
@@ -31,7 +35,7 @@
   [ty]
   (cond (= 'None ty) 'Nil
         (contains? '#{Any Nil} ty) ty
-        (or (maybe-type? ty) (and (seq-type? ty) (not= 'Vec (first ty)))) ty
+        (or (maybe-type? ty) (and (seq-type? ty) (not (non-nil-seq? ty)))) ty
         :else (list 'Maybe ty)))
 
 (declare join)
@@ -39,7 +43,12 @@
 (defn- join-nil
   "The type of nil or a value of ty."
   [ty]
-  (if (and (seq-type? ty) (= 'Vec (first ty))) (list 'List (second ty)) (maybe ty)))
+  (if (non-nil-seq? ty) (list 'List (second ty)) (maybe ty)))
+
+(defn- join-seq-head [a b]
+  (cond (= a b) a
+        (and (contains? '#{Vec Seq} a) (contains? '#{Vec Seq} b)) 'Seq
+        :else 'List))
 
 (defn- join-compound
   "join of two types neither of which holds the other, by their parts."
@@ -50,7 +59,7 @@
           (and alike? (contains? '#{Map Set Tuple Entry} (first a))) (cons (first a) (map join (rest a) (rest b)))
           (and (tuple-type? a) (tuple-type? b) (= (count a) (count b))) (cons 'Tuple (map join (rest a) (rest b)))
           (and (seq-type? a) (seq-type? b))
-          (list (if (= (first a) (first b)) (first a) 'List) (join (second a) (second b)))
+          (list (join-seq-head (first a) (first b)) (join (second a) (second b)))
           :else 'Any)))
 
 (defn join
@@ -73,6 +82,9 @@
         (and (map? ty) (:writ/elems ty)) (list 'List (:writ/elems ty))
         :else ty))
 
+(defn- seq-head-fits? [a b]
+  (or (= a b) (= 'List b) (and (= 'Vec a) (= 'Seq b))))
+
 (defn fits?
   "Is every value of type a one of type b?"
   [a b]
@@ -81,7 +93,7 @@
         (= 'Nil a) (contains? '#{List Maybe Ne} (first b))
         (maybe-type? b) (fits? (bare a) (second b))
         (not (seq? a)) false
-        (and (seq-type? a) (seq-type? b) (or (= (first a) (first b)) (= 'List (first b))))
+        (and (seq-type? a) (seq-type? b) (seq-head-fits? (first a) (first b)))
         (fits? (second a) (second b))
         (and (entry-of? a) (= 'Tuple (first b)) (= 3 (count b)))
         (and (fits? (nth a 1) (nth b 1)) (fits? (nth a 2) (nth b 2)))

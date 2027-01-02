@@ -1279,25 +1279,32 @@ The manifest covers these parts of an end-to-end code claim:
   prover translates (`assoc-in`, `bit-shift-left`, `bit-shift-right`,
   `butlast`, `comp`, `complement`, `disj`, `get-in`, `into`, `key`,
   `keyword`, `map-indexed`, `merge-with`, `name`, `sort-by`, `subvec`,
-  `update`, `update-in`, `val`, `zipmap`), together with `(Set T)` and
-  `(Entry K V)` in `writ.prove.returns.types` and `writ.prove.returns.infer`
-  (so `disj`, `key`/`val` on `MapEntry` values, and map targets of `into`
-  are checked soundly without conflating plain 2-tuples or non-vector
-  sequences) and `comp`/`complement`/keyword fn application in
-  `writ.prove.returns.check` and `infer`. `bit-shift-left`, `bit-shift-right`,
-  and `repeat` require operands (and `repeat`'s count) to be proven within
-  signed 64-bit `Long` range (literals, shift results, or terms with proven
-  lower and `<= Long/MAX_VALUE` upper bounds — `count` is not exempt because
-  Jolt computes exact `BigInt` lengths for large `range`s and throws on
+  `update`, `update-in`, `val`, `zipmap`), together with `(Set T)`,
+  `(Entry K V)`, and `(Seq T)` in `writ.prove.returns.types` and
+  `writ.prove.returns.infer` (separating strict Clojure vectors `(Vec T)`
+  whose length fits in 32-bit `int` from general non-nil sequences `(Seq T)`
+  including lists, `range`, `repeat`, and lazy seqs, so `disj`, `key`/`val`
+  on `MapEntry` values, map targets of `into`, `subvec`, and 2-arg `nth` are
+  checked soundly without conflating plain 2-tuples or non-vector sequences)
+  and `comp`/`complement`/keyword fn application in `writ.prove.returns.check`
+  and `infer`. `bit-shift-left`, `bit-shift-right`, and `repeat` require
+  operands (and `repeat`'s count) to be proven within signed 64-bit `Long`
+  range (literals, shift results, or terms with proven lower and
+  `<= Long/MAX_VALUE` upper bounds — `count` is not exempt because Jolt
+  computes exact `BigInt` lengths for large `range`s and throws on
   out-of-range `BigInt` shift operands and `repeat` counts); 2-arg `drop`
   requires a count `<= Integer/MAX_VALUE` (Jolt's `IDrop` casts positive
-  counts to 32-bit `int`), and `nth` requires signed 32-bit `Int` indices
-  where unchecked by a materialized sequence's length. `sort-by` validates
+  counts to 32-bit `int`), and `nth` requires proven signed 32-bit `Int`
+  indices (on 2-arg `nth`, a `vector-valued?` `(Vec T)` target or a literal
+  sequence with known length `<= Integer/MAX_VALUE` also suffices since
+  `0 <= i < (count x)`, while `(Seq T)` / `(List T)` targets are not exempt
+  because they may hold a large `range`). `sort-by` validates
   comparator eligibility independently of collection emptiness (since Jolt
   rejects collection comparators before inspecting the input), and `subvec`
-  requires a proven vector value (`vector?` or vector-returning form) with
-  in-bounds integer indices. `returns/types.clj`, `returns/infer.clj`,
-  `returns/check.clj`, and `returns/core.clj` are repinned for this (#313).
+  requires a proven vector value (`(Vec T)`, `vector?`, or vector-returning
+  form) with in-bounds integer indices. `returns/types.clj`,
+  `returns/infer.clj`, `returns/check.clj`, and `returns/core.clj` are
+  repinned for this (#313).
 
   That recursive fns end: a recursive fn's own calls are taken to return
   while its body is read, which says that it returns only if it ends. So it

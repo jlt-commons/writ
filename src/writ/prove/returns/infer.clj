@@ -131,6 +131,7 @@
   (fn-type ctx f [(ty/elem coll)]))
 
 (defn- vec-of [ty] (list 'Vec ty))
+(defn- seq-of [ty] (list 'Seq ty))
 
 (defn- first-type [ctx [x] [ty]]
   (if (ty/collection? ty)
@@ -165,7 +166,7 @@
   (cond (not (ty/seq-type? ty)) (part-type ctx x i ty)
         default (ty/join (ty/elem ty) (type-of ctx default))
         ;; nil has a nil at every index
-        (or (= 'Vec (first ty)) (non-empty? ctx x)) (ty/elem ty)
+        (or (contains? '#{Vec Seq} (first ty)) (non-empty? ctx x)) (ty/elem ty)
         :else (ty/join 'Nil (ty/elem ty))))
 
 (defn- get-type [ctx [m k default] [ty]]
@@ -309,12 +310,15 @@
   (fn [_ _ [ty]] (list 'List (if (ty/map-of? ty) (nth ty i) 'Any))))
 
 (defn- range-type [_ args [lo :as tys]]
-  (vec-of (cond (not (every? ty/integer-type? tys)) 'Any
+  (seq-of (cond (not (every? ty/integer-type? tys)) 'Any
                 (or (= 1 (count args)) (= 'Nat lo)) 'Nat
                 :else 'Int)))
 
-(defn- conj-type [_ _ [ty & tys]]
-  (cond (ty/seq-type? ty) (vec-of (ty/join-all (cons (second ty) tys)))
+(defn- conj-type [_ args [ty & tys]]
+  (cond (= 1 (count args)) ty
+        (ty/vec-type? ty) (vec-of (ty/join-all (cons (second ty) tys)))
+        (ty/seq-type? ty) (seq-of (ty/join-all (cons (second ty) tys)))
+        (= 'Nil ty) (seq-of (ty/join-all tys))
         (ty/set-of? ty) (list 'Set (ty/join-all (cons (second ty) tys)))
         :else 'Any))
 
@@ -344,7 +348,7 @@
     (let [to-ty (first tys)
           from-e (ty/elem (peek tys))
           e (if (= 3 (count args)) (xform-elem ctx (second args) from-e) from-e)]
-      (cond (and (ty/seq-type? to-ty) (= 'Vec (first to-ty))) (vec-of (ty/join (second to-ty) e))
+      (cond (ty/vec-type? to-ty) (vec-of (ty/join (second to-ty) e))
             (or (ty/seq-type? to-ty) (= 'Nil to-ty)) (list 'List (ty/join (ty/elem to-ty) e))
             (ty/set-of? to-ty) (list 'Set (ty/join (second to-ty) e))
             (ty/map-of? to-ty)
@@ -405,31 +409,35 @@
                (constantly 'Bool))
     (same-type '[+ * max min inc] numbers)
     (same-type '[- dec quot rem mod bit-shift-left bit-shift-right] integers)
-    (same-type '[list vector] (fn [_ _ tys] (vec-of (ty/join-all tys))))
-    (same-type '[filter filterv remove take drop] (fn [_ args [_ ty]] (if (= 2 (count args)) (vec-of (ty/elem ty)) 'Any)))
-    (same-type '[vec rest reverse sort subvec] (fn [_ _ [ty]] (vec-of (ty/elem ty))))
+    (same-type '[filter remove take drop] (fn [_ args [_ ty]] (if (= 2 (count args)) (seq-of (ty/elem ty)) 'Any)))
+    (same-type '[vec subvec] (fn [_ _ [ty]] (vec-of (ty/elem ty))))
+    (same-type '[rest reverse sort] (fn [_ _ [ty]] (seq-of (ty/elem ty))))
     (same-type '[seq next] (fn [_ _ [ty]] (list 'Ne (ty/elem ty))))
-    (same-type '[map mapv keep] (fn [ctx args tys] (if (= 2 (count args)) (vec-of (applied-to ctx args tys)) 'Any)))
+    (same-type '[map keep] (fn [ctx args tys] (if (= 2 (count args)) (seq-of (applied-to ctx args tys)) 'Any)))
     (same-type '[hash-map array-map] (fn [_ _ tys] (with-entries empty-map tys)))
     {'count (constantly 'Nat)
      'str (constantly 'String)
      'name (constantly 'String)
      'keyword keyword-type
-     'distinct (fn [_ args [ty]] (if (= 1 (count args)) (vec-of (ty/elem ty)) 'Any))
+     'vector (fn [_ _ tys] (vec-of (ty/join-all tys)))
+     'list (fn [_ _ tys] (seq-of (ty/join-all tys)))
+     'mapv (fn [ctx args tys] (if (= 2 (count args)) (vec-of (applied-to ctx args tys)) 'Any))
+     'filterv (fn [_ args [_ ty]] (if (= 2 (count args)) (vec-of (ty/elem ty)) 'Any))
+     'distinct (fn [_ args [ty]] (if (= 1 (count args)) (seq-of (ty/elem ty)) 'Any))
      'butlast (fn [_ _ [ty]] (list 'List (ty/elem ty)))
      'hash-set (fn [_ _ tys] (list 'Set (ty/join-all tys)))
      'set (fn [_ _ [ty]] (list 'Set (ty/elem ty)))
      'disj disj-type
-     'mapcat (fn [ctx args tys] (if (= 2 (count args)) (vec-of (ty/elem (applied-to ctx args tys))) 'Any))
+     'mapcat (fn [ctx args tys] (if (= 2 (count args)) (seq-of (ty/elem (applied-to ctx args tys))) 'Any))
      'map-indexed (fn [ctx args [_ ty]]
-                    (if (= 2 (count args)) (vec-of (fn-type ctx (first args) ['Nat (ty/elem ty)])) 'Any))
-     'sort-by (fn [_ args tys] (if (<= 2 (count args) 3) (vec-of (ty/elem (peek tys))) 'Any))
-     'cons (fn [_ _ [x ty]] (vec-of (ty/join x (ty/elem ty))))
-     'concat (fn [_ _ tys] (vec-of (ty/join-all (map ty/elem tys))))
+                    (if (= 2 (count args)) (seq-of (fn-type ctx (first args) ['Nat (ty/elem ty)])) 'Any))
+     'sort-by (fn [_ args tys] (if (<= 2 (count args) 3) (seq-of (ty/elem (peek tys))) 'Any))
+     'cons (fn [_ _ [x ty]] (seq-of (ty/join x (ty/elem ty))))
+     'concat (fn [_ _ tys] (seq-of (ty/join-all (map ty/elem tys))))
      'conj conj-type
      'into into-type
      'range range-type
-     'repeat (fn [_ _ [_ ty]] (vec-of ty))
+     'repeat (fn [_ _ [_ ty]] (seq-of ty))
      'first first-type, 'second second-type, 'last last-type, 'nth nth-type
      'get get-type, 'get-in get-in-type
      'assoc assoc-type, 'assoc-in assoc-in-type
@@ -550,8 +558,11 @@
     (case (head x)
       :lit (literal-type (second x))
       :nil 'Nil
-      :sq (or (when-let [items (list-items (second x))] (constructed-type ctx items))
-              (vec-of (elems-type ctx (second x))))
+      :sq (or (when (= :vector (t/sq-kind x))
+                (when-let [items (list-items (second x))] (constructed-type ctx items)))
+              (if (= :vector (t/sq-kind x))
+                (vec-of (elems-type ctx (second x)))
+                (seq-of (elems-type ctx (second x)))))
       :lin (if (every? #(ty/integer-type? (type-of ctx (first %))) (nth x 2)) 'Int 'Any)
       (:le :ieq) 'Bool
       :if (if-type ctx x)
@@ -584,8 +595,10 @@
   [ctx x ty]
   (let [says? (fn [& preds] (some #(true-at? ctx [:call % x]) preds))]
     (cond (= 'Int ty) (if (natural? ctx x) 'Nat 'Int)
+          (and (ty/seq-type? ty) (not (ty/vec-type? ty)) (says? 'vector?)) (vec-of (ty/elem ty))
           (not= 'Any ty) ty
-          (says? 'sequential? 'vector?) '(Vec Any)
+          (says? 'vector?) '(Vec Any)
+          (says? 'sequential?) '(Seq Any)
           (says? 'map?) any-map
           (says? 'set?) '(Set Any)
           (says? 'integer?) (if (natural? ctx x) 'Nat 'Int)

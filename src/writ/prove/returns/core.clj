@@ -94,6 +94,18 @@
           :else (or (some? (k/term-type ctx [:call 'nth x i]))
                     (and literal (pos? literal) (some? (infer/field-type ctx x literal)))))))
 
+(defn- vector-valued?
+  "Is term v guaranteed to evaluate to a Clojure vector (not a list or nil)?"
+  [ctx v]
+  (or (ty/vec-type? (type-of ctx v))
+      (= :vector (t/sq-kind v))
+      (and (= :call (head v)) (contains? '#{vector vec mapv filterv subvec} (second v)))
+      (and (= :call (head v)) (contains? '#{conj assoc update} (second v))
+           (<= 3 (count v)) (vector-valued? ctx (nth v 2)))
+      (and (= :call (head v)) (= 'into (second v))
+           (or (= 2 (count v)) (and (<= 3 (count v)) (vector-valued? ctx (nth v 2)))))
+      (true-at? ctx [:call 'vector? v])))
+
 (defn- nth-returns? [{:keys [ctx args tys]}]
   (let [[x i] args, [ty i-ty] tys]
     (case (count args)
@@ -101,23 +113,12 @@
               (= 'Nil ty) (int32-int? ctx i i-ty)
               (ty/sequence? ty) (and (true-at? ctx [:call '<= [:lit 0] i])
                                      (true-at? ctx [:call '< i [:call 'count x]])
-                                     (if (and (= :call (head x)) (contains? '#{range repeat} (second x)))
-                                       (int32-int? ctx i i-ty)
-                                       (not (true-at? ctx [:call '< [:lit Integer/MAX_VALUE] i]))))
+                                     (or (vector-valued? ctx x)
+                                         (int32-int? ctx i i-ty)
+                                         (some-> (infer/seq-items x) count (<= Integer/MAX_VALUE))))
               :else (part? ctx x i ty))
       3 (and (int32-int? ctx i i-ty) (or (ty/sequence? ty) (ty/data? (:tenv ctx) ty)))
       false)))
-
-(defn- vector-valued?
-  "Is term v guaranteed to evaluate to a Clojure vector (not a list or nil)?"
-  [ctx v]
-  (or (= :vector (t/sq-kind v))
-      (and (= :call (head v)) (contains? '#{vector vec mapv filterv subvec} (second v)))
-      (and (= :call (head v)) (contains? '#{conj assoc update} (second v))
-           (<= 3 (count v)) (vector-valued? ctx (nth v 2)))
-      (and (= :call (head v)) (= 'into (second v))
-           (or (= 2 (count v)) (and (<= 3 (count v)) (vector-valued? ctx (nth v 2)))))
-      (true-at? ctx [:call 'vector? v])))
 
 (defn- subvec-returns? [{:keys [ctx args tys]}]
   (let [[v start end] args, [_ s-ty e-ty] tys]

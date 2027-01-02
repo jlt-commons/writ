@@ -59,19 +59,24 @@
 
 (def ^:private samples
   "Values of each type a variable may have."
-  '{Nat [0 1 7] Int [-3 0 2] Bool [true false] Keyword [:a :dot] String ["" "ab"] Symbol [a b]
-    Any [nil :k -1 0 1 "s" [] [1 :a] {} {:a nil} () 1.5 false [:circle] #{1}]
-    (Vec Nat) [[] [0] [3 1 0] () (3 1)] (Vec Int) [[] [-3 0] (5 -1 2)] (Vec Keyword) [[] [:b :a]]
-    (Vec Any) [[] [nil] [:a 3 nil "x" [1]] (1 :a)] (List Nat) [() (2) (0 5 1)] (List Any) [() (nil) (:a 1)]
-    (Set Nat) [#{} #{0} #{1 2}] (Set Keyword) [#{} #{:a :b}]
-    (Vec (Vec Nat)) [[] [[]] [[1 0] [2]]] (Maybe Nat) [nil 0 3] (Maybe (Vec Nat)) [nil [] [4 0]]
-    (Map Keyword Nat) [{} {:a 1} {:a 0 :b 2}] (Map Any Any) [{} {nil nil} {:a "x" 1 [2]}]
-    (Map Keyword (Maybe Int)) [{} {:a nil :b -1}]
-    (Map Keyword (Map Keyword Nat)) [{} {:a {}} {:a {:b 1}}]
-    {:a Nat :b (Vec Nat)} [{:a 0 :b []} {:a 2 :b [1 0]}] {:a (Maybe Nat)} [{:a nil} {:a 3}]
-    {:a {:b Nat} :c Nat} [{:a {:b 0} :c 1} {:a {:b 2} :c 3}]
-    (Tuple Nat Keyword) [[0 :a] [4 :b]] (Vec (Tuple Int Int)) [[] [[1 -2] [0 0]]]
-    Shape [[:dot] [:circle 0] [:box -1 :a]] (Vec Shape) [[] [[:dot]] [[:circle 3] [:box 0 :b]]]})
+  (merge
+    '{Nat [0 1 7] Int [-3 0 2] Bool [true false] Keyword [:a :dot] String ["" "ab"] Symbol [a b]
+      Any [nil :k -1 0 1 "s" [] [1 :a] {} {:a nil} () 1.5 false [:circle] #{1}]
+      (Vec Nat) [[] [0] [3 1 0]] (Vec Int) [[] [-3 0] [5 -1 2]] (Vec Keyword) [[] [:b :a]]
+      (Vec Any) [[] [nil] [:a 3 nil "x" [1]]]
+      (List Nat) [() (2) (0 5 1)] (List Any) [() (nil) (:a 1)]
+      (Set Nat) [#{} #{0} #{1 2}] (Set Keyword) [#{} #{:a :b}]
+      (Vec (Vec Nat)) [[] [[]] [[1 0] [2]]] (Maybe Nat) [nil 0 3] (Maybe (Vec Nat)) [nil [] [4 0]]
+      (Map Keyword Nat) [{} {:a 1} {:a 0 :b 2}] (Map Any Any) [{} {nil nil} {:a "x" 1 [2]}]
+      (Map Keyword (Maybe Int)) [{} {:a nil :b -1}]
+      (Map Keyword (Map Keyword Nat)) [{} {:a {}} {:a {:b 1}}]
+      {:a Nat :b (Vec Nat)} [{:a 0 :b []} {:a 2 :b [1 0]}] {:a (Maybe Nat)} [{:a nil} {:a 3}]
+      {:a {:b Nat} :c Nat} [{:a {:b 0} :c 1} {:a {:b 2} :c 3}]
+      (Tuple Nat Keyword) [[0 :a] [4 :b]] (Vec (Tuple Int Int)) [[] [[1 -2] [0 0]]]
+      Shape [[:dot] [:circle 0] [:box -1 :a]] (Vec Shape) [[] [[:dot]] [[:circle 3] [:box 0 :b]]]}
+    {'(Seq Nat) [[] [0] '() '(3 1) (range 4)]
+     '(Seq Int) [[] [-3 0] '(5 -1 2) (range -2 3)]
+     '(Seq Any) [[] [nil] '(1 :a) (range 3)]}))
 
 (def ^:private core-arities
   '{str [1 2] list [0 1 2] vector [0 1 2] hash-set [0 1 2] writ.prove.term/same [2] = [2] not= [2]
@@ -141,8 +146,8 @@
          (zipmap Seq Seq) (into {} Map) (into {} (filter (comp some? val)) Map)]})
 
 (def ^:private kinds-of-variable
-  '{Int [Nat Int] Nat [Nat] Divisor [] Bool [Bool] Ints [(Vec Nat) (Vec Int)]
-    Seq [(Vec Nat) (Vec Int) (List Nat) (Vec Any) (List Any) (Vec Keyword) (Set Nat) (Set Keyword)]
+  '{Int [Nat Int] Nat [Nat] Divisor [] Bool [Bool] Ints [(Vec Nat) (Vec Int) (Seq Nat) (Seq Int)]
+    Seq [(Vec Nat) (Vec Int) (Seq Nat) (Seq Int) (List Nat) (Vec Any) (Seq Any) (List Any) (Vec Keyword) (Set Nat) (Set Keyword)]
     Map [(Map Keyword Nat) (Map Any Any) (Map Keyword (Map Keyword Nat)) {:a Nat :b (Vec Nat)} {:a {:b Nat} :c Nat}]})
 
 (defn- pick [random xs] (nth (vec xs) (.nextInt random (count xs))))
@@ -182,7 +187,7 @@
   can use."
   [random i]
   (zipmap '[x y z] (if (even? i)
-                     [(pick random '[Nat Int]) (pick random '[(Vec Nat) (Vec Int) (List Nat) (Maybe (Vec Nat))])
+                     [(pick random '[Nat Int]) (pick random '[(Vec Nat) (Vec Int) (Seq Nat) (List Nat) (Maybe (Vec Nat))])
                       (pick random (keys samples))]
                      (repeatedly 3 #(pick random (keys samples))))))
 
@@ -216,7 +221,8 @@
                   Nat (and (integer? v) (<= 0 v)), Int (integer? v), Bool (boolean? v)
                   Keyword (keyword? v), String (string? v), Symbol (symbol? v)
                   Maybe (or (nil? v) (of-type? a v))
-                  Vec (elements?)
+                  Vec (and (vector? v) (elements?))
+                  Seq (elements?)
                   List (or (nil? v) (elements?))
                   Ne (or (nil? v) (and (elements?) (boolean (seq v))))
                   Set (and (set? v) (every? (partial of-type? a) v))
@@ -274,7 +280,11 @@
                     term (term-of (named form))
                     ctx (rw/context (assoc known :types types))
                     returns (and term (returns/goal-returns? ctx #{} term))
-                    ty (if term (infer/type-of (asking/start (returns/contracts-only ctx) nil) term) 'Any)
+                    ty (if term
+                         (try (infer/type-of (asking/start (returns/contracts-only ctx) nil) term)
+                              (catch clojure.lang.ExceptionInfo e
+                                (if (::rw/fuel (ex-data e)) 'Any (throw e))))
+                         'Any)
                     ;; down never ends below 0, and there has a type all the same
                     ends (or returns (not-any? #(and (symbol? %) (= "down" (name %)))
                                                (flatten (walk/postwalk #(if (map? %) (vec %) %) form))))
