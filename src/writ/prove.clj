@@ -202,7 +202,7 @@
   (let [ps (mapv (fn [[value types]]
                    (let [[o g* hs] (subst-all (update opts :types merge types) g hyps {v value})]
                      (prove-goal o g* hs (dec depth))))
-                 (sc/data-cases opts v))]
+                 (sc/data-cases opts v (sc/taken-vars opts g hyps)))]
     (when (every? some? ps)
       {:by :data-cases :on v :cases ps})))
 
@@ -225,7 +225,7 @@
   "Prove g by splitting element-list variable v into empty and a head and
   a tail.  Not induction: the tail gets no hypothesis of its own."
   [opts g hyps depth v]
-  (let [[[ev et] [cv ct]] (sc/list-cases opts v)
+  (let [[[ev et] [cv ct]] (sc/list-cases opts v (sc/taken-vars opts g hyps))
         prove (fn [value types]
                 (let [[o g* hs] (subst-all (update opts :types merge types) g hyps {v value})]
                   (prove-goal o g* hs (dec depth))))
@@ -241,7 +241,7 @@
   "Prove normal goal n, two sequences =, by their counts and then their
   elements at a fresh index below the count."
   [opts g hyps depth ctx n]
-  (let [taken (into (set (keys (:types opts))) (mapcat t/vars (cons g hyps)))
+  (let [taken (sc/taken-vars opts g hyps)
         i (first (remove taken (map #(symbol (str "i%" %)) (range))))]
     (when-let [{:keys [count-goal nth-hyp nth-goal]} (sc/extensional ctx n i)]
       (let [o (sc/element-opts opts i)
@@ -466,7 +466,7 @@
             (induct-cases (assoc opts :guarded true) g v ty cs))))))
 
 (defn- by-induction [opts g v ty]
-  (when-let [cs (cases v ty (:tenv opts))]
+  (when-let [cs (cases v ty (:tenv opts) (sc/taken-vars opts g))]
     (induct opts g v ty cs)))
 
 (defn- by-climbing
@@ -653,7 +653,7 @@
     (let [ps (mapv (fn [[value types]]
                      (let [[o g* hs] (subst-all (update opts :types merge types) g hyps {v value})]
                        (symbolic-cases o hs g*)))
-                   (sc/data-cases opts v))]
+                   (sc/data-cases opts v (sc/taken-vars opts g hyps)))]
       (when (every? some? ps)
         {:by :data-cases :on v :cases ps}))
     (when-let [[c used] (sym/prove opts hyps g)]

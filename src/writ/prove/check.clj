@@ -49,7 +49,7 @@
   [opts g hyps p cc]
   (let [[ctx vacuous n] cc
         i (:on p)
-        taken (into (set (keys (:types opts))) (mapcat t/vars (cons g hyps)))
+        taken (sc/taken-vars opts g hyps)
         _ (when-not (and (symbol? i) (not (contains? taken i)))
             (reject! "the index `" i "` of an element-wise proof is not fresh"))
         e (or (sc/extensional ctx n i)
@@ -63,7 +63,7 @@
   (let [v (:on p)]
     (when-not (:writ/elems (get-in opts [:types v]))
       (reject! "`" v "` is not a list of elements"))
-    (doseq [[[value types] sub] (map vector (sc/list-cases opts v) [(:empty p) (:cons p)])]
+    (doseq [[[value types] sub] (map vector (sc/list-cases opts v (sc/taken-vars opts g hyps)) [(:empty p) (:cons p)])]
       (let [[o g* hs] (sc/subst-all (update opts :types merge types) g hyps {v value})]
         (check-goal o g* hs sub)))))
 
@@ -82,7 +82,7 @@
 
 (defn- check-data-cases [opts g hyps p]
   (let [v (:on p)
-        cs (or (sc/data-cases opts v)
+        cs (or (sc/data-cases opts v (sc/taken-vars opts g hyps))
                (reject! "`" v "` is not of a data type"))]
     (when-not (= (count cs) (count (:cases p)))
       (reject! "the cases on `" v "` are not one per constructor"))
@@ -175,7 +175,7 @@
                (when-not (sc/int-bound? ctx climb)
                  (reject! "the bound " (pr-str (t/show climb)) " is not an integer"))
                (sc/climbing-cases on climb))
-             (or (sc/cases on ty (:tenv opts)) (reject! "`" on "` is not of an inductive type")))
+             (or (sc/cases on ty (:tenv opts) (sc/taken-vars opts g)) (reject! "`" on "` is not of an inductive type")))
         declared (get-in opts [:types on])
         _ (doseq [[x xty] vary]
             (when (or (= x on) (not= xty (get-in opts [:types x])))

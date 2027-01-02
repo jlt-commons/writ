@@ -147,11 +147,36 @@
                         (map? ty) (update-vals ty plain)
                         :else ty))
 
+(defn taken-vars
+  "The variables already in scope in opts and goal g (and hyps, when given)."
+  ([opts g]
+   (into (set (keys (:types opts))) (mapcat t/vars (concat (:hyps g) (:goals g)))))
+  ([opts g hyps]
+   (into (set (keys (:types opts))) (mapcat t/vars (cons g hyps)))))
+
+(defn- fresh-name
+  "Deterministic capture-avoiding symbol from base: base unchanged when not in
+  used, else the first base-1, base-2, ... not in used."
+  [used base]
+  (if-not (contains? used base)
+    base
+    (first (remove used (map #(symbol (str base "-" %)) (iterate inc 1))))))
+
+(defn- alloc-names
+  "Allocate deterministic fresh symbols for bases in order, avoiding taken and
+  earlier allocated names."
+  [taken bases]
+  (first (reduce (fn [[out used] base]
+                   (let [s (fresh-name used base)]
+                     [(conj out s) (conj used s)]))
+                 [[] (or taken #{})]
+                 bases)))
+
 (defn- seq-cases
   "The cases of v of type (List el) or (Vec el): empty (and nil for a List),
   or a head and a tail."
-  [v ty nm]
-  (let [el (second ty) h (nm "h") tl (nm "t")]
+  [v ty alloc]
+  (let [el (second ty) [h tl] (alloc ["h" "t"])]
     (cond-> []
       (= 'List (first ty)) (conj {:desc (str v " = nil") :value t/tnil :types {} :smaller []})
       true (conj {:desc (str v " = ()") :value [:sq t/enil] :types {} :smaller []})
@@ -161,8 +186,8 @@
                   :smaller (cond-> [[:sq tl] [:sq t/enil]]
                              (= 'List (first ty)) (conj t/tnil))}))))
 
-(defn- nat-cases [v nm]
-  (let [p (nm "p")]
+(defn- nat-cases [v alloc]
+  (let [[p] (alloc ["p"])]
     [{:desc (str v " = 0") :value [:lit 0] :types {} :smaller []}
      {:desc (str v " = " p " + 1") :value [:lin 1 [[p 1]]] :types {p 'Nat} :smaller [p]}]))
 
@@ -175,7 +200,7 @@
 (defn- ctor-cases
   "One case per constructor of the data type ty, its fields as fresh
   variables, those of type ty itself smaller."
-  [v ty tenv nm]
+  [v ty tenv alloc]
   (let [[h args] (if (seq? ty) [(first ty) (vec (rest ty))] [ty []])
         d (get tenv h)
         sub (zipmap (:params d) args)
@@ -184,7 +209,7 @@
                                   :else x))]
     (vec (for [[c info] (sort-by (comp str key) (:ctors d))
                :let [fs (mapv subst-ty (:fields info))
-                     vs (mapv #(nm (str (str/lower-case (str c)) (inc %))) (range (count fs)))]]
+                     vs (alloc (mapv #(str (str/lower-case (str c)) (inc %)) (range (count fs))))]]
            {:desc (str v " = [:" c (apply str (map #(str " " %) vs)) "]")
             :value [:sq (t/elems-of (into [[:lit (keyword (str c))]] vs))]
             :types (zipmap vs fs)
@@ -192,15 +217,17 @@
 
 (defn cases
   "The cases of variable v of type ty: [{:desc :value :types {var type}
-  :smaller [term]}], or nil when ty is not inductive."
-  [v ty tenv]
-  (let [ty (plain ty)
-        nm (fn [s] (symbol (str v "-" s)))]
-    (cond
-      (and (seq? ty) (contains? '#{List Vec} (first ty))) (seq-cases v ty nm)
-      (= 'Nat ty) (nat-cases v nm)
-      (data-type? ty tenv) (ctor-cases v ty tenv nm)
-      :else nil)))
+  :smaller [term]}], or nil when ty is not inductive.  When taken is given,
+  fresh variable names avoid every symbol in it."
+  ([v ty tenv] (cases v ty tenv nil))
+  ([v ty tenv taken]
+   (let [ty (plain ty)
+         alloc (fn [suffixes] (alloc-names taken (mapv #(symbol (str v "-" %)) suffixes)))]
+     (cond
+       (and (seq? ty) (contains? '#{List Vec} (first ty))) (seq-cases v ty alloc)
+       (= 'Nat ty) (nat-cases v alloc)
+       (data-type? ty tenv) (ctor-cases v ty tenv alloc)
+       :else nil))))
 
 (defn int-bound?
   "Is e an integer term an induction can climb to: an integer in every
@@ -658,20 +685,22 @@
   "One case per constructor of v's data type, as [[value types] ...]; nil
   when v is not of a data type.  A case split, not induction: no case
   gets a hypothesis."
-  [opts v]
-  (let [ty (get-in opts [:types v])
-        h (if (seq? ty) (first ty) ty)
-        d (when (symbol? h) (get-in opts [:tenv h]))]
-    (when (and d (:ctors d) (not (:tvar d)))
-      (mapv (juxt :value :types) (cases v ty (:tenv opts))))))
+  ([opts v] (data-cases opts v nil))
+  ([opts v taken]
+   (let [ty (get-in opts [:types v])
+         h (if (seq? ty) (first ty) ty)
+         d (when (symbol? h) (get-in opts [:tenv h]))]
+     (when (and d (:ctors d) (not (:tvar d)))
+       (mapv (juxt :value :types) (cases v ty (:tenv opts) taken))))))
 
 (defn list-cases
   "The two shapes of an unknown list of elements v: empty, and a head and
   a tail, as [[value types] [value types]]."
-  [opts v]
-  (let [el (:writ/elems (get-in opts [:types v]))
-        h (symbol (str v "h")) tl (symbol (str v "t"))]
-    [[t/enil {}] [[:econs h tl] {h el tl {:writ/elems el}}]]))
+  ([opts v] (list-cases opts v nil))
+  ([opts v taken]
+   (let [el (:writ/elems (get-in opts [:types v]))
+         [h tl] (alloc-names taken [(symbol (str v "h")) (symbol (str v "t"))])]
+     [[t/enil {}] [[:econs h tl] {h el tl {:writ/elems el}}]])))
 
 (defn induction-case
   "[opts gi] for case c of induction on v: its variables typed, the law at

@@ -1247,11 +1247,21 @@ The manifest covers these parts of an end-to-end code claim:
   supports `Any` and named-data element conformance in `val-conforms-one?`;
   `symbolic/views` validates compatible non-scalar elements and `:writes`
   rather than failing scalar-only widening on sorted views over updated
-  `Vec Any` or `Vec Alarm`.
-  `prove.clj`, `prove/check.clj`, `symbolic/coll.clj`, `symbolic/evaluate.clj`,
-  `symbolic/fns.clj`, `symbolic/signature.clj`, `symbolic/unbounded.clj`,
-  `symbolic/value.clj`, `symbolic/vars.clj`, `symbolic/views.clj`,
-  `spec/prop.clj`, and `spec/gen.clj` are repinned for this.
+  `Vec Any` or `Vec Alarm`. `writ.prove.scheme` computes deterministic
+  capture-avoiding case-split and induction field names (`taken-vars` /
+  `fresh-name`) passed identically by search (`prove.clj`) and replay
+  (`prove/check.clj`) so colliding outer binders (such as `x-box1`) cannot be
+  captured by `:data-cases`, `:list-cases`, or `:induction`. Symbolic
+  variables and templates for `(List T)` (`symbolic/vars.clj`,
+  `symbolic/unbounded.clj`) model nullability explicitly as a guarded union of
+  `{:nil true}` and `{:opaque ... :seqable true}`, and `fit-shape` accepts
+  `{:nil true}` for `List` slots so `nil?` branches stay reachable and
+  `[:Box nil]` writes remain sound.
+  `prove.clj`, `prove/check.clj`, `prove/scheme.clj`, `symbolic/coll.clj`,
+  `symbolic/evaluate.clj`, `symbolic/fns.clj`, `symbolic/signature.clj`,
+  `symbolic/unbounded.clj`, `symbolic/value.clj`, `symbolic/vars.clj`,
+  `symbolic/views.clj`, `spec/prop.clj`, and `spec/gen.clj` are repinned for
+  this.
 - **`nth` at a negative index:** the rewriter (`nth-rule`, `nth-call-rule`)
   took it as a throw. `(nth nil -1)` is nil, so it is one only of a value
   known not to be nil, and `(nth xs -1 d)` is `d`, not the head of `xs`.

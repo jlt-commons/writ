@@ -790,3 +790,40 @@
       (is (= [:lit true] (rw/normalize ctx (lower '(vector? (helper v)))))))
     (testing "unspecialized Vec-typed helper still works on non-vectors"
       (is (ok? ctx '(plain-len (list 1 2)))))))
+
+(deftest nullable-list-symbolic-totality
+  (let [tenv '{Box {:arity 0 :params [] :ctors {Box {:fields [(List Int)]}}}}
+        prove-total (fn [prop & {:keys [total] :or {total true}}]
+                      (boolean (:proved (prover/prove-law {:prop prop :defs {} :own {} :tenv tenv
+                                                           :target 'none :allow-vacuous true :total total}))))]
+    (testing "direct (List Int) binder may be nil"
+      (is (not (prove-total '(forall [xs (List Int)]
+                               (if (nil? xs) (nth [] 0) true))))
+          "nil? branch on (List Int) is reachable under :total")
+      (is (not (prove-total '(forall [xs (List Int)]
+                               (not (nil? xs)))
+                            :total false))
+          "(List Int) is nullable"))
+    (testing "nested Box (List Int) field in (Vec Box) may be nil"
+      (is (not (prove-total '(forall [xs (Vec Box)]
+                               (or (filterv (fn [x] (if (nil? (second x)) (nth [] 0) true)) xs) true))))
+          "nil? branch on Box's (List Int) field is reachable under :total"))
+    (testing "positive cases: nil and (List Int) fit Box constructor and vector assoc soundly"
+      (is (prove-total '(forall [v (Vec Box)]
+                          (=> (pos? (count v))
+                              (or (filterv (fn [x] (case (first x) :Box (zero? (count (second x)))))
+                                           (assoc v 0 [:Box nil]))
+                                  true))))
+          "assoc [:Box nil] into (Vec Box) is total")
+      (is (prove-total '(forall [v (Vec Box)]
+                          (forall [xs (List Int)]
+                            (=> (pos? (count v))
+                                (or (filterv (fn [x] (case (first x) :Box (zero? (count (second x)))))
+                                             (assoc v 0 [:Box xs]))
+                                    true)))))
+          "assoc [:Box xs] with (List Int) into (Vec Box) is total")
+      (is (prove-total '(forall [v (Vec Box)]
+                          (=> (pos? (count v))
+                              (nil? (second (nth (assoc v 0 [:Box nil]) 0)))))
+                       :total false)
+          "nil written into Box's (List Int) field reads back as nil"))))
