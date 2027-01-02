@@ -122,7 +122,7 @@
       (contains? '#{Any Any!} exp)
       ;; Any is also what inference writes for a return it could not work
       ;; out (a local fn's), so as an actual it is unknown, and unknowns pass
-      (contains? '#{Any Any!} act)))
+      (= 'Any act)))
 
 (def ^:private finite-float-types '#{Float Double})
 (def ^:private bang-float-types '#{Float! Double!})
@@ -215,12 +215,15 @@
 
 (defn- widen-literal
   "A literal as its base type; an (Or ...) of literals as theirs, when
-  they share one, else data."
+  they share one, else Any! if any member may be NaN, else data."
   [t]
   (cond
     (kind/literal-type? t) (kind/literal-base t)
     (or-type? t) (let [bs (distinct (map widen-literal (members t)))]
-                   (if (next bs) data (first bs)))
+                   (cond
+                     (not (next bs)) (first bs)
+                     (some kind/nan-type? bs) 'Any!
+                     :else data))
     :else t))
 
 (defn- unknown-type? [t]
@@ -340,11 +343,7 @@
 (defn- numeric-ret [f args]
   (if (contains? '#{max min} f)
     (or (join-numeric args)
-        (let [ms (numeric-members args)]
-          (cond
-            (and (some definite-float? args) (some kind/nan-type? ms)) 'Double!
-            (some kind/nan-type? ms) 'Any!
-            :else data)))
+        (if (some kind/nan-type? (numeric-members args)) 'Any! data))
     (let [ms (numeric-members args)]
       (cond
         (some definite-float? args)
@@ -360,10 +359,6 @@
     (cond
       (some definite-float? args)
       (if (some kind/nan-type? ms) 'Double! 'Double)
-      (and (seq ms)
-           (some #(contains? float-types %) ms)
-           (every? #(contains? numeric-types %) ms))
-      (numeric-union 'Int (if (some #(contains? bang-float-types %) ms) 'Double! 'Double))
       (some kind/nan-type? ms) 'Any!
       :else data)))
 

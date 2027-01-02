@@ -560,16 +560,46 @@
               '[Double Float Int Nat Bool] '[Double! Float!]]
              ['[x :- Any!] '((+ (+ x 1) 1.0)) #"has type Double!"
               '[Double Float Int Nat Bool] '[Double! Float!]]
-             ['[x :- (Or Int Double!)] '((/ x 2)) #"has type \(Or Int Double!\)"
-              '[Double Float Double! Int Nat Bool] '[(Or Int Double!) Any! Any]]
-             ['[x :- (Or Int Double)] '((/ x 2)) #"has type \(Or Int Double\)"
-              '[Double Float Double! Int Nat Bool] '[(Or Int Double) (Or Int Double!) Any]]]]
+             ['[x :- (Or Int Double!)] '((/ x 2)) #"has type Any!"
+              '[Double Float Double! Int Nat Bool (Or Int Double!)] '[Any! Any]]
+             ['[x :- (Or Int Double!)] '((+ (/ x 2) 1.0)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]]]
       (doseq [ret rejected-rets]
         (let [m (check-msg 'bad-div params (list* ':- ret body))]
           (is (some? m) (str params " -> " ret " " body))
           (is (re-find expected-re m) m)))
       (doseq [ret accepted-rets]
         (is (w/check 'ok-div params (list* ':- ret body)) (str params " -> " ret " " body))))
-    (testing "exact integer division without float operands stays data (no false Double/Int inference)"
+    (testing "exact integer/ratio division without definite float operands stays data (no false Int/Double/Double! narrowing)"
+      (is (= writ.types/data (#'writ.types/div-ret '[(Or Int Double) Nat])))
+      (is (= writ.types/data (#'writ.types/div-ret '[Int Int])))
+      (is (= 'Any! (#'writ.types/div-ret '[(Or Int Double!) Nat])))
       (is (w/check 'ok-int-div '[a :- Int, b :- Int] '(:- Any (/ a b))))
-      (is (w/check 'ok-nat-div '[a :- Nat, b :- Nat] '(:- Int (/ a b)))))))
+      (is (w/check 'ok-union-div '[x :- (Or Int Double)] '(:- Any (/ x 2))))))
+  (testing "nested heterogeneous branches preserve Any! through widen-literal and upgrade downstream float arithmetic to Double!"
+    (doseq [[params body expected-re rejected-rets accepted-rets]
+            [['[c :- Bool, d :- Bool] '((+ (if c (if d 1 ##Inf) "s") 1.0)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[c :- Bool, d :- Bool] '((+ (if c (if d 1 ##NaN) "s") 1.0)) #"has type Double!"
+              '[Double Float Int Nat Bool] '[Double! Float!]]
+             ['[c :- Bool, d :- Bool] '((if c (if d 1 ##Inf) "s")) #"has type Any!"
+              '[Double Float Double! Float! Int Nat Bool] '[Any! Any]]]]
+      (doseq [ret rejected-rets]
+        (let [m (check-msg 'bad-nested-nan params (list* ':- ret body))]
+          (is (some? m) (str params " -> " ret " " body))
+          (is (re-find expected-re m) m)))
+      (doseq [ret accepted-rets]
+        (is (w/check 'ok-nested-nan params (list* ':- ret body)) (str params " -> " ret " " body)))))
+  (testing "min/max with Any! stays Any! (rejecting both Double and Double!), while Double! stays Double!"
+    (doseq [body ['((min x 1.0))
+                  '((min 1.0 x))
+                  '((max x 1.0))
+                  '((max 1.0 x))]]
+      (doseq [ret '[Double Float Double! Float!]]
+        (let [m (check-msg 'bad-minmax-any-bang '[x :- Any!] (list* ':- ret body))]
+          (is (some? m) (str ret " " body))
+          (is (re-find #"has type Any!" m) m)))
+      (doseq [ret '[Any! Any]]
+        (is (w/check 'ok-minmax-any-bang '[x :- Any!] (list* ':- ret body)) (str ret " " body))))
+    (is (some? (check-msg 'bad-minmax-dbl-bang '[x :- Double!] '(:- Double (min x 1.0)))))
+    (is (w/check 'ok-minmax-dbl-bang '[x :- Double!] '(:- Double! (min x 1.0))))))

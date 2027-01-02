@@ -2586,9 +2586,14 @@ Float/Double conformance aligned to floats only (#305):
   `(* 1.0e308 1.0e308)` or `(/ 1.0 0.0)`) as `Double!` (while preserving exact
   intermediate `/` division over integers, BigInts, and ratios until a float
   operand participates, catching exact division-by-zero cleanly), add
-  float-aware `/` inference (`div-ret`, keeping exact integer/ratio `/` as
-  `data` and inferring `Double`/`Double!` when float/`!`/`Any!` operands
-  participate), preserve `Any!`, `Float!`, and `Double!` through static
+  float-aware `/` inference (`div-ret`, inferring `Double`/`Double!` only
+  when a definite float operand participates, and otherwise keeping exact
+  integer/ratio `/` as `Any!` when a NaN-bearing member is present or `data`),
+  keep `min`/`max` over non-numeric/unknown operands as `Any!` (when a
+  NaN-bearing member is present) or `data` rather than narrowing to `Double!`,
+  preserve `Any!` when `widen-literal` widens a heterogeneous `Or` containing
+  a NaN-bearing member, keep `Any!` from passing as an arbitrary expected type
+  in `passes?`, preserve `Any!`, `Float!`, and `Double!` through static
   checking (removing `unbang` and keeping `Any!` when `erase` widens a mixed
   `Or` containing a NaN-bearing type), and allow widening from finite
   `Float`/`Double` to unrestricted `Float!`/`Double!` but never vice versa. Non-constant float arithmetic over
