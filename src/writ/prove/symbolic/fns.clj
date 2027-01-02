@@ -238,7 +238,7 @@
       (lift st (fn [c]
                  (cond (and (:set c) (:clj-set (:set c))) (set-conj st (:set c) x)
                        (:nil c) {:vec [x] :kind :seq}
-                       (and (:vec c) (= :vector (:kind c))) (update c :vec conj x)
+                       (and (:vec c) (= :vector (:kind c))) (-> c (update :vec conj x) (dissoc :entry))
                        (and (:seqv c) (= :vector (:kind (:seqv c)))) (seq-append c [x])
                        (and (:vec c) (= :seq (:kind c))) {:vec (into [x] (:vec c)) :kind :seq}
                        :else (give-up! "conj onto a value not known to be a set, a seq or a vector")))
@@ -396,17 +396,27 @@
 
 (defn- core-comp [st _ args]
   (if (empty? args)
-    {:fn (fn [vs] (first vs))}
+    {:fn (fn [vs]
+           (if (= 1 (count vs))
+             (first vs)
+             (give-up! "calling `identity` with the wrong number of arguments")))
+     :named [:cfn 'identity]}
     {:fn (fn [vs] (reduce (fn [acc h] (apply-fn st h [acc]))
                           (apply-fn st (last args) vs)
                           (rest (reverse args))))
      :derived (into [:comp] args)}))
 
 (defn- core-key [st _ [a]]
-  (lift st (fn [e] (if (and (:vec e) (= 2 (count (:vec e)))) (first (:vec e)) (give-up! "key of a value that is not a map entry"))) a))
+  (lift st (fn [e] (if (and (:vec e) (:entry e) (= 2 (count (:vec e))))
+                     (first (:vec e))
+                     (give-up! "key of a value that is not a map entry")))
+        a))
 
 (defn- core-val [st _ [a]]
-  (lift st (fn [e] (if (and (:vec e) (= 2 (count (:vec e)))) (second (:vec e)) (give-up! "val of a value that is not a map entry"))) a))
+  (lift st (fn [e] (if (and (:vec e) (:entry e) (= 2 (count (:vec e))))
+                     (second (:vec e))
+                     (give-up! "val of a value that is not a map entry")))
+        a))
 
 (defn- core-keep
   "keep over a seq of known length or a view: f's values, each there when it
@@ -567,7 +577,7 @@
   (let [k (int-of i)
         xs (:vec x)
         n (count xs)
-        at (fn [j] (assoc x :vec (if (= j n) (conj xs v) (assoc xs j v))))]
+        at (fn [j] (-> x (assoc :vec (if (= j n) (conj xs v) (assoc xs j v))) (dissoc :entry)))]
     (if (integer? k)
       (if (<= 0 k n) (at k) (throws!))
       (do (record-throw! st [:not (into [:or false] (for [j (range (inc n))] [:= k j]))])
@@ -587,7 +597,7 @@
   "Base-updated copy of seqv x when index k hits its base slice (0 <= k < len),
   keeping :sfx untouched and preserving any concrete collection written into Any
   via guarded :writes."
-  [st x k v in-base]
+  [st {:keys [x k v in-base]}]
   (let [{:keys [off len sfx writes]} (:seqv x)
         et (loose-type (:et (:seqv x)))
         mark (path-mark st)
@@ -638,7 +648,7 @@
           in-sfx (if (seq sfx)
                    (define! st :bool [:and [:<= len k] [:< k n]])
                    false)
-          y-base (seqv-assoc-base st x k v in-base)
+          y-base (seqv-assoc-base st {:x x :k k :v v :in-base in-base})
           y-sfx (when (seq sfx) (seqv-assoc-sfx st x k v))]
       (record-throw! st [:not [:and [:<= 0 k] [:<= k n]]])
       (merge-values st in-base y-base
@@ -939,7 +949,7 @@
                ;; a map's entries, each a [k v] vector, in no order every? needs
                (:map xs) (do (walk! st xs "every entry")
                              {:bool (reduce conj-f true (for [[p k v] (:map xs)]
-                                                          [:or [:not p] (truth (apply-fn st a [{:vec [k v] :kind :vector}]))]))})
+                                                          [:or [:not p] (truth (apply-fn st a [{:vec [k v] :kind :vector :entry true}]))]))})
                (and (:set xs) (set-elems st (:set xs)))
                {:bool (reduce conj-f true (for [[g e] (set-elems st (:set xs))]
                                             [:or [:not g] (truth (apply-fn st a [e]))]))}

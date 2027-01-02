@@ -4,17 +4,20 @@
   A type is a law's (Nat, Int, Bool, Keyword, String, Symbol, (List T),
   (Vec T), (Set T), (Maybe T), (Map K V), (Tuple A B), a record's map of
   keys to types, a data type's name) or one of the check's own: Nil, nil's;
-  None, of what never returns; Any, of what is not known; (Seq T), any
-  non-nil sequence (vector, list, lazy seq, range, repeat); (Ne T), nil or a
-  sequence that has an element, what seq and next give; and (Entry K V), a
-  map entry, what iterating a map yields.  (Vec T) is a Clojure vector
+  None, of what never returns; Any, of what is not known; (::Seq T), any
+  non-nil sequence (vector, list, lazy seq, range, repeat); (::Ne T), nil or a
+  sequence that has an element, what seq and next give; (::Entry K V), a
+  map entry, what iterating a map yields; (::HashMap K V), an unsorted map
+  (subtype of (Map K V)); and (::HashSet T), an unsorted set (subtype of
+  (Set T)).  Internal compound heads are namespaced keywords so they never
+  collide with user-defined data type symbols.  (Vec T) is a Clojure vector
   (vector?, length <= Integer/MAX_VALUE).  A type says what a term's value
   is where it returns, not that it does.")
 
 (defn seq-type?
   "Is ty the type of a sequence, or of one or nil?"
   [ty]
-  (and (seq? ty) (contains? '#{List Vec Seq Ne} (first ty))))
+  (and (seq? ty) (contains? #{'List 'Vec ::Seq ::Ne} (first ty))))
 
 (defn vec-type? [ty] (and (seq? ty) (= 'Vec (first ty))))
 
@@ -30,13 +33,16 @@
       (and (= (count params) (count tys))
            (every? (fn [[p ty]] (or (not (contains? vector-params p)) (vector-valued? ty)))
                    (map vector params tys)))))
-(defn- non-nil-seq? [ty] (and (seq? ty) (contains? '#{Vec Seq} (first ty))))
+
+(defn- non-nil-seq? [ty] (and (seq? ty) (contains? #{'Vec ::Seq} (first ty))))
 
 (defn maybe-type? [ty] (and (seq? ty) (= 'Maybe (first ty))))
-(defn map-of? [ty] (and (seq? ty) (= 'Map (first ty))))
-(defn set-of? [ty] (and (seq? ty) (= 'Set (first ty))))
-(defn entry-of? [ty] (and (seq? ty) (= 'Entry (first ty))))
-(defn tuple-type? [ty] (and (seq? ty) (contains? '#{Tuple Entry} (first ty))))
+(defn hash-map-of? [ty] (and (seq? ty) (= ::HashMap (first ty))))
+(defn map-of? [ty] (and (seq? ty) (contains? #{'Map ::HashMap} (first ty))))
+(defn hash-set-of? [ty] (and (seq? ty) (= ::HashSet (first ty))))
+(defn set-of? [ty] (and (seq? ty) (contains? #{'Set ::HashSet} (first ty))))
+(defn entry-of? [ty] (and (seq? ty) (= ::Entry (first ty))))
+(defn tuple-type? [ty] (and (seq? ty) (contains? #{'Tuple ::Entry} (first ty))))
 
 (defn bare
   "ty with no (Maybe) around it."
@@ -60,7 +66,7 @@
 
 (defn- join-seq-head [a b]
   (cond (= a b) a
-        (and (contains? '#{Vec Seq} a) (contains? '#{Vec Seq} b)) 'Seq
+        (and (contains? #{'Vec ::Seq} a) (contains? #{'Vec ::Seq} b)) ::Seq
         :else 'List))
 
 (defn- join-compound
@@ -69,7 +75,10 @@
   (let [alike? (and (seq? a) (seq? b) (= (first a) (first b)) (= (count a) (count b)))]
     (cond (or (maybe-type? a) (maybe-type? b)) (maybe (join (bare a) (bare b)))
           (= '#{Nat Int} (hash-set a b)) 'Int
-          (and alike? (contains? '#{Map Set Tuple Entry} (first a))) (cons (first a) (map join (rest a) (rest b)))
+          (and alike? (contains? #{'Map ::HashMap 'Set ::HashSet 'Tuple ::Entry} (first a)))
+          (cons (first a) (map join (rest a) (rest b)))
+          (and (map-of? a) (map-of? b)) (list 'Map (join (nth a 1) (nth b 1)) (join (nth a 2) (nth b 2)))
+          (and (set-of? a) (set-of? b)) (list 'Set (join (second a) (second b)))
           (and (tuple-type? a) (tuple-type? b) (= (count a) (count b))) (cons 'Tuple (map join (rest a) (rest b)))
           (and (seq-type? a) (seq-type? b))
           (list (join-seq-head (first a) (first b)) (join (second a) (second b)))
@@ -96,21 +105,25 @@
         :else ty))
 
 (defn- seq-head-fits? [a b]
-  (or (= a b) (= 'List b) (and (= 'Vec a) (= 'Seq b))))
+  (or (= a b) (= 'List b) (and (= 'Vec a) (= ::Seq b))))
+
+(defn- compound-head-fits? [a b]
+  (or (= a b)
+      (and (contains? #{'List 'Vec ::Seq ::Ne} a)
+           (contains? #{'List 'Vec ::Seq ::Ne} b)
+           (seq-head-fits? a b))
+      (contains? #{[::HashMap 'Map] [::HashSet 'Set] [::Entry 'Tuple]} [a b])))
 
 (defn fits?
   "Is every value of type a one of type b?"
   [a b]
   (cond (or (= 'Any b) (= 'None a) (= a b) (and (= 'Nat a) (= 'Int b))) true
         (not (seq? b)) false
-        (= 'Nil a) (contains? '#{List Maybe Ne} (first b))
+        (= 'Nil a) (contains? #{'List 'Maybe ::Ne} (first b))
         (maybe-type? b) (fits? (bare a) (second b))
         (not (seq? a)) false
-        (and (seq-type? a) (seq-type? b) (seq-head-fits? (first a) (first b)))
-        (fits? (second a) (second b))
-        (and (entry-of? a) (= 'Tuple (first b)) (= 3 (count b)))
-        (and (fits? (nth a 1) (nth b 1)) (fits? (nth a 2) (nth b 2)))
-        :else (and (= (first a) (first b)) (= (count a) (count b))
+        :else (and (= (count a) (count b))
+                   (compound-head-fits? (first a) (first b))
                    (every? true? (map fits? (rest a) (rest b))))))
 
 (defn fit?
@@ -130,10 +143,25 @@
   [ty]
   (let [ty (bare ty)] (or (map? ty) (map-of? ty) (contains? '#{Nil None} ty))))
 
+(defn unsorted-mapping?
+  "Is a value of ty an unsorted map or nil?"
+  [ty]
+  (let [ty (bare ty)] (or (hash-map-of? ty) (contains? '#{Nil None} ty))))
+
+(defn non-nil-unsorted-mapping?
+  "Is a value of ty a non-nil unsorted map?"
+  [ty]
+  (or (hash-map-of? ty) (= 'None ty)))
+
 (defn set-type?
   "Is a value of ty a set or nil?"
   [ty]
   (let [ty (bare ty)] (or (set-of? ty) (contains? '#{Nil None} ty))))
+
+(defn unsorted-set?
+  "Is a value of ty an unsorted set or nil?"
+  [ty]
+  (let [ty (bare ty)] (or (hash-set-of? ty) (contains? '#{Nil None} ty))))
 
 (defn entry-type?
   "Is a value of ty a map entry?"
@@ -161,6 +189,6 @@
     (cond (seq-type? ty) (second ty)
           (set-of? ty) (second ty)
           (contains? '#{Nil None} ty) 'None
-          (map-of? ty) (list 'Entry (nth ty 1) (nth ty 2))
-          (map? ty) '(Entry Any Any)
+          (map-of? ty) (list ::Entry (nth ty 1) (nth ty 2))
+          (map? ty) (list ::Entry 'Any 'Any)
           :else 'Any)))

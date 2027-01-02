@@ -22,7 +22,7 @@
     (cond
       (:amap src)
       (let [[pres val] (amap-lookup st src x)
-            e0 (case proj :vals val :keys x :entries {:vec [x val] :kind :vector})]
+            e0 (case proj :vals val :keys x :entries {:vec [x val] :kind :vector :entry true})]
         (run-steps st steps pres e0))
       ;; a range's element at key x is x, there when x is in its bounds
       (:range src)
@@ -476,7 +476,7 @@
                           (case proj
                             :keys src-kt
                             :vals (widen-elem-type st (:vt am) (mapv #(nth % 3) stores))
-                            :entries (list 'Tuple src-kt
+                            :entries (list :writ.prove.symbolic.unbounded/entry src-kt
                                            (widen-elem-type st (:vt am) (mapv #(nth % 3) stores))))))
       (let [g (:gen @st 0)
             [_ e] (try (swap! st assoc :gen (inc max-gen))

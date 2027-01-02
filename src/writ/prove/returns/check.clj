@@ -106,7 +106,7 @@
 (defn- comp-returns?
   "Does (comp f1 ... fk) return at arguments of types tys, the last an
   element of coll?"
-  [ctx calls depth fs tys coll]
+  [ctx {:keys [calls depth fs tys coll]}]
   (cond (empty? fs) (= 1 (count tys))
         (= 1 (count fs)) (fn-returns? ctx calls depth (first fs) tys coll)
         :else (loop [g (peek fs), more (rseq (pop fs)), arg-tys tys, c coll]
@@ -126,12 +126,13 @@
           (= :dfn (head f)) (whole? ctx calls (into [:app (second f)] vars) depth)
           (= :fn (head f)) (and (= (count (second f)) (count tys))
                                 (whole? ctx calls (t/subst (nth f 2) (zipmap (second f) vars)) depth))
-          (= :lit (head f)) (and (keyword? (second f)) (<= 1 (count tys) 2))
+          (= :lit (head f)) (and (keyword? (second f)) (<= 1 (count tys) 2)
+                                 (core/comparator-free? ctx (first tys)))
           (= :call (head f))
           (case (second f)
             hash-set (and (= 1 (count tys)) (whole? ctx calls f depth))
             complement (and (= 3 (count f)) (fn-returns? ctx calls depth (nth f 2) tys coll))
-            comp (comp-returns? ctx calls depth (subvec f 2) tys coll)
+            comp (comp-returns? ctx {:calls calls :depth depth :fs (subvec f 2) :tys tys :coll coll})
             false)
           :else false)))
 
@@ -236,7 +237,7 @@
 (defn- applied-call-returns?
   "Does applying a computed core fn value f (hash-set, complement or comp)
   to args return?"
-  [ctx calls f args depth]
+  [ctx {:keys [calls f args depth]}]
   (case (second f)
     hash-set (= 1 (count args))
     complement (and (= 3 (count f)) (whole? ctx calls (into [:ap (nth f 2)] args) depth))
@@ -256,8 +257,9 @@
              :cfn (whole? ctx calls (into [:call (second f)] args) depth)
              :fn (and (= (count (second f)) (count args)) (pos? depth)
                       (whole? ctx calls (t/subst (nth f 2) (zipmap (second f) args)) (dec depth)))
-             :lit (and (keyword? (second f)) (<= 1 (count args) 2))
-             :call (applied-call-returns? ctx calls f args depth)
+             :lit (and (keyword? (second f)) (<= 1 (count args) 2)
+                       (core/comparator-free? ctx (type-of ctx (first args))))
+             :call (applied-call-returns? ctx {:calls calls :f f :args args :depth depth})
              false))))
 
 (defn- if-returns? [ctx calls [_ c then else] depth]

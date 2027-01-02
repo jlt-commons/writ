@@ -522,7 +522,7 @@
     (= :entries (:op (:mmap m)))
     (let [{:keys [a steps]} (:mmap m)
           [pa va] (mlookup st a x)
-          [c _] (run-steps st steps pa {:vec [x va] :kind :vector})]
+          [c _] (run-steps st steps pa {:vec [x va] :kind :vector :entry true})]
       [(define! st :bool c) va])
     ;; the keys of a map, each holding x
     (= :keys-of (:op (:mmap m)))

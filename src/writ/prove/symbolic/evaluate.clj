@@ -45,7 +45,7 @@
                (not (reads-acc-elsewhere? (nth body 4))))
       (fn [init]
         (fn [x vb]
-          (ev st (merge (:env fv) {acc init e {:vec [x vb] :kind :vector}}) (nth body 4)))))))
+          (ev st (merge (:env fv) {acc init e {:vec [x vb] :kind :vector :entry true}}) (nth body 4)))))))
 
 (defn- elems
   "The seq value of an element list: {:vec values}, a seq of guarded

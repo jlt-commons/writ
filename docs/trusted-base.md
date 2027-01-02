@@ -1272,7 +1272,25 @@ The manifest covers these parts of an end-to-end code claim:
   merged branches agree on it, and `symbolic/coll.clj` (`seqv-get`, `get-value`)
   includes the default argument `dflt` in every `unknown-value` cache key for
   `get`.
-  `prove.clj`, `prove/check.clj`, `prove/scheme.clj`, `prove/symbolic.clj`,
+  `prove/translate.clj` (`strictly`) only omits `writ.prove.term/strict` when
+  `init` is guaranteed non-throwing (a bare symbol, `#{:lit :nil :fn :cfn :dfn}`,
+  or a `:sq` recursively built solely of guaranteed non-throwing items), never
+  discarding potentially throwing calls such as `count`, `first`, or `get`
+  (with `always-read?` also tracking `:loop` bindings/bodies and shadowing, and
+  `prove/rewrite/known.clj` unwrapping `writ.prove.term/strict` in
+  `call-float-free?`, `whole-call?`, `boolean-term?`, and `boolean-app?` since
+  its return value is its body).
+  Map-entry provenance (`:entry true`) is tracked wherever symbolic map entries
+  are constructed (`symbolic/coll.clj`, `symbolic/evaluate.clj`,
+  `symbolic/fns.clj`, `symbolic/unbounded.clj`, `symbolic/views.clj`), preserved
+  across `symbolic/value.clj` merges only when every merged arm carries
+  `:entry true` (and cleared by `conj`/`assoc`), and required by `core-key` and
+  `core-val` so plain 2-element vectors such as data constructors are rejected.
+  Zero-argument `(comp)` in `symbolic/fns.clj` returns an exact-1-arg
+  arity-checked `identity` (`:named [:cfn 'identity]`) so wrong-arity calls in
+  direct or nested folds are rejected.
+  `prove.clj`, `prove/check.clj`, `prove/rewrite/known.clj`,
+  `prove/scheme.clj`, `prove/symbolic.clj`, `prove/translate.clj`,
   `symbolic/coll.clj`, `symbolic/evaluate.clj`, `symbolic/fns.clj`,
   `symbolic/signature.clj`, `symbolic/state.clj`, `symbolic/unbounded.clj`,
   `symbolic/value.clj`, `symbolic/vars.clj`, `symbolic/views.clj`,
@@ -1343,15 +1361,31 @@ The manifest covers these parts of an end-to-end code claim:
   prover translates (`assoc-in`, `bit-shift-left`, `bit-shift-right`,
   `butlast`, `comp`, `complement`, `disj`, `get-in`, `into`, `key`,
   `keyword`, `map-indexed`, `merge-with`, `name`, `sort-by`, `subvec`,
-  `update`, `update-in`, `val`, `zipmap`), together with `(Set T)`,
-  `(Entry K V)`, and `(Seq T)` in `writ.prove.returns.types` and
-  `writ.prove.returns.infer` (separating strict Clojure vectors `(Vec T)`
-  whose length fits in 32-bit `int` from general non-nil sequences `(Seq T)`
-  including lists, `range`, `repeat`, and lazy seqs, so `disj`, `key`/`val`
-  on `MapEntry` values, map targets of `into`, `subvec`, and 2-arg `nth` are
-  checked soundly without conflating plain 2-tuples or non-vector sequences)
-  and `comp`/`complement`/keyword fn application in `writ.prove.returns.check`
-  and `infer`. `bit-shift-left`, `bit-shift-right`, and `repeat` require
+  `update`, `update-in`, `val`, `zipmap`), together with `(Set T)` and
+  namespaced internal type heads `::Seq`, `::Ne`, `::Entry`, `::HashMap`,
+  and `::HashSet` in `writ.prove.returns.types` and
+  `writ.prove.returns.infer` (preventing any collision with user-defined
+  `(data Entry ...)`, `(data Seq ...)`, or `(data Ne ...)` symbols;
+  separating strict Clojure vectors `(Vec T)` whose length fits in 32-bit
+  `int` from general non-nil sequences `(::Seq T)` including lists, `range`,
+  `repeat`, and lazy seqs; and distinguishing unsorted maps/sets
+  `::HashMap`/`::HashSet` produced by `{...}`/`#{...}`/`hash-map`/
+  `array-map`/`zipmap`/`hash-set` (and `set` on non-sorted inputs, since
+  `(set sorted-set)` returns the sorted set unchanged) and preserved across
+  unsorted map/set updates from bare `(Map K V)` / `(Set T)` / record `{:k T}` parameters,
+  which admit `sorted-map`/`sorted-set`/`sorted-*-by` values whose
+  comparators throw on incompatible keys or elements). Accordingly,
+  `disj` (arity >= 2) requires an unsorted set or `nil`; `into` (arity 2/3)
+  requires a sequence, unsorted set, or unsorted map target; `update`,
+  `assoc-in`, and `update-in` require every traversed container along the
+  path (including empty path `[]`, which invokes `(assoc m nil ...)`) to be
+  an unsorted mapping; `get-in` requires an empty path or comparator-free
+  containers at every lookup step; `merge-with` (arity >= 3) requires either
+  all unsorted mappings or a non-nil unsorted first mapping followed by
+  mappings (since iterating subsequent sorted maps in Jolt does not invoke
+  their comparators); and higher-order keyword application in
+  `writ.prove.returns.check` requires a comparator-free target alongside
+  `comp`/`complement` application. `bit-shift-left`, `bit-shift-right`, and `repeat` require
   operands (and `repeat`'s count) to be proven within signed 64-bit `Long`
   range (literals, shift results, or terms with proven lower and
   `<= Long/MAX_VALUE` upper bounds — `count` is not exempt because Jolt
@@ -1361,7 +1395,7 @@ The manifest covers these parts of an end-to-end code claim:
   counts to 32-bit `int`), and `nth` requires proven signed 32-bit `Int`
   indices (on 2-arg `nth`, a `vector-valued?` `(Vec T)` target or a literal
   sequence with known length `<= Integer/MAX_VALUE` also suffices since
-  `0 <= i < (count x)`, while `(Seq T)` / `(List T)` targets are not exempt
+  `0 <= i < (count x)`, while `(::Seq T)` / `(List T)` targets are not exempt
   because they may hold a large `range`). `sort-by` validates
   comparator eligibility independently of collection emptiness (since Jolt
   rejects collection comparators before inspecting the input), and `subvec`
